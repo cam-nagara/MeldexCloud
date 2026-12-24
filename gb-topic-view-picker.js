@@ -103,7 +103,8 @@
     };
   }
 
-  async function resolveSelection(selection, resourceType) {
+  async function resolveSelection(selection, resourceType, placement) {
+    const check = () => placement?.check?.();
     if (!TYPES[resourceType]) throw new Error('選択できるのはシートまたはボードです');
     if (!selection?.sourceId) throw new Error('ソースフォルダ内の項目を選択してください');
     const relativePath = _relativePath(selection);
@@ -114,13 +115,17 @@
           sourceId: selection.sourceId, relativePath,
         });
         if (opened?.viewDocument) {
+          check();
+          if (_viewRows(opened.viewDocument, resourceType).length === 1) placement?.verified?.(opened);
           return await _blockFrom(opened.viewDocument, resourceType, selection, relativePath,
             selection?.viewId || selection?.currentViewId);
         }
-      } catch (_) {
+      } catch (error) {
+        if (placement && [403, 409, 423].includes(Number(error?.status || error?.response?.status))) throw error;
         // Legacy JSON files used the same suffix; the additive migration below is authoritative.
       }
     }
+    check();
     const migrated = await _post('/topic-migrations/open', {
       sourceId: selection.sourceId, relativePath,
     });
@@ -128,6 +133,7 @@
     const document = migration?.viewDocument;
     const archiveRelativePath = migration?.archiveRelativePath;
     if (!document || !archiveRelativePath) throw new Error('ビュー参照の作成結果を確認できません');
+    check();
     const registered = await _post('/topic-views/migration/open', {
       sourceId: selection.sourceId, relativePath: archiveRelativePath, legacyPath: relativePath,
     });
@@ -135,6 +141,8 @@
     if (!verified || verified.documentId !== document.documentId) {
       throw new Error('作成したビューの読み戻し確認に失敗しました');
     }
+    check();
+    if (_viewRows(verified, resourceType).length === 1) placement?.verified?.(registered);
     return _blockFrom(verified, resourceType, selection, archiveRelativePath,
       selection?.viewId || selection?.currentViewId);
   }

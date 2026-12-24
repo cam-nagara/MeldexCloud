@@ -17,6 +17,45 @@
   let _currentRenderArg = null; // 直近の render() 引数（再構築ボタンの再取得に使用）
 
   const _esc = global.MeldexEscape.html;
+  let connection = 0;
+  // 起動後の権限再確認は、同じ接続先でも workspace 通知を送る。
+  // 直近の表示開始時と同じアカウント・保存先・権限の再通知だけを無視する。
+  function connectionScope() {
+    const runtime = global.MeldexRuntimeAdapter;
+    const mode = runtime?.getMode?.();
+    // 本体にもプロフィール同期などによる同じ一覧の再読込通知が届く。
+    if (mode === 'legacy') return JSON.stringify([mode, global.MeldexWorkspaces?.getActiveId?.()]);
+    const state = runtime?.getWorkspaceState?.();
+    if (mode !== 'dropbox' || !state?.accountId || !state.securityScopeId || !state.access) return null;
+    return JSON.stringify([mode, state.accountId, state.securityScopeId, state.vaultNamespace,
+      state.path, state.connectionKind, state.access, state.isOwner, state.ownerId, state.shared,
+      global.MeldexWorkspaces?.getActiveId?.()]);
+  }
+  let renderedScope = null;
+  const forgetPanel = event => {
+    const detail = event.detail || {};
+    if (renderedScope && renderedScope === connectionScope()) {
+      if (event.type === 'meldex:mode-changed' && detail.reason === 'workspace'
+          && global.MeldexRuntimeAdapter.getMode() === 'dropbox') return;
+      if (event.type === 'meldex:workspaces-changed' && detail.reason === 'load'
+          && detail.activeId === global.MeldexWorkspaces?.getActiveId?.()) return;
+    }
+    renderedScope = null;
+    connection++;
+    _currentTarget = _currentRenderArg = null;
+    document.querySelectorAll('.gb-tool-backlinks').forEach(panel => {
+      panel.querySelector('.gb-context-target-body')?.replaceChildren();
+      const header = panel.querySelector('.gb-context-target-header');
+      if (header) {
+        header.replaceChildren();
+        header.removeAttribute('data-target-path');
+        header.removeAttribute('aria-label');
+        header.removeAttribute('title');
+      }
+    });
+  };
+  for (const event of ['meldex:dropbox-auth-session-changed', 'meldex:workspaces-changed', 'meldex:mode-changed'])
+    global.addEventListener?.(event, forgetPanel);
 
   function _resolveBacklinkOpenType(item) {
     const entryType = item?.entry_type || '';
@@ -26,7 +65,7 @@
     const path = String(item?.source_path || '').replace(/\\/g, '/');
     if (_folderNoteDbPath(path)) return 'pivot';
     const lower = path.toLowerCase();
-    if (lower.endsWith('.mel-scenario')) return 'scriptnote';
+    if (lower.endsWith('.mscn') || lower.endsWith('.mel-scenario')) return 'scriptnote';
     if (lower.endsWith('.mel-sheet')) return 'database';
     if (lower.endsWith('.mel-board')) return 'board';
     const ext = (path.split('.').pop() || '').toLowerCase();
@@ -66,12 +105,13 @@
     return path;
   }
 
-  function _openBacklink(item) {
+  function _openBacklink(item, row) {
     if (!item || !item.exists) return;
     const openType = _resolveBacklinkOpenType(item);
     const path = _resolveBacklinkOpenPath(item, openType);
     if (!path) return;
     const name = item.display_name || path.split('/').pop().replace(/\.md$/, '');
+    const drawer = row?.closest('#mn-right-drawer.open');
     try {
       if (typeof navOpen === 'function') {
         navOpen({
@@ -79,7 +119,8 @@
           label: name,
           path,
           mediaType: openType === 'image' || openType === 'video' || openType === 'audio' ? openType : '',
-        });
+        }, openType === 'page' ? { fromBacklink: true } : undefined);
+        if (drawer) window.MeldexMobileNotionUi?.closeRightDrawer?.({ keepContents: true });
       } else if (openType === 'entity' && typeof selectEntity === 'function') {
         selectEntity(path);
       } else if (openType === 'pivot' && typeof selectDatabase === 'function') {
@@ -97,6 +138,10 @@
   // 単一参照元が複数箇所から対象を参照している場合の出現数表示
   // （計画書§7.1「UIは参照元単位へ集約し、出現数を表示する」）。
   function _metaHtml(item) {
+    // Cloud の本文参照は同一の位置表示を件数分メモリに持たない。
+    if (item.occurrence_count > 1 && !item.locations?.length && item.link_type === 'body') {
+      return `<div class="gb-backlink-meta">${Number(item.occurrence_count)}箇所（本文）</div>`;
+    }
     const locations = Array.isArray(item.locations) && item.locations.length
       ? item.locations
       : (item.link_type != null ? [{ link_type: item.link_type, location: item.link_location }] : []);
@@ -163,6 +208,7 @@
     if (!rbBtn) return;
     rbBtn.addEventListener('click', async (e) => {
       e.stopPropagation();
+      const started = connection;
       rbBtn.disabled = true;
       rbBtn.textContent = '再構築中...';
       try {
@@ -172,6 +218,10 @@
         const r = typeof global.runBackgroundJob === 'function'
           ? await global.runBackgroundJob('/backlinks/rebuild', { background: true }, {
               operationKind: 'backlinks-rebuild',
+              // 100件前後は210msを超えて完了する。実行中の先頭約700msだけ細かく見る。
+              initialRunningPollMs: [150, 60, 50, 60, 80, 80, 100, 120],
+              // 数百件までは最初の確認の間に終わる。完了を待って受け取り、確認の間隔ぶんの遅れを無くす。
+              initialStatusWaitMs: 300,
               operationLabel: 'バックリンク索引を再構築しています',
               cancellable: false,
               onProgress: progress => {
@@ -181,6 +231,7 @@
               },
             })
           : await apiPost('/backlinks/rebuild', {}, { timeoutMs: 300000 });
+        if (started !== connection) return;
         if (r && r.ok) {
           await onRebuilt();
         } else {
@@ -202,11 +253,11 @@
       const idx = parseInt(li.dataset.idx, 10);
       const it = items[idx];
       if (!it || !it.exists) return;
-      li.addEventListener('click', () => _openBacklink(it));
+      li.addEventListener('click', () => _openBacklink(it, li));
       li.addEventListener('keydown', e => {
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
-        _openBacklink(it);
+        _openBacklink(it, li);
       });
     });
   }
@@ -239,6 +290,7 @@
 
   async function renderBacklinksLegacy(targetPath, container) {
     if (!container) return;
+    const started = connection;
     _currentTarget = targetPath;
     if (!targetPath) {
       container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--fg2);">エントリ未選択</div>`;
@@ -248,10 +300,10 @@
     try {
       const url = '/backlinks?target=' + encodeURIComponent(targetPath);
       const data = await apiFetch(url, { silentError: true });
-      if (_currentTarget !== targetPath) return; // 遷移していたら破棄
+      if (started !== connection || _currentTarget !== targetPath) return; // 遷移していたら破棄
       _renderLegacyList(container, data);
     } catch (e) {
-      if (_currentTarget !== targetPath) return;
+      if (started !== connection || _currentTarget !== targetPath) return;
       container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">${_esc(_failureText(e))}</div>`;
     }
   }
@@ -263,7 +315,7 @@
     return path.split('/').pop() || path || '(不明なファイル)';
   }
 
-  function _renderGroupedResult(container, responseData) {
+  function _renderGroupedResult(container, responseData, shownKey) {
     const targetResults = (responseData && responseData.targets) || [];
     const coverage = responseData && responseData.coverage;
     const allItems = [];
@@ -277,9 +329,12 @@
       const groupHeader = showGroupHeaders
         ? `<div class="gb-backlinks-group-header">${_esc(_targetDisplayName(targetResult.target))}<span class="gb-backlinks-count">${items.length}件</span></div>`
         : '';
-      return `<div class="gb-backlinks-group">${groupHeader}<ul class="gb-backlinks-list">${rows}</ul></div>`;
+      const missing = targetResult.target_missing && items.length
+        ? '<div class="gb-backlink-broken-badge" data-e2e-id="backlinks-target-missing">リンク切れ（参照先ファイルが存在しません）</div>'
+        : '';
+      return `<div class="gb-backlinks-group">${groupHeader}${missing}<ul class="gb-backlinks-list">${rows}</ul></div>`;
     }).join('');
-    container.innerHTML = `
+    const html = `
       <div class="gb-backlinks-header">
         <span class="gb-backlinks-title">バックリンク</span>
         <span class="gb-backlinks-count">${totalCount}件</span>
@@ -288,6 +343,11 @@
       </div>
       ${_coverageNoteHtml(coverage)}
       ${groupsHtml}`;
+    // 同じ選択の再照会で内容が変わっていなければ、表示中の行をそのまま使う（押している行を作り直さない）。
+    if (shownKey && container._backlinksShown?.key === shownKey && container._backlinksShown.html === html
+        && container._backlinksShown.first === container.firstElementChild) return;
+    container.innerHTML = html;
+    container._backlinksShown = shownKey ? { key: shownKey, html, first: container.firstElementChild } : null;
     _bindRows(container, allItems);
     _bindRebuildButton(container, () => renderBacklinksContext(_currentRenderArg, container));
   }
@@ -300,16 +360,34 @@
       container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--fg2);">ファイルが選択されていません</div>`;
       return;
     }
-    container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--fg2);">読み込み中...</div>`;
-    const isStale = () => window.GBOptionTargetContext
+    // 同じ選択（同じ選択番号・同じ接続）の一覧を表示中なら、照会の間もそのまま見せる。
+    // パネルを押して操作中に切り替えただけで行を作り直すと、押している行が消えて右クリックのメニューが出ない。
+    const shownKey = JSON.stringify([connection, revision, targets.map(target => target?.path || '')]);
+    const shown = container._backlinksShown;
+    const keep = !!shown && shown.key === shownKey && shown.first === container.firstElementChild && shown.first?.isConnected;
+    if (!keep) {
+      container._backlinksShown = null;
+      container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--fg2);">読み込み中...</div>`;
+    }
+    const started = connection;
+    const isStale = () => started !== connection || window.GBOptionTargetContext
       && typeof window.GBOptionTargetContext.isCurrentRevision === 'function'
       && !window.GBOptionTargetContext.isCurrentRevision(revision);
+    const loading = container.firstElementChild;
     try {
-      const data = await apiPost('/backlinks/query', { targets, selectionRevision: revision }, { silentError: true });
-      if (isStale()) return; // 選択が高速に切り替わった場合、遅れて返った旧結果は表示しない
-      _renderGroupedResult(container, data);
+      const data = await apiPost('/backlinks/query', { targets, selectionRevision: revision }, {
+        silentError: true,
+        onBacklinkProgress(done, total) {
+          if (isStale() || !loading.isConnected || loading !== container.firstElementChild
+              || !container.getClientRects().length) return false;
+          if (!keep) loading.textContent = '読み込み中... 解析 ' + done.toLocaleString() + ' / ' + total.toLocaleString();
+          return true;
+        },
+      });
+      if (isStale() || loading !== container.firstElementChild) return; // 選択が高速に切り替わった場合、遅れて返った旧結果は表示しない
+      _renderGroupedResult(container, data, shownKey);
     } catch (e) {
-      if (isStale()) return;
+      if (isStale() || loading !== container.firstElementChild || (e?.name === 'AbortError' && !container.getClientRects().length)) return;
       container.innerHTML = `<div style="padding:var(--ui-space-4);color:var(--danger,#f44);">${_esc(_failureText(e))}</div>`;
     }
   }
@@ -318,6 +396,7 @@
 
   async function renderBacklinks(targetOrContext, container) {
     if (!container) return;
+    renderedScope = connectionScope();
     _currentRenderArg = targetOrContext;
     if (typeof targetOrContext === 'string' || targetOrContext == null) {
       return renderBacklinksLegacy(targetOrContext, container);

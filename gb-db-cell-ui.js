@@ -95,7 +95,7 @@ function _cellUiScheduleAfterPaint(task) {
     } catch {}
   };
   if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(() => requestAnimationFrame(run));
+    requestAnimationFrame(() => setTimeout(run, 0));  // 描画後のタスクで保存を始め、次のフレームを待たない。
     setTimeout(run, 160);
   } else {
     setTimeout(run, 0);
@@ -647,7 +647,11 @@ function createValueElement(val, entityPath, propName, thumbSize, options = {}) 
 }
 
 function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
-  const returnFocus = e?.target?.closest?.('button, [tabindex]') || e?.currentTarget || e?.target;
+  // A long press opens from the value itself when the hover button is hidden.
+  const touchRow = e?.target?.closest?.('.gb-form-app .entry-prop-card .cell-value');
+  const more = touchRow?.querySelector(':scope > .cell-value-more');
+  const returnFocus = more && getComputedStyle(more).display === 'none'
+    ? touchRow : e?.target?.closest?.('button, [tabindex]') || e?.currentTarget || e?.target;
   document.querySelectorAll('.gb-context-menu').forEach(m => m.remove());
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu';
@@ -940,6 +944,12 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
         : null;
       const pairIds = pairCtx ? _cellUiRelationIds(relationValue) : [];
       let currentVal = { ...val };
+      // Cloudの候補を末尾へ追加し直すと、先頭の削除を取り消したとき順序・ID・作成日時が変わる。
+      // 保存側の配列を使い、他の画面で変更済みなら履歴の復元を拒否する。
+      const cloudCell = (currentCtx?.pivotData || state.pivotData)?.cloud_sheet_store
+        && val.entry_id && val.candidate_index != null && !val._topicCanonicalOnly
+        && !['relation', 'multi-relation', 'multi-source-relation'].includes(_ptc?.type)
+        ? { cloud: true, entryId: val.entry_id, entityPath, propName } : null;
       let cascadeClears = [];
       const pairRollbackOps = [];
       let bidirectionalOp = null;
@@ -966,7 +976,8 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
         }
         const candIdx = val.candidate_index;
         if (candIdx != null) {
-          await _apiPutValue(val, { _delete: true });
+          const deleted = await _apiPutValue(val, { _delete: true, ...(cloudCell ? { _return_cell_history: true } : {}) });
+          if (cloudCell) _dbSaveClipboardHistoryRecord(cloudCell, deleted);
         } else if (val.file) {
           await apiPost('/outliner/delete', { path: val.file });
         }
@@ -990,8 +1001,14 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
         }
         throw err;
       }
+      const restoreCell = async undo => {
+        await _dbRestoreClipboardHistory(cloudCell, undo ? cloudCell.before : cloudCell.after,
+          undo ? cloudCell.after : cloudCell.before, currentCtx);
+        await _dbRefreshCandidateHistory(currentDbPath, currentCtx || undefined, cloudCell);
+      };
       historyPush('候補値削除: ' + propName + '=' + relationValue,
         async () => {
+          if (cloudCell) return restoreCell(true);
           const result = await _apiPostValue(entityPath, propName, relationValue, savedStatus, savedNote, savedRichHtml);
           if (result) {
             currentVal = {
@@ -1024,6 +1041,7 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
           await selectDatabase(currentDbPath, currentCtx || undefined, { silent: true });
         },
         async () => {
+          if (cloudCell) return restoreCell(false);
           if (pairCtx && typeof _syncPairRelation === 'function') {
             for (const id of pairIds) await _syncPairRelation(pairCtx.relDb, id, pairCtx.pairPropName, pairCtx.sourceId, false);
           }
@@ -1065,6 +1083,17 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
     item.tabIndex = -1;
   });
   const enabledKeyboardItems = () => keyboardItems.filter(item => item.getAttribute('aria-disabled') !== 'true');
+  const closeAndReturnFocus = () => {
+    menu.remove();
+    if (returnFocus && returnFocus === touchRow && !touchRow.hasAttribute('tabindex')) {
+      touchRow.tabIndex = -1;
+      touchRow.addEventListener('blur', () => touchRow.removeAttribute('tabindex'), { once: true });
+    }
+    returnFocus?.focus?.();
+  };
+  // 長押しの直後など、メニューの項目へ操作位置が入る前の Escape は画面全体の処理が受ける。
+  // その場合も、消すだけでなく開いた値へ操作位置を戻す。
+  menu._requestClose = closeAndReturnFocus;
   menu.addEventListener('keydown', event => {
     const items = enabledKeyboardItems();
     if (!items.length) return;
@@ -1080,8 +1109,7 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
       return;
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      menu.remove();
-      returnFocus?.focus?.();
+      closeAndReturnFocus();
       return;
     } else {
       return;
@@ -1090,6 +1118,12 @@ function _showValueContextMenu(e, val, entityPath, propName, options = {}) {
     items[nextIndex]?.focus();
   });
   if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
+  if (touchRow && returnFocus === touchRow) {
+    // 長押しを離したとき、ブラウザがメニューの操作位置を body に戻すことがある。
+    touchRow.addEventListener('touchend', () => requestAnimationFrame(() => {
+      if (menu.isConnected && document.activeElement === document.body) enabledKeyboardItems()[0]?.focus();
+    }), { once: true, passive: true });
+  }
   setTimeout(() => {
     enabledKeyboardItems()[0]?.focus();
     const closer = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('pointerdown', closer); } };

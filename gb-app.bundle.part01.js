@@ -459,6 +459,10 @@ async function _migratePathsToFileIds() {
   if (localStorage.getItem('_file-id-migrated') && allPaths.size === 0) return;
   if (allPaths.size === 0) { localStorage.setItem('_file-id-migrated', '1'); return; }
 
+  // 解決待ちの間に別の経路でIDが確定しても、移行前に開いたシートを見落とさない。
+  const previousIds = new Map();
+  for (const path of allPaths) previousIds.set(path, _pathToFileId(path));
+
   // 2. サーバーに一括解決
   let idMap;
   try {
@@ -468,15 +472,24 @@ async function _migratePathsToFileIds() {
     return; // 失敗時は次回再試行
   }
 
+  const resolved = Object.entries(idMap);
+  const affected = new Set();
+  for (const [path, fileId] of resolved) {
+    if (fileId && (previousIds.get(path) !== fileId || _pathToFileId(path) !== fileId)) {
+      affected.add(fileId);
+    }
+  }
+
   // 3. プレフィックス付きキーを変換
   for (const prefix of prefixes) {
-    for (const [path, fileId] of Object.entries(idMap)) {
+    for (const [path, fileId] of resolved) {
       if (!fileId) continue;
       const oldKey = prefix + path;
       const val = localStorage.getItem(oldKey);
       if (val) {
         localStorage.setItem(prefix + fileId, val);
         localStorage.removeItem(oldKey);
+        affected.add(fileId);
       }
     }
   }
@@ -514,7 +527,7 @@ async function _migratePathsToFileIds() {
     try {
       const obj = JSON.parse(localStorage.getItem(key) || '{}');
       let changed = false;
-      for (const [path, fileId] of Object.entries(idMap)) {
+      for (const [path, fileId] of resolved) {
         if (!fileId || !(path in obj)) continue;
         obj[fileId] = obj[path];
         delete obj[path];
@@ -548,6 +561,7 @@ async function _migratePathsToFileIds() {
   localStorage.setItem('_file-id-migrated', '1');
   _refreshOutlinerStorageViewsAfterMigration();
   console.log('[Meldex] file_id migration completed:', Object.values(idMap).filter(Boolean).length, 'paths resolved');
+  return affected;
 }
 
 function _refreshOutlinerStorageViewsAfterMigration() {
@@ -884,17 +898,3 @@ function _renameRuntimePathReferences(oldPath, newPath, exactLabel) {
       window.GBStatusBar?.set(document.getElementById('db-view-container'), 'category', 'シート: ' + exactLabel);
       if (state.dbMetadata) state.dbMetadata.display_title = exactLabel;
     }
-    if (state.currentPagePath === newPath && state.view === 'page') {
-      const title = document.getElementById('page-title');
-      if (title && document.activeElement !== title) { title.textContent = exactLabel; window.MeldexFileLockBadge?.apply?.(title, newPath); }
-      if (typeof _pageTitleOld !== 'undefined') _pageTitleOld = exactLabel;
-    }
-    if (typeof bd !== 'undefined' && (bd.path === oldPath || bd.path === newPath)) {
-      bd.label = exactLabel;
-      const writer = window.GBPathUtils?.displayTitle;
-      if (writer) {
-        const header = writer.write('---\n' + (bd._preservedFrontmatter || '') + '\n---\n', exactLabel, newPath);
-        bd._preservedFrontmatter = header.replace(/^---\n/, '').replace(/\n---\n?$/, '');
-      }
-      const title = document.getElementById('bd-title');
-      if (title && document.activeElement !== title) title.textContent = exactLabel;

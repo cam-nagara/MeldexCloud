@@ -264,6 +264,9 @@
   function installMutationObserver() {
     const observer = new MutationObserver(records => {
       let sharedForLabels = null;
+      // 同じ要素を何度も付け替える更新（段組みの組み直し等）では、1回の通知に同じ要素が
+      // 繰り返し現れる。いま画面につながっている要素を1回ずつだけ処理する。
+      const seen = new Set();
       for (const record of records) {
         const added = record.addedNodes;
         if (!added || !added.length) continue;
@@ -271,6 +274,10 @@
           const node = added[i];
           if (node.nodeType !== 1 || node.namespaceURI === 'http://www.w3.org/2000/svg') continue;
           if (node.dataset?.bdRole === 'massive-lod-canvas') continue;
+          if (seen.has(node) || !node.isConnected) continue;
+          // 作る側がラベルとスペルチェック無効を付け終えたと申告した要素（シナリオの行）は調べ直さない。
+          if (window.GBMutationBus?.isSettledRoot?.(node)) continue;
+          seen.add(node);
           disableSpellcheck(node);
           if (!sharedForLabels && added.length > 8) sharedForLabels = _buildForLabelSet();
           ensureControlLabels(node, sharedForLabels);

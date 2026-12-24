@@ -14,7 +14,7 @@
         width: Math.max(2, Math.min(24, Number(parsed.width) || 4)),
       };
     } catch (_) {
-      return { color: '#4ec9b0', opacity: 100, width: 4 };
+      return null;
     }
   }
 
@@ -137,12 +137,15 @@
   function create(options) {
     const canvas = options.canvas;
     const context = canvas.getContext('2d', { willReadFrequently: true });
-    const settings = safeSettings();
+    const savedSettings = safeSettings();
+    const settings = savedSettings || { color: '#4ec9b0', opacity: 100, width: 4 };
+    let settingsPending = !savedSettings;
     const commands = [];
     let cursor = 0;
     let tool = 'pen';
     let activeStroke = null;
     let baseDataUrl = '';
+    let baseImage = null;
     let renderEpoch = 0;
     let renderPromise = Promise.resolve();
     let rendering = false;
@@ -165,18 +168,31 @@
     }
 
     function persistSettings() {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-        color: options.colorInput.value,
-        opacity: Number(options.opacityInput.value),
-        width: Number(options.widthInput.value),
-      }));
+      // 描画と履歴は入力欄の値を使い続ける。次の変更で三項目をまとめて再試行する。
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+          color: options.colorInput.value,
+          opacity: Number(options.opacityInput.value),
+          width: Number(options.widthInput.value),
+        }));
+      } catch {
+        settingsPending = true;
+        options.onStatus?.('ペン設定を保存できませんでした。この画面でのみ有効です。空き容量と保存の許可を確認してください。', true);
+        return;
+      }
+      if (settingsPending) {
+        settingsPending = false;
+        options.onStatus?.('ペン設定をこの端末に保存しました', false);
+      }
     }
 
-    function updateSwatch() {
+    function updateSwatch(event) {
       const rgba = hexRgba(options.colorInput.value, Number(options.opacityInput.value));
       options.swatch.style.setProperty('--qm-swatch', `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${rgba.a / 255})`);
       options.opacityValue.value = `${options.opacityInput.value}%`;
-      persistSettings();
+      // 読み出せなかった既存設定を起動時の既定値で上書きしない。
+      if (event || savedSettings) persistSettings();
+      else options.onStatus?.('ペン設定を読み込めませんでした。この画面では既定値を使います。', true);
     }
 
     function isBlank() {
@@ -215,8 +231,12 @@
     async function renderAll() {
       const epoch = ++renderEpoch;
       rendering = !!baseDataUrl;
-      const baseImage = baseDataUrl ? await loadImage(baseDataUrl) : null;
-      if (epoch !== renderEpoch) return;
+      // 取り消しのたびに原稿を読み直すと、再描画中に次の筆入力を取りこぼす。
+      if (baseDataUrl && !baseImage) {
+        const loaded = await loadImage(baseDataUrl);
+        if (epoch !== renderEpoch) return;
+        baseImage = loaded;
+      }
       resetContext();
       if (baseImage) {
         // 保存済みの手書きは縦横比を保って左上に置く。キャンバスの高さが
@@ -255,6 +275,7 @@
       commands.push(command);
       if (commands.length > HISTORY_LIMIT) {
         baseDataUrl = canvas.toDataURL('image/png');
+        baseImage = null;
         commands.length = 0;
         cursor = 0;
       } else {
@@ -478,6 +499,7 @@
 
     function reset(dataUrl) {
       baseDataUrl = dataUrl || '';
+      baseImage = null;
       commands.length = 0;
       cursor = 0;
       activeStroke = null;

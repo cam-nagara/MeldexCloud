@@ -92,14 +92,23 @@ function bdSegmentIntersectsRect(x1, y1, x2, y2, l, t, w, h) {
 
 function bdFindNodeDropTargetAtPoint(clientX, clientY, dragIds) {
   if (typeof document === 'undefined') return null;
-  const ids = [...new Set((dragIds || []).filter(Boolean))];
-  if (!ids.length) return null;
-  const idSet = new Set(ids);
-  if (typeof document.elementsFromPoint === 'function') {
-    const excludedIds = new Set(ids);
-    if (typeof bdDescendants === 'function') {
-      ids.forEach(id => bdDescendants(id).forEach(childId => excludedIds.add(childId)));
+  const idSet = new Set((dragIds || []).filter(Boolean));
+  if (!idSet.size) return null;
+  // 移動中の全トピックの子孫を繰り返し列挙せず、実際に重なった候補だけを調べる。
+  function excluded(nodeId) {
+    if (idSet.has(nodeId)) return true;
+    if (typeof bdFastNodeById === 'function' && typeof bd !== 'undefined') {
+      const seen = new Set();
+      for (let id = nodeId; id && !seen.has(id); id = bdFastNodeById(id)?.parent) {
+        if (idSet.has(id)) return true;
+        seen.add(id);
+      }
+    } else if (typeof bdDescendants === 'function') {
+      for (const id of idSet) if (bdDescendants(id).includes(nodeId)) return true;
     }
+    return false;
+  }
+  if (typeof document.elementsFromPoint === 'function') {
     // Read the hit stack without hiding every selection overlay. Style writes
     // here otherwise force another board-wide layout on every pointer move.
     for (const hit of document.elementsFromPoint(clientX, clientY)) {
@@ -107,7 +116,7 @@ function bdFindNodeDropTargetAtPoint(clientX, clientY, dragIds) {
       if (card) {
         const nodeId = typeof card.id === 'string' && card.id.startsWith('bdn-') ? card.id.slice(4) : '';
         if (!nodeId) return null;
-        if (excludedIds.has(nodeId)) continue;
+        if (excluded(nodeId)) continue;
         return card;
       }
       if (hit.closest?.('.bd-resize, .bd-selection-rect')) continue;
@@ -118,7 +127,7 @@ function bdFindNodeDropTargetAtPoint(clientX, clientY, dragIds) {
     }
     return null;
   }
-  const dragEls = ids.map(id => document.getElementById('bdn-' + id)).filter(Boolean);
+  const dragEls = [...idSet].map(id => document.getElementById('bdn-' + id)).filter(Boolean);
   const selectionOverlays = typeof document.querySelectorAll === 'function'
     ? [...document.querySelectorAll('.bd-resize, .bd-selection-rect')]
     : [];
@@ -135,12 +144,7 @@ function bdFindNodeDropTargetAtPoint(clientX, clientY, dragIds) {
   });
   if (!underEl || typeof underEl.id !== 'string' || !underEl.id.startsWith('bdn-')) return null;
   const underId = underEl.id.substring(4);
-  if (!underId || idSet.has(underId)) return null;
-  if (typeof bdDescendants === 'function') {
-    for (const id of ids) {
-      if (bdDescendants(id).includes(underId)) return null;
-    }
-  }
+  if (!underId || excluded(underId)) return null;
   return underEl;
 }
 
@@ -525,7 +529,7 @@ function bdInitInteraction(root) {
   function captureResizeSelection(nodeIds) {
     const ids = [...new Set((nodeIds || []).filter(Boolean))];
     const items = ids.map(id => {
-      const node = bd.nodes.find(n => n.id === id);
+      const node = typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(n => n.id === id);
       const el = document.getElementById('bdn-' + id);
       if (!node || !el || node.contained || node.locked) return null;
       const imgEl = el.querySelector('.bd-img');
@@ -546,12 +550,19 @@ function bdInitInteraction(root) {
     const y0 = Math.min(...items.map(item => item.y));
     const x1 = Math.max(...items.map(item => item.x + item.w));
     const y1 = Math.max(...items.map(item => item.y + item.h));
-    return { items, x0, y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) };
+    const minScale = items.reduce((min, item) =>
+      Math.max(min, 40 / item.w, item.isImage ? 0 : 28 / item.h), 0.1);
+    return { items, minScale, x0, y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) };
   }
 
   function applyResizeSelection(snapshot, scaleX, scaleY, imageScale) {
     if (!snapshot) return;
-    const uniformScale = Math.max(0.1, imageScale || Math.sqrt(Math.max(0.01, scaleX * scaleY)));
+    let uniformScale = Math.max(0.1, imageScale || Math.sqrt(Math.max(0.01, scaleX * scaleY)));
+    if (snapshot.items.length > 1) {
+      // 反対の角を固定し、各項目の最小サイズに達したら選択全体の縮小を止める。
+      uniformScale = Math.max(uniformScale, snapshot.minScale);
+      scaleX = scaleY = uniformScale;
+    }
     snapshot.items.forEach(item => {
       const node = item.node;
       const offsetX = (item.x - snapshot.x0) * scaleX;
@@ -609,9 +620,9 @@ function bdInitInteraction(root) {
       }
     });
     const resizedIds = snapshot.items.map(item => item.id);
-    resizedIds.forEach(id => {
+    snapshot.items.forEach(({ id, node }) => {
       if (typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(id);
-      if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
+      if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(node);
     });
     if (typeof bdSyncResizeHandleForNode !== 'function' && typeof bdSyncResizeHandles === 'function') bdSyncResizeHandles();
     bdDrawConns({ nodeIds: resizedIds, reason: 'resize' });
@@ -702,8 +713,9 @@ function bdInitInteraction(root) {
 
     if (e.button===0 && bd.tool === 'add-line') {
       e.preventDefault();
-      const startWorld = bdScreenToWorld(e.clientX, e.clientY);
+      const startWorld = bdScreenToWorld(e.clientX, e.clientY, canvas);
       const nid = nodeEl ? nodeEl.id.replace('bdn-','') : '';
+      window.MeldexBoardTransfer?.preparePastePoint?.(e, canvas, startWorld);
       if (nid) bdSelect(nid);
       else bdSelect(null);
       bd._lineToolDrag = {
@@ -773,8 +785,9 @@ function bdInitInteraction(root) {
     // Alt + 左ドラッグ: カード輪郭上／ボード上の任意点からラインを作成する。
     if (e.altKey) {
       e.preventDefault();
-      const startWorld = bdScreenToWorld(e.clientX, e.clientY);
+      const startWorld = bdScreenToWorld(e.clientX, e.clientY, canvas);
       const nid = nodeEl ? nodeEl.id.replace('bdn-','') : '';
+      window.MeldexBoardTransfer?.preparePastePoint?.(e, canvas, startWorld);
       if (nid && !bd.selected.has(nid) && !e.shiftKey) bdSelect(nid);
       bd._rightDragNode = {
         nid, nodeEl, fromPoint: nid ? null : startWorld, startWorld,
@@ -839,6 +852,7 @@ function bdInitInteraction(root) {
       const nid = nodeEl.id.replace('bdn-','');
       const clickedNode = bd.nodes.find(v => v.id === nid);
       if (e.target.closest('.auto-link')) { if (typeof onAutoLinkClick === 'function') onAutoLinkClick(e.target.closest('.auto-link'), e); return; }
+      window.MeldexBoardTransfer?.preparePastePoint?.(e, canvas, bdScreenToWorld(e.clientX, e.clientY, canvas));
       if (e.ctrlKey && e.shiftKey) {
         // Ctrl+Shift+クリック: クリックしたカードと親子関係にあるツリー全体 (ルート＋全子孫) を選択に追加
         const root = (typeof bdRoot === 'function') ? bdRoot(nid) : null;
@@ -935,9 +949,11 @@ function bdInitInteraction(root) {
 
     // 空白左クリック: 範囲選択（ワールド座標で記録）
     if (!nodeEl) {
+      // 選択解除で詳細欄が切り替わる前に、押したキャンバスの座標を確定する。
+      const startPoint = bdScreenToWorld(e.clientX, e.clientY, canvas);
       if (!e.ctrlKey) bdSelect(null);
       canvas.focus();
-      const startPoint = bdScreenToWorld(e.clientX, e.clientY);
+      window.MeldexBoardTransfer?.preparePastePoint?.(e, canvas, startPoint);
       selStart = {
         ...startPoint,
         additive: !!e.ctrlKey,
@@ -999,13 +1015,13 @@ function bdInitInteraction(root) {
       bdTransform();
     }
     if (bd._lineToolDrag) {
-      const preview = ensureConnPreview();
       const start = bd._lineToolDrag;
       const dx = e.clientX - (start.startX || e.clientX);
       const dy = e.clientY - (start.startY || e.clientY);
       if (!start.dragged && Math.sqrt(dx*dx+dy*dy) > 4) start.dragged = true;
       const _w = bdScreenToWorld(e.clientX, e.clientY);
       const startPt = lineToolStartPoint(start, _w);
+      const preview = ensureConnPreview();
       if (startPt) {
         preview.setAttribute('x1', startPt.x);
         preview.setAttribute('y1', startPt.y);
@@ -1018,21 +1034,17 @@ function bdInitInteraction(root) {
     if (bd._rightDragNode) {
       const rd = bd._rightDragNode;
       const dx = e.clientX - rd.startX, dy = e.clientY - rd.startY;
-      if (!rd.dragged && Math.sqrt(dx*dx+dy*dy) > 8) {
-        rd.dragged = true;
-        ensureConnPreview();
-      }
+      if (!rd.dragged && Math.sqrt(dx*dx+dy*dy) > 8) rd.dragged = true;
       if (rd.dragged) {
+        // 端点の寸法を先に読み、しきい値を越えた最初の移動でも SVG の更新は一度だけ。
+        const _w = bdScreenToWorld(e.clientX, e.clientY);
+        const startPt = lineToolStartPoint(rd, _w);
         const preview = ensureConnPreview();
-        if (preview) {
-          const _w = bdScreenToWorld(e.clientX, e.clientY);
-          const startPt = lineToolStartPoint(rd, _w);
-          if (startPt) {
-            preview.setAttribute('x1', startPt.x);
-            preview.setAttribute('y1', startPt.y);
-            preview.setAttribute('x2', _w.x);
-            preview.setAttribute('y2', _w.y);
-          }
+        if (startPt) {
+          preview.setAttribute('x1', startPt.x);
+          preview.setAttribute('y1', startPt.y);
+          preview.setAttribute('x2', _w.x);
+          preview.setAttribute('y2', _w.y);
         }
       }
     }
@@ -1046,7 +1058,7 @@ function bdInitInteraction(root) {
       const extractedIds = [];
       Object.keys(dragOffsets).forEach(id => {
         if (dragOffsets[id]?.followOnly) return;
-        const n = bd.nodes.find(v => v.id === id);
+        const n = typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v => v.id === id);
         if (n && n.contained) {
           n.contained = false;
           n.parent = '';
@@ -1068,38 +1080,56 @@ function bdInitInteraction(root) {
     }
     if (drag && dragOffsets) {
       if (!dragMoved) return;
-      const firstOffset = dragOffsets[Object.keys(dragOffsets)[0]];
+      const movedIds = Object.keys(dragOffsets);
+      const firstOffset = dragOffsets[movedIds[0]];
+      const massive = typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive();
+      const mounted = massive ? new Map() : null;
+      if (mounted) {
+        const container = typeof bdGetBoardElement === 'function' ? bdGetBoardElement('nodes') : document.getElementById('bd-nodes');
+        if (container) {
+          for (const el of container.children) if (el.id.startsWith('bdn-')) mounted.set(el.id.slice(4), el);
+        }
+      }
       const firstDelta = firstOffset ? pointerWorldDelta(firstOffset, e) : { dx: 0, dy: 0 };
       let rawDx = firstDelta.dx;
       let rawDy = firstDelta.dy;
       // Shift軸固定: 大きい方の軸のみ移動
       if (e.shiftKey) { if (Math.abs(rawDx) > Math.abs(rawDy)) rawDy = 0; else rawDx = 0; }
       const fastById = (id) => (typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v => v.id === id));
-      for (const [id, o] of Object.entries(dragOffsets)) {
+      // 全項目の開始点は同じ pointerdown。座標変換とレイアウト参照は一度だけ。
+      const dx = rawDx, dy = rawDy;
+      for (const id of movedIds) {
+        const o = dragOffsets[id];
         const n = fastById(id);
-        const delta = e.shiftKey ? { dx: rawDx, dy: rawDy } : pointerWorldDelta(o, e);
-        const dx = delta.dx;
-        const dy = delta.dy;
         if(n) {
           if (o.followOnly && n.contained) continue;
           // contained カードは親基準の inline フロー。x/y は相対座標で更新するが、
           // 直接 style.left/top を書くとインライン配置と競合するため DOM 更新は抑止。
           n.x=o.ox+dx; n.y=o.oy+dy;
           if (n.contained) continue;
-          const el=document.getElementById('bdn-'+id); if(el){el.style.left=n.x+'px';el.style.top=n.y+'px';}
+          const el = mounted ? mounted.get(id) : document.getElementById('bdn-'+id); if(el){el.style.left=n.x+'px';el.style.top=n.y+'px';}
         }
       }
       if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
-      const movedIds = Object.keys(dragOffsets);
-      movedIds.forEach(id => {
-        if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
-      });
-      if (typeof bdSyncResizeHandleForNode !== 'function' && typeof bdSyncResizeHandles === 'function') bdSyncResizeHandles();
-      bdDrawConns({ nodeIds: movedIds, reason: 'drag-move' });
+      // 今回の移動後の寸法を、線と選択枠で共有する。別の面や次の入力には持ち越さない。
+      const measurements = new Map();
+      if (typeof bdSyncResizeHandleForNode === 'function' && typeof bdResolveSelectionUiContext === 'function') {
+        for (const id of movedIds) {
+          if (!bd.selected.has(id) || (mounted && !mounted.has(id)) || fastById(id)?.contained) continue;
+          const { nodeEl } = bdResolveSelectionUiContext(id, mounted?.get(id));
+          if (nodeEl?.isConnected) measurements.set(nodeEl, { width: nodeEl.offsetWidth, height: nodeEl.offsetHeight });
+        }
+      }
+      bdDrawConns({ nodeIds: movedIds, reason: 'drag-move', measurements });
+      if (typeof bdSyncResizeHandleForNode === 'function') {
+        for (const id of movedIds) {
+          if (!mounted || mounted.has(id)) bdSyncResizeHandleForNode(id, mounted?.get(id), measurements);
+        }
+      } else if (typeof bdSyncResizeHandles === 'function') bdSyncResizeHandles();
       if (typeof bdUpdateFramesForNodes === 'function') bdUpdateFramesForNodes(movedIds);
       // ドロップターゲットのハイライト（ドラッグ中のノードの下にあるノードを検出）
       document.querySelectorAll('.bd-node.bd-drop-target').forEach(el => el.classList.remove('bd-drop-target'));
-      const underEl = bdFindNodeDropTargetAtPoint(e.clientX, e.clientY, Object.keys(dragOffsets));
+      const underEl = bdFindNodeDropTargetAtPoint(e.clientX, e.clientY, movedIds);
       if (underEl) {
         const underId = underEl.id.replace('bdn-','');
         if (!dragOffsets[underId]) underEl.classList.add('bd-drop-target');

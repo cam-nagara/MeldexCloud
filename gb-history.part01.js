@@ -573,14 +573,14 @@ async function showVersionsModal(path, type) {
     versions.forEach(v => {
       const dt = _versionDisplayDate(v);
       const badge = v.auto ? '<span class="gb-badge gb-badge-auto">自動</span>' : '<span class="gb-badge gb-badge-manual">手動</span>';
-      const label = v.label ? ' — ' + esc(v.label) : '';
+      const label = (v.label ? ' — ' + esc(v.label) : '') + _versionUnrestorableBadge(v);
       listHtml += `<div class="gb-history-row">
         ${badge}
         <span class="gb-history-label" style="flex:1;">${esc(dt)}${label}</span>
         <span class="gb-history-size">${esc(formatFileSize(v.size))}</span>
         <button class="gb-btn gb-btn-xs" ${_historyActionAttrs('previewVersion', [path, v.name, type])}>表示</button>
         <button class="gb-btn gb-btn-xs" ${_historyActionAttrs('compareVersion', [path, v.name, type])}>比較</button>
-        <button class="gb-btn gb-btn-xs gb-btn-warn" ${_historyActionAttrs('restoreVersion', [path, v.name, type])}>復元</button>
+        ${_versionRestoreButton(path, v, type)}
         <button class="gb-btn gb-btn-xs gb-btn-danger" aria-label="この保存版を削除" title="この保存版を削除" ${_historyActionAttrs('deleteVersion', [path, v.name, type])}>${lucide('x', 12)}</button>
       </div>`;
     });
@@ -716,6 +716,69 @@ function _refreshVersionViews(path, type) {
   });
 }
 
+// 復元できない版（標準の形式を以前の方法で文字として積んだ版）は、行に短い印を出し「復元」を押せなくする。理由はツールチップへ。
+const VERSION_UNRESTORABLE_REASON = 'この版は以前の保存方法で内容が壊れているため復元できません';
+// 持ち主を確かめられない版（識別番号を持たず、場所だけで結び付いた古い版）は、行に短い印を出す。理由はツールチップへ。
+// 復元は、今の内容との比較を見て確かめた時だけ進める（_confirmUnverifiedVersionOwner）。
+const VERSION_OWNER_UNVERIFIED_REASON = 'この版は場所だけで結び付いています。別のファイル・フォルダの版の可能性があります';
+function _versionOwnerUnverifiedBadge(v) {
+  return v?.owner_unverified ? ` <span class="gb-badge gb-badge-auto gb-badge-owner-unverified" title="${esc(VERSION_OWNER_UNVERIFIED_REASON)}">持ち主未確認</span>` : '';
+}
+function _versionUnrestorableBadge(v) {
+  return (v?.unrestorable ? ` <span class="gb-badge gb-badge-auto gb-badge-unrestorable" title="${esc(VERSION_UNRESTORABLE_REASON)}">復元不可</span>` : '')
+    + _versionOwnerUnverifiedBadge(v);
+}
+
+// フォルダの版: 今のフォルダの内容との違いを、ファイルごとの状態で示す（判定は読み取りの応答に入っている）
+function _confirmUnverifiedFolderVersionOwner(meta) {
+  const STATE = { same: '今の内容と同じ', different: '今の内容と違う（上書きされます）', missing: '今は無い（作られます）' };
+  const node = document.createElement('div');
+  node.className = 'gb-version-owner-compare';
+  const caption = document.createElement('div');
+  caption.textContent = '今のフォルダの内容との違い';
+  const list = document.createElement('pre');
+  list.className = 'gb-version-owner-compare-lines';
+  list.style.cssText = 'max-height:40vh;overflow:auto;white-space:pre-wrap;margin:8px 0 0;';
+  const rows = Array.isArray(meta.restore_preview) ? meta.restore_preview : [];
+  list.textContent = rows.slice(0, VERSION_OWNER_COMPARE_LINES).map(row => `${row.rel_path} — ${STATE[row.state] || ''}`).join('\n')
+    + (rows.length > VERSION_OWNER_COMPARE_LINES ? `\n…（ほか ${rows.length - VERSION_OWNER_COMPARE_LINES} 件）` : '');
+  node.append(caption, list);
+  return cfConfirm(VERSION_OWNER_UNVERIFIED_REASON + '。\n内容を確かめてから復元してください。', {
+    extraNode: node, okLabel: '確かめたので復元', danger: true,
+  });
+}
+
+const VERSION_OWNER_COMPARE_LINES = 200;
+async function _confirmUnverifiedVersionOwner(path, versionData) {
+  const node = document.createElement('div');
+  node.className = 'gb-version-owner-compare';
+  if (versionData.binary || window.MeldexDocumentPackage?.formatForPath?.(path)) {
+    node.textContent = 'この形式は内容の比較を表示できません';
+  } else {
+    const current = await apiFetch('/file?path=' + encodeURIComponent(path));
+    const changed = textDiff(String(current?.content || ''), String(versionData.content || '')).filter(row => row.type !== 'same');
+    const list = document.createElement('pre');
+    list.className = 'gb-version-owner-compare-lines';
+    list.style.cssText = 'max-height:40vh;overflow:auto;white-space:pre-wrap;margin:8px 0 0;';
+    list.textContent = changed.length
+      ? changed.slice(0, VERSION_OWNER_COMPARE_LINES).map(row => (row.type === 'add' ? '＋ ' : '－ ') + row.text).join('\n')
+        + (changed.length > VERSION_OWNER_COMPARE_LINES ? `\n…（ほか ${changed.length - VERSION_OWNER_COMPARE_LINES} 行）` : '')
+      : '今の内容と同じです';
+    const caption = document.createElement('div');
+    caption.textContent = '今の内容との違い（－ 今の内容だけにある行／＋ この版だけにある行）';
+    node.append(caption, list);
+  }
+  return cfConfirm(VERSION_OWNER_UNVERIFIED_REASON + '。\n内容を確かめてから復元してください。', {
+    extraNode: node, okLabel: '確かめたので復元', danger: true,
+  });
+}
+function _versionRestoreButton(path, v, type) {
+  if (v?.unrestorable) {
+    return `<button class="gb-btn gb-btn-xs gb-btn-warn" disabled aria-disabled="true" title="${esc(VERSION_UNRESTORABLE_REASON)}">復元</button>`;
+  }
+  return `<button class="gb-btn gb-btn-xs gb-btn-warn" ${_historyActionAttrs('restoreVersion', [path, v.name, type])}>復元</button>`;
+}
+
 async function restoreVersion(path, versionName, type) {
   if (!await cfConfirm('このバージョンに復元しますか？\n（現在のバージョンは自動保存されます）')) return false;
   const loading = showLoading('復元中...');
@@ -734,12 +797,17 @@ async function restoreVersion(path, versionName, type) {
       if (!revisionToken || !transportRevision) {
         throw new Error('復元対象の最新revisionを確認できませんでした');
       }
+      if (revisionState.owner_unverified) {
+        hideLoading(loading);
+        if (!await _confirmUnverifiedVersionOwner(path, revisionState)) return false;
+      }
       await apiPost('/version/restore', {
         path,
         version: versionName,
         if_match_etag: revisionToken,
         transport_revision: transportRevision,
         annotation_revision: revisionState?.annotation_revision || '',
+        ...(revisionState.owner_unverified ? { confirm_unverified_owner: true } : {}),
       });
     }
     restored = true;
@@ -1143,14 +1211,14 @@ function _buildVersionsPanelHtml(path, type, versions) {
     list.forEach(v => {
       const dt = _versionDisplayDate(v);
       const badge = v.auto ? '<span class="gb-badge gb-badge-auto">自動</span>' : '<span class="gb-badge gb-badge-manual">手動</span>';
-      const label = v.label ? ' — ' + esc(v.label) : '';
+      const label = (v.label ? ' — ' + esc(v.label) : '') + _versionUnrestorableBadge(v);
       listHtml += `<div class="gb-history-row gb-history-row-compact">
         ${badge}<span class="gb-history-label">${esc(dt)}${label}</span>
         <span class="gb-history-size">${esc(formatFileSize(v.size))}</span>
         <div class="gb-history-actions">
           <button class="gb-btn gb-btn-xs" ${_historyActionAttrs('previewVersion', [path, v.name, type])}>表示</button>
           <button class="gb-btn gb-btn-xs" ${_historyActionAttrs('compareVersion', [path, v.name, type])}>比較</button>
-          <button class="gb-btn gb-btn-xs gb-btn-warn" ${_historyActionAttrs('restoreVersion', [path, v.name, type])}>復元</button>
+          ${_versionRestoreButton(path, v, type)}
           <button class="gb-btn gb-btn-xs gb-btn-danger" aria-label="この保存版を削除" title="この保存版を削除" ${_historyActionAttrs('deleteVersion', [path, v.name, type])}>${lucide('x', 12)}</button>
         </div>
       </div>`;
@@ -1402,12 +1470,14 @@ async function restoreFolderVersion(folderPath, versionName) {
     `${files.length}ファイルが上書きされます。\n` +
     `⚠ 復元前に現在の状態が自動保存されます。`;
   if (!await cfConfirm(msg)) return false;
+  if (meta.owner_unverified && !await _confirmUnverifiedFolderVersionOwner(meta)) return false;
 
   const restoreLoading = showLoading('フォルダバージョンを復元中...');
   let restored = false;
   try {
     await _flushOpenFolderVersionTargets(folderPath);
-    const result = await apiPost('/version/restore-folder', { path: folderPath, version: versionName, restore_revision: meta.restore_revision || '' });
+    const result = await apiPost('/version/restore-folder', { path: folderPath, version: versionName, restore_revision: meta.restore_revision || '',
+      ...(meta.owner_unverified ? { confirm_unverified_owner: true } : {}) });
     restored = true;
     await _refreshRestoredFolderVersionTargets(folderPath, result?.restored_files || files.map(f => f.rel_path).filter(Boolean));
     _refreshVersionViews(folderPath, 'folder');

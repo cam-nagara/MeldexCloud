@@ -832,6 +832,7 @@
     // rp-chatは複数DOMに存在し得る(ペイン/ドックポップアップ等)ため、実際に見えているものだけを対象にする。
     const nodes = [...document.querySelectorAll('[id="rp-chat"]')].filter(el => !el.closest('[data-gb-snapshot="true"]'));
     return nodes.some((el) => {
+      if (el.hidden || el.style?.display === 'none' || el.closest('.gb-dock-collapsed')) return false;
       const style = getComputedStyle(el);
       const rect = el.getBoundingClientRect();
       return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;

@@ -129,9 +129,22 @@
     // ツリーはペインの退避で取り外されない。同じ描画の遅延復元で、その後のスクロールを上書きしない。
     const stableTree = entry.id === 'tree-scroll-container';
     if (stableTree && entry.restoredTreeElement === el) return true;
+    // 一覧がまだ短く位置が切り詰められた場合だけ、描画後の再試行を許す。
+    if (entry.id === 'folder-grid' && entry.folderElement === el) {
+      if (entry.folderDone || el.scrollTop !== entry.folderTop || el.scrollLeft !== entry.folderLeft) {
+        entry.folderDone = true;
+        return true;
+      }
+    }
     if (typeof el.scrollTop === 'number') el.scrollTop = entry.top;
     if (typeof el.scrollLeft === 'number') el.scrollLeft = entry.left;
     if (stableTree) entry.restoredTreeElement = el;
+    if (entry.id === 'folder-grid') {
+      entry.folderElement = el;
+      entry.folderTop = el.scrollTop;
+      entry.folderLeft = el.scrollLeft;
+      entry.folderDone = Math.abs(entry.folderTop - entry.top) < 1 && Math.abs(entry.folderLeft - entry.left) < 1;
+    }
     return true;
   }
 
@@ -317,6 +330,9 @@
     if (paneId && !_paneMap[paneId]) return;
     const sync = !!(opts && opts.sync);
     const prev = _activePane;
+    // その場で切り替える時は、下の表示クラスの書換えより前にスクロール位置を控える。
+    // 書換えの後に読むと、控えるためだけに画面全体の配置計算が1回余分に走る（値は同じ）。
+    const earlySnap = sync && !(opts && opts.skipCallback) ? _captureViewportSnapshot() : null;
     _activePane = paneId;
     _writeActivePaneToStorage();
 
@@ -335,10 +351,14 @@
     // navOpen 等の直後処理に依存する呼び出しは { sync: true } で同期実行する。
     const runCallback = () => {
       if (_activePane !== paneId) return;
-      const viewportSnap = _captureViewportSnapshot();
+      const viewportSnap = earlySnap || _captureViewportSnapshot();
       if (_onActivePaneChange) _onActivePaneChange(paneId, prev);
-      _restoreViewportSnapshot(viewportSnap);
-      queueMicrotask(() => _restoreViewportSnapshot(viewportSnap));
+      // 直後に同じ処理の中でパネルを閉じる呼び出しは、閉じた後の配置で描画の前に戻せば足りる。
+      // ここで戻すと、閉じる前の配置を1回余分に計算する。
+      if (!(opts && opts.restoreBeforePaintOnly)) {
+        _restoreViewportSnapshot(viewportSnap);
+        queueMicrotask(() => _restoreViewportSnapshot(viewportSnap));
+      }
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => _restoreViewportSnapshot(viewportSnap));
       setTimeout(() => _restoreViewportSnapshot(viewportSnap), 80);
     };

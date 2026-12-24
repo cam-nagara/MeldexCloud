@@ -294,6 +294,30 @@
     return true;
   }
 
+  let publishedNavigation = null;
+  async function publishDesktopNavigation() {
+    if (global.MeldexRuntimeAdapter?.isBrowserDataMode?.() !== false || global._gbSingleWindow
+        || typeof global.apiFetch !== 'function') return;
+    const raw = rawLocalSnapshot();
+    if (raw === publishedNavigation) return;
+    const favorites = [];
+    const pendingRows = list(read(FAVORITES, [])).slice().reverse();
+    while (pendingRows.length && favorites.length < 100) {
+      const item = pendingRows.pop();
+      if (item?.type === 'fav-folder') pendingRows.push(...list(item.children).slice().reverse());
+      else if (item?.path) favorites.push(item.path);
+    }
+    const recent = list(read(RECENT, [])).slice(0, 8).map(item => item?.path).filter(Boolean);
+    const result = await global.apiFetch('/folder-navigation/desktop', {
+      method: 'POST', silentError: true, headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({favorites, recent}),
+    });
+    if (result?.ok) {
+      publishedNavigation = raw;
+      if (raw !== rawLocalSnapshot()) schedule();
+    }
+  }
+
   function syncNow() {
     if (!pending) pending = reconcile().catch(() => {}).finally(() => { pending = null; });
     return pending;
@@ -301,7 +325,7 @@
 
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(() => { void syncNow(); }, 800);
+    timer = setTimeout(() => { void syncNow().then(publishDesktopNavigation).catch(() => {}); }, 800);
   }
 
   function scheduleIfLocalChanged() {

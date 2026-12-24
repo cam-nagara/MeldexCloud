@@ -268,7 +268,7 @@ class CalendarComponent extends ToolComponent {
         break;
       case 'undo': if (typeof meldexUndo === 'function') meldexUndo(); break;
       case 'redo': if (typeof meldexRedo === 'function') meldexRedo(); break;
-      case 'reload': this.reload(); break;
+      case 'reload': return this._reloadFromToolbar(anchor);
       case 'sync': this._showSyncModal(); break;
       case 'toggleSidebar': this._toggleSidebar(); break;
       case 'sidebarOnly': if (typeof this._setSidebarOnly === 'function') this._setSidebarOnly(!this._sidebarOnly); break;
@@ -409,10 +409,38 @@ class CalendarComponent extends ToolComponent {
 
   // === 公開API (postMessage置換) ===
   pushUndo(label, snapshot) { return this._pushUndo(label, snapshot); }
+  async _reloadFromToolbar(button) {
+    if (!button || this._surface !== 'calendar') return this.reload();
+    // 連続して押されたときも、処理がすべて終わるまで操作中の表示を保つ。
+    const pending = this._reloadButtons || (this._reloadButtons = new WeakMap());
+    const status = this._statusEl;
+    const message = '再読み込み中…';
+    // 狭い画面では再読込ボタンがメニュー内に隠れるため、常設の通知欄にも表示する。
+    if (status && !pending.has(button)) {
+      status.style.color = 'var(--cal-muted-fg, var(--fg2))';
+      status.textContent = message;
+    }
+    pending.set(button, (pending.get(button) || 0) + 1);
+    button.setAttribute('aria-busy', 'true');
+    try {
+      await this.reload();
+    } finally {
+      const remaining = pending.get(button) - 1;
+      if (remaining) pending.set(button, remaining);
+      else {
+        pending.delete(button);
+        button.removeAttribute('aria-busy');
+        if (status?.textContent === message) status.textContent = '';
+      }
+    }
+  }
   async reload() {
     const requests = [this._loadTasks()];
     if (typeof this._refreshShiftStateAfterMutation === 'function') {
-      requests.push(this._refreshShiftStateAfterMutation({ renderCalendarList: false }));
+      // カレンダー面は ToDo も揃った後の _render() にまとめる。制作タスク面は埋め込みを別に更新する。
+      requests.push(this._surface === 'calendar'
+        ? this._refreshShiftStateAfterMutation({ renderCalendarList: false, render: false })
+        : this._refreshShiftStateAfterMutation({ renderCalendarList: false }));
     } else {
       requests.push(this._loadEvents(), this._loadCalendars());
     }
@@ -795,33 +823,61 @@ class CalendarComponent extends ToolComponent {
       const curEvents = (this._events || []).filter(ev => this._eventIsUndoable(ev) && !isPending(ev));
       const snapEvIds = new Set(snapEvents.map(e => e.id));
       const curEvIds = new Set(curEvents.map(e => e.id));
+      // 写しと今の内容が同じ予定・ToDoは送らない（取り消しのたびに全件を保存し直すと、件数に比例して遅くなる）。
+      // サーバーが付ける時刻と、画面だけの印（_ で始まる項目）は比べない。
+      const comparable = item => JSON.stringify(Object.keys(item || {})
+        .filter(key => !key.startsWith('_') && !['created', 'modified', 'last_synced'].includes(key)).sort()
+        .map(key => [key, item[key] ?? null]));
+      const curEventById = new Map(curEvents.map(e => [e.id, comparable(e)]));
+      // 戻す内容を先に全部決める（順番は従来どおり: 予定の削除→予定の作成・更新→ToDoの削除→ToDoの作成・更新）。
+      const jobs = [];
       for (const ev of curEvents) {
         if (!snapEvIds.has(ev.id) && this._eventIntersectsUndoWindow(ev, snap.eventWindow)) {
-          await attempt(`イベント削除 ${ev.id}`, () => apiFetch('/cal/events/' + ev.id, { method: 'DELETE' }));
+          jobs.push({ label: `イベント削除 ${ev.id}`, item: { kind: 'event', operation: 'delete', id: ev.id },
+            run: () => apiFetch('/cal/events/' + ev.id, { method: 'DELETE' }) });
         }
       }
       for (const ev of snapEvents) {
         const { id, created, modified, uid, ical_uid, recurrence_id, original_start, ...data } = ev;
         data.user = data.user || this._getUser();
         if (curEvIds.has(id)) {
-          await attempt(`イベント更新 ${id}`, () => apiPut('/cal/events/' + id, data));
+          if (curEventById.get(id) === comparable(ev)) continue;
+          jobs.push({ label: `イベント更新 ${id}`, item: { kind: 'event', operation: 'update', id, body: data },
+            run: () => apiPut('/cal/events/' + id, data) });
         } else {
-          await attempt(`イベント作成 ${id}`, async () => {
-            try { await apiPost('/cal/events', { ...data, id }); }
-            catch { await apiPut('/cal/events/' + id, data); }
-          });
+          jobs.push({ label: `イベント作成 ${id}`, item: { kind: 'event', operation: 'create', id, body: data },
+            run: async () => {
+              try { await apiPost('/cal/events', { ...data, id }); }
+              catch { await apiPut('/cal/events/' + id, data); }
+            } });
         }
       }
       const snapTasks = snap.tasks || [];
       const snapTkIds = new Set(snapTasks.map(t => t.id));
       const curTkIds = new Set((this._tasks || []).map(t => t.id));
+      const curTaskById = new Map((this._tasks || []).map(t => [t.id, comparable(t)]));
       for (const t of this._tasks || []) {
-        if (!snapTkIds.has(t.id)) await attempt(`ToDo削除 ${t.id}`, () => apiFetch('/cal/tasks/' + t.id, { method: 'DELETE' }));
+        if (!snapTkIds.has(t.id)) {
+          jobs.push({ label: `ToDo削除 ${t.id}`, item: { kind: 'todo', operation: 'delete', id: t.id },
+            run: () => apiFetch('/cal/tasks/' + t.id, { method: 'DELETE' }) });
+        }
       }
       for (const t of snapTasks) {
         const { id, created, modified, external_id, task_source, last_synced, ...data } = t;
-        if (curTkIds.has(id)) await attempt(`ToDo更新 ${id}`, () => apiPut('/cal/tasks/' + id, data));
-        else await attempt(`ToDo作成 ${id}`, () => apiPost('/cal/tasks', { ...data, id }));
+        if (curTkIds.has(id)) {
+          if (curTaskById.get(id) === comparable(t)) continue;
+          jobs.push({ label: `ToDo更新 ${id}`, item: { kind: 'todo', operation: 'update', id, body: data },
+            run: () => apiPut('/cal/tasks/' + id, data) });
+        }
+        else jobs.push({ label: `ToDo作成 ${id}`, item: { kind: 'todo', operation: 'create', id, body: data },
+          run: () => apiPost('/cal/tasks', { ...data, id }) });
+      }
+      // 本体では、2件以上をまとめて1回で保存する（1件ずつ順に送ると件数に比例して遅くなる）。
+      // まとめた保存は、1件でも断られたら何も変えない。Cloud はこの口を持たないので従来どおり1件ずつ。
+      if (jobs.length > 1 && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+        await attempt(`一括保存 ${jobs.length}件`, () => apiPost('/cal/restore-batch', { items: jobs.map(job => job.item) }));
+      } else {
+        for (const job of jobs) await attempt(job.label, job.run);
       }
       await this._loadEvents(); await this._loadTasks();
       this._render(); this._renderTodayTasks();

@@ -116,9 +116,6 @@
 }
 .shell-verb-settings-visibility { flex: 1 1 auto; min-width: 0; }
 .shell-verb-settings-pin { flex: 0 0 auto; color: var(--ui-fg-muted); font-size: var(--ui-font-11); }
-/* 「input:disabled + *」の形は、どこかで要素を1つ追加・削除するたびに後続の全要素の見た目を
-   計算し直させる（ノート1,000段落で改行1回に約30ms）ので、親側から指定する。 */
-.shell-verb-settings-pin:has(> input:disabled) > :not(input) { opacity: 0.55; }
 .shell-verb-settings-actions button {
   min-width: 72px;
 }

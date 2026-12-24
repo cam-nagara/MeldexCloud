@@ -193,7 +193,8 @@ document.addEventListener('contextmenu', (e) => {
   if (imageUrl) {
     items.push({ type: 'separator' });
     items.push({ label: 'Googleで画像検索', icon: 'scanSearch', e2eId: 'note-image-context-google',
-      action: () => { const win = window.open('https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(imageUrl), '_blank', 'noopener'); if (win) win.opener = null; } });
+      // 端末内の画像の場所は外へ渡さない（判定はビューワーと共通）。
+      action: () => { const win = window.open(window.MeldexResourceUrl.imageSearchUrl(imageUrl), '_blank', 'noopener'); if (win) win.opener = null; } });
   }
   window.MeldexContextMenuUI.openAt({ x: e.clientX, y: e.clientY, ariaLabel: '画像のメニュー', e2eId: 'note-image-context-menu', items });
 }, true);

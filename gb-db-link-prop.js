@@ -50,6 +50,9 @@ const _DB_LINK_ICON_BY_EXT = {
 function _dbLinkIconFor(path) {
   if (_dbLinkIsFolder(path)) return 'folder';
   const lower = String(path || '').toLowerCase();
+  const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower);
+  if (packageType === 'scriptnote') return 'bookOpenText';
+  if (packageType === 'board') return 'layoutGrid';
   if (lower.endsWith('.scriptnote.json') || lower.endsWith('.mel-scenario')) return 'bookOpenText';
   if (lower.endsWith('.mel-board') || lower.endsWith('.board.md')) return 'layoutGrid';
   if (lower.endsWith('.mel-sheet')) return 'database';

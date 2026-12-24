@@ -158,7 +158,7 @@
     }
     if (options.dbPath) {
       footerActions.push({ label: 'シートの設定を解除', e2eId: 'note-templates-clear-sheet', run: async () => {
-        await saveSheetDefault(options.dbPath, null, metadata.schema_revision || 0);
+        await saveSheetDefault(options.dbPath, null, metadata.schema_revision || 0, metadata.note_template);
         return true;
       } });
     }
@@ -172,7 +172,7 @@
         const current = library.templates.find(other => other.id === item.id);
         if (!current) throw new Error('保存済みのテンプレートを選択してください');
         if (options.dbPath) {
-          await saveSheetDefault(options.dbPath, current, metadata.schema_revision || 0);
+          await saveSheetDefault(options.dbPath, current, metadata.schema_revision || 0, metadata.note_template);
           return true;
         }
         if (!editor?.isConnected || editor.dataset.path !== path || editor.contentEditable === 'false') throw new Error('適用先のノートを開き直してください');
@@ -225,13 +225,33 @@
       : '保存先: ' + (library.remote ? '個人設定' : 'この端末'));
     return picker;
   }
-  async function saveSheetDefault(path, template, revision) {
-    const payload = { note_template: template ? validate(template) : null };
-    if (window.GbDbSchemaMutation?.saveMetadata) {
-      await window.GbDbSchemaMutation.saveMetadata(path, payload, { dbPath: path, dbMetadata: { schema_revision: revision } });
-    } else {
-      await apiPut('/db-metadata?path=' + encodeURIComponent(path), { ...payload,
-        expected_schema_revision: revision, operation_id: crypto.randomUUID() });
+  // シートのノートテンプレートの設定・解除は取り消し・やり直しの対象。枠は保存の前に取り、失敗したら取り除く。
+  async function saveSheetDefault(path, template, revision, previous, options = {}) {
+    const next = template ? validate(template) : null;
+    const before = previous ? JSON.parse(JSON.stringify(previous)) : null;
+    const payload = { note_template: next };
+    const scope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(path) : (typeof _dbScope === 'function' ? _dbScope(path) : '');
+    const changed = JSON.stringify(before) !== JSON.stringify(next);
+    const label = next ? 'ノートテンプレートの設定' : 'ノートテンプレートの設定を解除';
+    const reservation = !options.skipHistory && changed && scope && typeof historyReserve === 'function'
+      ? historyReserve(label, scope, next?.name || before?.name || '') : null;
+    try {
+      if (window.GbDbSchemaMutation?.saveMetadata) {
+        await window.GbDbSchemaMutation.saveMetadata(path, payload, { dbPath: path, dbMetadata: { schema_revision: revision } });
+      } else {
+        await apiPut('/db-metadata?path=' + encodeURIComponent(path), { ...payload,
+          expected_schema_revision: revision, operation_id: crypto.randomUUID() });
+      }
+    } catch (error) {
+      reservation?.cancel();
+      throw error;
+    }
+    if (reservation) {
+      const restore = async target => {
+        const latest = await apiFetch('/db-metadata?path=' + encodeURIComponent(path));
+        await saveSheetDefault(path, target, latest?.schema_revision || 0, null, { skipHistory: true });
+      };
+      reservation.fill(() => restore(before), () => restore(next), label);
     }
     showStatus(template ? '新規トピックのノートテンプレートを設定しました' : 'ノートテンプレートの設定を解除しました');
   }

@@ -36,7 +36,7 @@
       row3.appendChild(fmt.makeGroup([fmt.makeLabel('小山高'), subHInp, fmt.makeLabel('%')]));
       container.appendChild(row3);
     }
-    _bdCompactStyleFields(container, kind, style, options);
+    _bdCompactStyleFields(container, kind, style, options, deferFormat ? addFormatFields : null);
     // リセットボタンは詳細パネルの style-row に移動 (2026-04-18)
     return;
   }
@@ -180,15 +180,19 @@
 }
 
 // 操作部を複製せず共通ポップアップへ移し、保存・Undo・無効条件を維持する。
-function _bdCompactStyleFields(container, kind, style, options = {}) {
+function _bdCompactStyleFields(container, kind, style, options = {}, addFormatFields = null) {
   const fmt = window.gbFmt;
   if (!fmt || typeof openFormatPopup !== 'function') return;
   container.classList.add('bd-compact-style-fields');
-  const controls = new Map();
-  for (const el of container.querySelectorAll('[data-bd-style-field-container],[data-bd-style-field]')) {
-    const key = el.dataset.bdStyleFieldContainer || el.dataset.bdStyleField;
-    if (!controls.has(key)) controls.set(key, el.closest('[data-bd-style-field-container]') || el);
-  }
+  const collectControls = root => {
+    const fields = new Map();
+    for (const el of root.querySelectorAll('[data-bd-style-field-container],[data-bd-style-field]')) {
+      const key = el.dataset.bdStyleFieldContainer || el.dataset.bdStyleField;
+      if (!fields.has(key)) fields.set(key, el.closest('[data-bd-style-field-container]') || el);
+    }
+    return fields;
+  };
+  let controls = collectControls(container);
   const labels = {
     bgColor:'背景色', borderColor:'枠線色', borderWidth:'枠線太さ', textColor:'文字色',
     textStrokeColor:'フチ色', textStrokeWidth:'フチ幅', fontSize:'サイズ', fontFamily:'フォント',
@@ -199,7 +203,7 @@ function _bdCompactStyleFields(container, kind, style, options = {}) {
     cloudBumpWidth:'山の幅', cloudBumpHeight:'山の高さ', cloudOffset:'ズラし量',
     cloudSubWidthRatio:'小山幅', cloudSubHeightRatio:'小山高',
   };
-  const remaining = new Set(controls.keys());
+  let remaining = new Set(controls.keys());
   remaining.delete('name');
   const unit = key => {
     const node = controls.get(key);
@@ -232,22 +236,32 @@ function _bdCompactStyleFields(container, kind, style, options = {}) {
     ['ライン',[['color','width','style','arrow']]],
     ['ライン上の文字',[['textVisible','textAlongPath','textAutoFlip'],['labelTextColor','fontBold','fontItalic'],['fontFamily'],['textShadowColor','textShadowWidth'],['labelBgColor','labelBorderColor','labelBorderWidth']]],
   ];
-  const content = [];
-  for (const [title, rows] of plans) {
-    const section = document.createElement('section');
-    section.className = 'gb-style-format-section';
-    const heading = document.createElement('div');
-    heading.className = 'gb-fmt-section-title';
-    heading.textContent = title;
-    section.appendChild(heading);
-    rows.map(row).filter(el => el.childElementCount).forEach(el => section.appendChild(el));
-    if (section.children.length > 1) content.push(section);
-  }
-  if (remaining.size) { const extra = row([...remaining]); if (extra.childElementCount) content.push(extra); }
+  const buildContent = () => {
+    if (addFormatFields) {
+      const fragment = document.createDocumentFragment();
+      addFormatFields(fragment, fragment);
+      controls = collectControls(fragment);
+      remaining = new Set(controls.keys());
+    }
+    const content = [];
+    for (const [title, rows] of plans) {
+      const section = document.createElement('section');
+      section.className = 'gb-style-format-section';
+      const heading = document.createElement('div');
+      heading.className = 'gb-fmt-section-title';
+      heading.textContent = title;
+      section.appendChild(heading);
+      rows.map(row).filter(el => el.childElementCount).forEach(el => section.appendChild(el));
+      if (section.children.length > 1) content.push(section);
+    }
+    if (remaining.size) { const extra = row([...remaining]); if (extra.childElementCount) content.push(extra); }
+    return content;
+  };
+  let content = addFormatFields ? null : buildContent();
   const storage = document.createElement('div');
   storage.hidden = true;
   storage.className = 'bd-style-format-storage';
-  content.forEach(el => storage.appendChild(el));
+  content?.forEach(el => storage.appendChild(el));
   const open = document.createElement('button');
   open.type = 'button';
   open.className = 'bd-style-format-open';
@@ -274,6 +288,7 @@ function _bdCompactStyleFields(container, kind, style, options = {}) {
   container.replaceChildren(...(name ? [name] : []), ...structuralRows, open, storage);
   open.addEventListener('click', () => {
     closeAllFormatPopups();
+    content ??= buildContent();
     const popup = openFormatPopup(open, {
       title, fields:[], content, className:'gb-fmt-popup--board-style',
       onClose() {

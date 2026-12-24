@@ -29,18 +29,8 @@
       .catch(error => Scene()?.flashStatus?.('アノテートのバージョンを開けませんでした: ' + String(error?.message || error), 5000));
   }
 
-  function publicImageUrl(raw) {
-    try {
-      const url = new URL(String(raw || ''), location.href), host = url.hostname.toLowerCase().replace(/\.+$/, '');
-      if (!['http:', 'https:'].includes(url.protocol) || url.origin === location.origin || url.username || url.password) return '';
-      if (!host.includes('.') || /\.(?:localhost|local|lan|home|internal|localdomain)$/.test(host)
-        || host.includes(':') || /^(?:0|10|127)\./.test(host) || /^169\.254\./.test(host)
-        || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
-        || /^192\.168\./.test(host) || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
-        || /^198\.(?:18|19)\./.test(host) || /^(?:22[4-9]|2[3-5]\d)\./.test(host)) return '';
-      return url.href;
-    } catch { return ''; }
-  }
+  // 外へ渡してよい画像の場所の判定は、本体と共通（gb-resource-url.js）。
+  const publicImageUrl = raw => window.MeldexResourceUrl.publicImageUrl(raw);
 
   // EPUBの本文は枠（iframe）の中で選ぶ（viewer-epub.js）。
   const epub = () => (window.MeldexViewerEpub?.isActive?.() ? window.MeldexViewerEpub : null);
@@ -106,9 +96,7 @@
     };
     return [
       ...(text ? [{ label: 'Googleで検索', icon: 'search', action: () => open('https://www.google.com/search?q=' + encodeURIComponent(text)) }] : []),
-      ...(image ? [{ label: 'Googleで画像検索', icon: 'scanSearch', action: () => open(imageUrl
-        ? 'https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(imageUrl)
-        : 'https://images.google.com/') }] : []),
+      ...(image ? [{ label: 'Googleで画像検索', icon: 'scanSearch', action: () => open(window.MeldexResourceUrl.imageSearchUrl(imageUrl)) }] : []),
     ];
   }
 

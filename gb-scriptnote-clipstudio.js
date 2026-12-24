@@ -66,7 +66,92 @@ function _sn2SepWaitForInput() {
   ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, resume, { capture: true, once: true }));
 }
 
+function _sn2SepMessage(e) {
+  try {
+    const msg = _sn2SepResultMessage(JSON.parse(e.data));
+    const w = document.getElementById('sb-warn') || document.getElementById('sb-msg');
+    const colorMap = { countdown: 'var(--orange)', progress: 'var(--accent2)', done: 'var(--orange)', status: 'var(--fg2)', error: 'var(--red)' };
+    if (w) {
+      if (msg.type === 'countdown') w.textContent = `CLIP STUDIO PAINTへ送信: ${msg.seconds}秒後にペースト開始...`;
+      else w.textContent = msg.message || '';
+      if (w.id === 'sb-warn') w.style.display = w.textContent ? '' : 'none';
+      w.style.color = colorMap[msg.type] || '';
+      // 接続済み/進行中/完了などの通常状態は失敗ではないため、
+      // 「エラー: 」表示（#sb-warn[data-status-kind="error"] / #sb-msg[data-status-kind="error"]、
+      // gb-accessibility.css）を誤って出さないよう、実際の失敗時のみ error 扱いにする。
+      if (msg.type === 'error') {
+        w.dataset.statusKind = 'error';
+        if (w.id === 'sb-msg') w.setAttribute('aria-label', 'エラー: ' + w.textContent);
+      } else {
+        delete w.dataset.statusKind;
+        if (w.id === 'sb-msg') w.removeAttribute('aria-label');
+      }
+      if (msg.type === 'done' && msg.applicationVerified === true) setTimeout(() => {
+        w.textContent = '';
+        w.style.color = '';
+        delete w.dataset.statusKind;
+        if (w.id === 'sb-msg') w.removeAttribute('aria-label');
+        if (w.id === 'sb-warn') w.style.display = 'none';
+      }, 3000);
+    }
+    _sn2UpdateRunningDialog(msg);
+  } catch {}
+}
+
+function _sn2StandaloneScenario() {
+  return location.pathname.endsWith('/scenario-standalone.html');
+}
+
+// The standalone desktop server uses the existing session-checked POST boundary.
+async function _sn2ScenarioRequest(payload, keepalive = false) {
+  const response = await fetch('/api/scenario/clip-studio', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: payload, keepalive, mode: 'same-origin', redirect: 'error',
+  });
+  if (!response.ok) throw new Error('CLIP STUDIO連携への送信に失敗しました (' + response.status + ')');
+  return response;
+}
+
+function _sn2ScenarioChannel() {
+  let sending = false;
+  const stop = () => _sn2ScenarioRequest(JSON.stringify({command:'stop'}), true);
+  const close = () => {
+    window.removeEventListener('pagehide', close);
+    if (sending) stop().catch(() => {});
+  };
+  window.addEventListener('pagehide', close);
+  const report = error => _sn2SepMessage({data:JSON.stringify({type:'error', message:error.message})});
+  async function paste(payload) {
+    sending = true;
+    try {
+      const response = await _sn2ScenarioRequest(payload);
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let rest = '', finished = false;
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        const lines = (rest + value).split('\n');
+        rest = lines.pop();
+        for (const data of lines) {
+          const msg = JSON.parse(data);
+          if (msg.type === 'done' || msg.type === 'error' ||
+              (msg.type === 'status' && msg.message === '中断されました')) finished = true;
+          _sn2SepMessage({data});
+        }
+      }
+      if (!finished) throw new Error('送信結果を確認できませんでした。送信先の内容をご確認ください。');
+    } catch (error) { report(error); }
+    finally { sending = false; }
+  }
+  return { readyState: WebSocket.OPEN, close, send(payload) {
+    if (JSON.parse(payload).command === 'stop') { stop().catch(report); return; }
+    if (sending) throw new Error('送信中です');
+    paste(payload);
+  } };
+}
+
 function _sn2SepConnect() {
+  if (_sn2StandaloneScenario()) return;
   if (!_sn2SepUserActive) { _sn2SepWaitForInput(); return; }
   if (_sn2SepWs && (_sn2SepWs.readyState === WebSocket.OPEN || _sn2SepWs.readyState === WebSocket.CONNECTING)) return;
   if (_sn2SepRefCount === 0) return;
@@ -86,37 +171,7 @@ function _sn2SepConnect() {
         }
       };
       _sn2SepWs.onerror = () => { _sn2SepConnected = false; _sn2SepConnecting = false; };
-      _sn2SepWs.onmessage = (e) => {
-        try {
-          const msg = _sn2SepResultMessage(JSON.parse(e.data));
-          const w = document.getElementById('sb-warn') || document.getElementById('sb-msg');
-          const colorMap = { countdown: 'var(--orange)', progress: 'var(--accent2)', done: 'var(--orange)', status: 'var(--fg2)', error: 'var(--red)' };
-          if (w) {
-            if (msg.type === 'countdown') w.textContent = `CLIP STUDIO PAINTへ送信: ${msg.seconds}秒後にペースト開始...`;
-            else w.textContent = msg.message || '';
-            if (w.id === 'sb-warn') w.style.display = w.textContent ? '' : 'none';
-            w.style.color = colorMap[msg.type] || '';
-            // 接続済み/進行中/完了などの通常状態は失敗ではないため、
-            // 「エラー: 」表示（#sb-warn[data-status-kind="error"] / #sb-msg[data-status-kind="error"]、
-            // gb-accessibility.css）を誤って出さないよう、実際の失敗時のみ error 扱いにする。
-            if (msg.type === 'error') {
-              w.dataset.statusKind = 'error';
-              if (w.id === 'sb-msg') w.setAttribute('aria-label', 'エラー: ' + w.textContent);
-            } else {
-              delete w.dataset.statusKind;
-              if (w.id === 'sb-msg') w.removeAttribute('aria-label');
-            }
-            if (msg.type === 'done' && msg.applicationVerified === true) setTimeout(() => {
-              w.textContent = '';
-              w.style.color = '';
-              delete w.dataset.statusKind;
-              if (w.id === 'sb-msg') w.removeAttribute('aria-label');
-              if (w.id === 'sb-warn') w.style.display = 'none';
-            }, 3000);
-          }
-          _sn2UpdateRunningDialog(msg);
-        } catch {}
-      };
+      _sn2SepWs.onmessage = _sn2SepMessage;
     }).catch(() => {
       _sn2SepConnected = false;
       _sn2SepConnecting = false;
@@ -198,7 +253,7 @@ function _sn2RowsForClipStudio(editor) {
   return rows;
 }
 
-function sn2CopyForClipStudio() {
+async function sn2CopyForClipStudio() {
   const editor = _sn2GetActiveEditor();
   if (!editor?.doc) {
     if (typeof showStatus === 'function') showStatus('シナリオが開かれていません', true);
@@ -206,6 +261,16 @@ function sn2CopyForClipStudio() {
   }
   if (typeof editor._syncAllFromDom === 'function') editor._syncAllFromDom();
 
+  if (_sn2StandaloneScenario() && !_sn2SepWs && !window.MeldexStandaloneCloud?.isCloudMode?.()) {
+    try {
+      const reply = await _sn2ScenarioRequest(JSON.stringify({command:'ping'}));
+      if ((await reply.json()).type === 'pong' && !_sn2SepWs && editor === _sn2GetActiveEditor()) {
+        _sn2SepWs = _sn2ScenarioChannel();
+        _sn2SepConnected = true;
+      }
+    } catch { /* Preserve clipboard export when Windows integration is unavailable. */ }
+    if (editor !== _sn2GetActiveEditor()) return;
+  }
   _sn2SepConnect();
 
   if (_sn2SepConnected && _sn2SepWs && _sn2SepWs.readyState === WebSocket.OPEN) {

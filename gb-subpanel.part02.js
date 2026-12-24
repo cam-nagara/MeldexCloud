@@ -616,9 +616,9 @@
     _restoreTabsFromLayout();
     // 対象の種類・実在確認の通信を先に始め、右レールを開く描き直しと並行させる
     // （描き直しの後に通信を始めると、フォルダを開くまでが0.3秒を超えることがあった）。
-    const normalized = _normalizeTarget(target);
+    const normalized = _normalizeTarget(target, opts.fromDrop === true);
     normalized.catch(() => {});
-    if (target?.type === 'form-app' && typeof FormAppComponent !== 'undefined' && typeof FormAppComponent.prepareOpenRead === 'function') {
+    if (target?.type === 'form-app' && !_subpanelIsVisible() && typeof FormAppComponent !== 'undefined' && typeof FormAppComponent.prepareOpenRead === 'function') {
       // 読み取りの通信を送り出してから、右レールの描き直しを始める。
       await new Promise(resolve => setTimeout(resolve, 0));
       if (seq !== _opSeq) return false;
@@ -657,7 +657,13 @@
       || (targetTab && !_sameTarget(targetTab.history[targetTab.index], entry));
     if (tab?.id === _activeId && _sameTarget(_current, entry)
         && !Object.keys(entry.state || {}).length && !_current.loadError
-        && !_contentEl?.querySelector('.gb-subpanel-error')) return true;
+        && !_contentEl?.querySelector('.gb-subpanel-error')) {
+      // 幅変更前から開いている同じタブでも、スマホでは既存の編集面をドロワーへ移す。
+      if (mobile && !_root.classList.contains('cloud-mobile-side-drawer-panel-content')) {
+        return _openMobileDrawer(_current);
+      }
+      return true;
+    }
     let added = false;
     if (!tab) {
       tab = { id: _newTabId(), entry, history: [entry], index: 0 };
@@ -741,19 +747,17 @@
     const path = root ? _folderOnSurface(root, () => _folderPath) : kept?.path;
     const grid = root || kept?.root;
     if (!_folderGridHasRenderedPath(grid, path)) return null;
-    if (root) _captureCurrentEntryState();
     if (!await closeTab(id)) return false;
     const surface = _takeKeptFolderSurface(path);
     if (!surface) return false;
     const label = path === entry.path ? entry.label : _basename(path);
     const tabId = GBTabs.addTab(paneId, label, 'folder', path, entry.state, {
-      forceNewTab: true, folderSurface: surface,
+      forceNewTab: true, folderSurface: surface, folderInsertIndex: index,
     });
     if (!tabId) {
       await open({ ...entry, path, label }, { folderSurface: surface, index });
       return false;
     }
-    if (Number.isInteger(index)) GBTabs.moveTab(paneId, tabId, paneId, index);
     _applySurfaceScroll(surface.root, entry.state?._subpanelSurface?.scroll);
     return true;
   }
@@ -763,10 +767,10 @@
     if (!tab) return null;
     const entry = { ...(tab.history[tab.index] || tab.entry) };
     if (tab.id === _activeId) {
-      _captureCurrentEntryState();
-      const live = _current && _sameTarget(_current, entry) ? { ..._current } : entry;
+      // closeTab の遷移ガードが保存前に最新の状態を取り込む。二重取得を避ける。
+      const live = _current && _sameTarget(_current, entry) ? _current : entry;
       if (!await closeTab(id)) return null;
-      return live;
+      return { ...live };
     }
     await closeTab(id);
     return entry;
@@ -829,6 +833,9 @@
 
   // dragover 用: 挿入位置の前のタブ。タブの矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む（M-027）
   function _stripTabBefore(strip, clientX) {
+    if (typeof MeldexDnD !== 'undefined' && MeldexDnD.tabDropPosition) {
+      return MeldexDnD.tabDropPosition(strip, clientX);
+    }
     const els = [...strip.querySelectorAll(':scope > .gb-tab')];
     const rectOf = el => (typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect ? MeldexDnD.cachedRect(el) : el.getBoundingClientRect());
     const before = els.find(el => { const r = rectOf(el); return clientX < r.left + r.width / 2; }) || null;
@@ -854,7 +861,9 @@
   }
 
   function _dropKinds(event) {
-    const types = Array.from(event.dataTransfer?.types || []);
+    const advertised = (typeof MeldexDnD !== 'undefined' && MeldexDnD.transferTypes?.(event))
+      || event.dataTransfer?.types || [];
+    const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
     return {
       own: types.includes(TAB_MIME),
       main: types.includes(MAIN_TAB_MIME),
@@ -929,6 +938,7 @@
       event.preventDefault(); event.stopPropagation();
       event.dataTransfer.dropEffect = kinds.own || kinds.main ? 'move' : 'copy';
       const { before, last } = _stripTabBefore(strip, event.clientX);
+      if (kinds.node && typeof MeldexDnD !== 'undefined') MeldexDnD.flushDropFeedback?.(event);
       _setStripMarker(strip, before || last, before ? 'gb-tab-drop-before' : last ? 'gb-tab-drop-after' : '');
     });
     strip.addEventListener('dragleave', event => {
@@ -997,6 +1007,23 @@
     _renderStrip();
     const active = _activeTab();
     if (active && !node?.collapsed && (!_current || !_sameTarget(_current, active.history[active.index]))) {
+      // 同時復元時、最初の境界操作や閉じる操作まで表示ロックの初回通信を
+      // 持ち越さない。保存済みのシートとペインが一致する要求だけを共有する。
+      // 通信中・失敗時・対象変更時の判定と再配信は従来どおり ViewLock に任せる。
+      const restored = active.history[active.index];
+      if (!_current && typeof _startupSplashHidden !== 'undefined' && !_startupSplashHidden && window.ViewLock?.get) {
+        const main = GBLayout.getAllPanes(GBLayout.root).find(pane => pane.meldexRole === 'main');
+        const sheet = main?.tabs?.[main.activeTabIndex];
+        if (restored?.type === 'scriptnote' && sheet?.path && DB_VIEW_TYPES.has(sheet.type)) {
+          void ViewLock.get(ViewLock.viewKey(sheet.path, main.id));
+        }
+        // サブパネルを閉じる操作はサブ側の表示ロックで判定する。押されてから
+        // 初回の確認を始めると、復元の通信と処理の後ろで閉じる操作が待たされる。
+        // 表示中のサブの1件だけを先に確認する（閉じたサブでは通信しない）。
+        if (restored?.path && (restored.type === 'scriptnote' || restored.type === 'page' || DB_VIEW_TYPES.has(restored.type))) {
+          void ViewLock.get(ViewLock.viewKey(restored.path, INNER_PANE_ID));
+        }
+      }
       setTimeout(() => {
         if (_activeTab() === active && !_sameTarget(_current, active.history[active.index])) _showTab(active);
       }, 0);
@@ -1157,7 +1184,8 @@
       if (!entry) return;
       const exact = entry.path === oldPath;
       _updatePathRefs(entry, APP_PATH_REF_KEYS, oldPath, newPath);
-      if (entry.state) _updatePathRefs(entry.state, APP_PATH_REF_KEYS, oldPath, newPath);
+      if (entry.state) _updatePathRefs(entry.state, entry.type === 'map'
+        ? [...APP_PATH_REF_KEYS, 'mapPath'] : APP_PATH_REF_KEYS, oldPath, newPath);
       if (entry.state?.viewerUrl) entry.state.viewerUrl = updateViewerUrl(entry.state.viewerUrl);
       if (exact && options.label != null) entry.label = options.label;
     };

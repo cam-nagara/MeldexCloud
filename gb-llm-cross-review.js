@@ -100,6 +100,8 @@
     if (['sheet', 'database', 'db', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'table', 'form'].includes(raw)) return 'sheet';
     if (['board', 'canvas'].includes(raw)) return 'board';
     if (['scriptnote', 'scenario'].includes(raw)) return 'scriptnote';
+    const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lowerPath);
+    if (packageType === 'scriptnote' || packageType === 'board') return packageType;
     if (lowerPath.endsWith('.mel-scenario') || lowerPath.endsWith('.scriptnote.json')) return 'scriptnote';
     if (lowerPath.endsWith('.mel-sheet')) return 'sheet';
     if (lowerPath.endsWith('.mel-board') || lowerPath.endsWith('.board.md')) return 'board';

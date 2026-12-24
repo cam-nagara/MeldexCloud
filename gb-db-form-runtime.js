@@ -395,7 +395,20 @@
       }
     }
     const change = async path => {
-      if (!await confirmLeave(panel)) { select.value = session.path; return; }
+      const request = ++changeRequest;
+      if (!await confirmLeave(panel)) {
+        if (request === changeRequest) select.value = session.path;
+        return;
+      }
+      if (request !== changeRequest || !panel.isConnected) return;
+      // 詳細が読み込み中でも、旧レコードの遅い描画で新規入力を上書きさせない。
+      // 保存を完了できないときは詳細と選択先を保持する。
+      const detail = panel._meldexEntityDetailController;
+      if (detail) {
+        const closed = await detail.dispose().catch(() => false);
+        if (request !== changeRequest || !panel.isConnected) return;
+        if (!closed) { select.value = session.path; return; }
+      }
       session.path = path; select.value = path; await renderRecord();
     };
     const button = (label, fn, e2eId) => { const result = document.createElement('button'); result.type = 'button'; result.className = 'gb-btn'; result.textContent = label; result.dataset.e2eId = e2eId; result.addEventListener('click', fn); nav.appendChild(result); return result; };
@@ -409,7 +422,7 @@
     checkbox.addEventListener('change', () => { session.continuous = checkbox.checked; });
     select.addEventListener('change', () => change(select.value));
     const panel = document.createElement('div'); panel.className = 'gb-form-record-panel'; root.appendChild(panel);
-    let generation = 0;
+    let generation = 0, changeRequest = 0;
     async function renderRecord() {
       const current = ++generation;
       panel.replaceChildren();
@@ -476,7 +489,7 @@
               topicTabs: true, readOnly: access.readOnly || ctx?.readOnly });
           } else {
             const hint = document.createElement('p'); hint.textContent = '既存トピックの編集には共通レイアウトを選択してください。'; panel.appendChild(hint);
-            await MeldexEntityDetail.mount({ root: panel, path, surface: 'main', readOnly: access.readOnly, ctx, emptyProperties: cfg.fields,
+            await MeldexEntityDetail.mount({ root: panel, path, data, surface: 'main', readOnly: access.readOnly, ctx, emptyProperties: cfg.fields,
               onTitleChange: name => updateRecordTitle(path, name),
               historyScope: () => ctx?.formApp?._historyScope?.() || (typeof _dbViewConfigHistoryScope === 'function' ? _dbViewConfigHistoryScope(dbPath) : 'db:' + dbPath),
             }).ready;

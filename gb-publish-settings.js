@@ -50,7 +50,7 @@ function getCurrentPublishContext() {
     };
   }
   if (tab?.type === 'scriptnote' && tab.path) {
-    const stem = String(tab.path).split('/').pop().replace(/(\.mel-scenario|\.scriptnote\.json)$/i, '');
+    const stem = String(tab.path).split('/').pop().replace(/(\.mscn|\.mel-scenario|\.scriptnote\.json)$/i, '');
     return { kind: 'scriptnote', label: tab.label || stem || 'シナリオ', path: tab.path };
   }
   return { kind: '', label: '未選択', path: '' };
@@ -62,7 +62,7 @@ function _publishContextFromEditorHost() {
   const path = String(host.path);
   const name = path.split('/').pop() || '';
   if (host.kind === 'scriptnote') {
-    return { kind: 'scriptnote', label: host.label || name.replace(/(\.mel-scenario|\.scriptnote\.json)$/i, '') || 'シナリオ', path };
+    return { kind: 'scriptnote', label: host.label || name.replace(/(\.mscn|\.mel-scenario|\.scriptnote\.json)$/i, '') || 'シナリオ', path };
   }
   if (host.kind === 'page') return { kind: 'page', label: host.label || name.replace(/\.md$/, '') || 'ノート', path };
   if (host.kind === 'database') return { kind: 'database', label: host.label || name || 'シート', path };

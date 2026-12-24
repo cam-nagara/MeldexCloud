@@ -416,11 +416,14 @@ function bdAddAt(x, y, text, opts) {
       ? bdCreateNodeWithStyle(resolvedText, x, y, opts)
       : bdNode(resolvedText, x, y, 160, 0, opts);
     bd.nodes.push(n);
-    if (typeof bdAppendFastNode !== 'function' || !bdAppendFastNode(n)) {
+    // 最初の1枚の全描画や親子・内包・外部参照の更新は従来どおり予約する。
+    const appendResult = opts == null && bd.nodes.length > 1 && !n.parent && !n.contained
+      && !n.container && !n.img && !n.link ? { rendered: false } : null;
+    if (typeof bdAppendFastNode !== 'function' || !bdAppendFastNode(n, appendResult)) {
       if (typeof bdRequestFullRender === 'function') bdRequestFullRender('add-at-fallback');
       else bdRender();
     }
-    if (typeof bdMarkNodeDirty === 'function') bdMarkNodeDirty(n.id, 'add-at');
+    if (typeof bdMarkNodeDirty === 'function') bdMarkNodeDirty(n.id, 'add-at', appendResult);
     if (typeof bdMarkExtrasDirty === 'function') bdMarkExtrasDirty({ minimap: true, boardUi: true, comments: [n.id] }, 'add-at');
     bdSelect(n.id);
     bdDirty();
@@ -666,6 +669,8 @@ async function _bdReviewConflict(path, documentKey) {
 
 async function bdSave() {
   if (bdDropboxReadOnly()) return false;
+  const nativeDestination = window.BoardStandaloneFS?.nativeBoardDestination?.();
+  const currentDestination = window.MeldexBoardStandalone?.saveDestination?.();
   const openSeqBeforeTitle = bd._openSeq;
   if (bd._titleMutation) {
     await bd._titleMutation.promise;
@@ -726,18 +731,22 @@ async function bdSave() {
   const documentKey = coordinator ? coordinator.documentKeyForPath(savePath) : savePath;
   const transportRevisionAtRequestTime = bd.lastSavedTransportRevision || bd.lastSavedEtag || '';
   const sendFn = (previousResult) => {
+    if (currentDestination && !currentDestination()) throw new Error('ボードの保存先が変わりました');
     const chainedRevision = previousResult?.transport_revision || previousResult?.etag || '';
     const revisionForWrite = chainedRevision && coordinator
       ? coordinator.normalizeTransportRevision(coordinator.currentTransportName(), chainedRevision)
       : transportRevisionAtRequestTime;
+    // Native board drafts own retries. A second outbox replay would bypass bdSave
+    // and lose the published revision needed by the next edit.
     return apiPut('/file?path=' + encodeURIComponent(savePath), {
+      ...nativeDestination,
       content: markdown,
       if_match_etag: revisionForWrite && coordinator
         ? coordinator.revisionTokenForWrite(revisionForWrite, coordinator.currentTransportName())
         : (chainedRevision || bd.lastSavedEtag || ''),
       transport_revision: revisionForWrite || '',
       skip_if_missing: true,
-    });
+    }, nativeDestination ? { requireRemoteCommit: true } : undefined);
   };
   try {
     // 工程2-C項目2: 500ms自動保存・切替/閉じる保存（いずれもbdSave経由）を
@@ -769,6 +778,7 @@ async function bdSave() {
     // dirty を外してから呼出元へ戻るまでにも、古い読込が届くことがある。
     bd._topicSaveVersion = Number(bd._topicSaveVersion || 0) + 1;
     if (saveResult?.etag) bd.lastSavedEtag = saveResult.etag;
+    if (saveResult?.board_file_revision) bd._nativeFileRevision = saveResult.board_file_revision;
     if (coordinator && (saveResult?.transport_revision || saveResult?.etag)) {
       bd.lastSavedTransportRevision = coordinator.normalizeTransportRevision(
         coordinator.currentTransportName(),

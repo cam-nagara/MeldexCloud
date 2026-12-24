@@ -9,6 +9,7 @@
   const EDITABLE_SELECTOR = [
     '#page-content',
     '#entity-freetext',
+    '.gb-form-app .meldex-entity-detail-editor[contenteditable="true"]',
     '#dp-editable',
     '#board-note-editable',
     '.sn2-text[contenteditable="true"]',
@@ -897,4 +898,3 @@
 
   function _isAnnotationActive() {
     if (document.body?.classList?.contains('ann-toolbar-active')) return true;
-    if (document.getElementById('ann-toolbar')?.classList?.contains('visible')) return true;

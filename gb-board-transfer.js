@@ -999,8 +999,20 @@
     document.addEventListener('pointerdown', event => {
       const canvas = event.target?.closest?.('#bd-canvas,[data-bd-role="canvas"]');
       if (!canvas) return;
-      lastBoardPoint = bdScreenToWorld(event.clientX, event.clientY, canvas);
+      const saved = pointerPoints.get(event);
+      pointerPoints.delete(event);
+      lastBoardPoint = saved && saved.canvas === canvas && saved.path === bd.path && saved.seq === bd._openSeq
+        && saved.zoom === bd.zoom && saved.rotation === bd.rotation && saved.panX === bd.panX && saved.panY === bd.panY
+        ? saved.point : bdScreenToWorld(event.clientX, event.clientY, canvas);
     }, { passive: true });
+  }
+
+  // 同じ押下の間だけ、選択でパネルやハンドルが変わる前の座標を引き継ぐ。
+  // 伝播を止めた入力では貼り付け位置を更新しない。
+  const pointerPoints = new WeakMap();
+  function preparePastePoint(event, canvas, point) {
+    pointerPoints.set(event, { canvas, point, path: bd.path, seq: bd._openSeq,
+      zoom: bd.zoom, rotation: bd.rotation, panX: bd.panX, panY: bd.panY });
   }
 
   global.MeldexBoardTransfer = {
@@ -1011,6 +1023,7 @@
     captureBoardCopy,
     handlePasteEvent,
     processTransfer,
+    preparePastePoint,
     requestPaste,
     setEntityDragData,
     setBoardNodesDragData,

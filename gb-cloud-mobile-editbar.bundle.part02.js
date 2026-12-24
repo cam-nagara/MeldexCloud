@@ -1,3 +1,4 @@
+    if (document.getElementById('ann-toolbar')?.classList?.contains('visible')) return true;
     try {
       return typeof ann !== 'undefined' && !!ann?.active;
     } catch (_err) {
@@ -151,14 +152,14 @@
     return true;
   }
 
-  function _restoreSelection() {
+  function _restoreSelection(saved = _savedRange) {
     const editable = _activeEditable || _getActiveEditable();
     if (!editable) return false;
     editable.focus?.({ preventScroll: true });
-    if (!_savedRange) return true;
-    const rangeRoot = _savedRange.commonAncestorContainer?.nodeType === Node.ELEMENT_NODE
-      ? _savedRange.commonAncestorContainer
-      : _savedRange.commonAncestorContainer?.parentElement;
+    if (!saved) return true;
+    const rangeRoot = saved.commonAncestorContainer?.nodeType === Node.ELEMENT_NODE
+      ? saved.commonAncestorContainer
+      : saved.commonAncestorContainer?.parentElement;
     if (!rangeRoot?.isConnected || !editable.contains(rangeRoot)) {
       // contenteditableのtextContent/innerHTML更新後は旧RangeのnodeがDOM外になる。
       // Phone編集バーがそのRangeを復元すると選択APIが失敗し、直後の実選択も失われる。
@@ -168,10 +169,10 @@
     const sel = window.getSelection?.();
     if (!sel) return false;
     sel.removeAllRanges();
-    sel.addRange(_savedRange.cloneRange());
+    sel.addRange(saved.cloneRange());
     try {
       if (typeof rtTarget !== 'undefined') rtTarget = editable;
-      if (typeof rtSavedSelection !== 'undefined') rtSavedSelection = _savedRange.cloneRange();
+      if (typeof rtSavedSelection !== 'undefined') rtSavedSelection = saved.cloneRange();
     } catch (_err) {
       // See _saveSelection().
     }
@@ -190,11 +191,23 @@
     return !!editable?.matches?.('#page-content, #entity-freetext, #dp-editable');
   }
 
-  function _execTextCommand(command, value) {
-    _restoreSelection();
+  function _execTextCommand(command, value, saved) {
+    if (!_restoreSelection(saved)) return;
     const editable = _activeEditable || _getActiveEditable();
     if (_isLegacyRichTextEditable(editable) && typeof rtCmd === 'function') {
       rtCmd(command, value);
+    } else if (command === 'bold' && editable?.matches(BOARD_BODY)
+        && Number(getComputedStyle(editable).fontWeight) >= 600) {
+      // カード全体の太さは本文の装飾とは独立。継承した太字を解除する span ではなく、
+      // 選択部分の b だけを切り替え、同じ入力処理内でカードの太さを元に戻す。
+      const weight = editable.style.getPropertyValue('font-weight');
+      const priority = editable.style.getPropertyPriority('font-weight');
+      editable.style.setProperty('font-weight', 'normal');
+      try { document.execCommand(command, false, null); }
+      finally {
+        if (weight) editable.style.setProperty('font-weight', weight, priority);
+        else editable.style.removeProperty('font-weight');
+      }
     } else {
       document.execCommand(command, false, value || null);
     }
@@ -211,25 +224,66 @@
     _saveSelection();
   }
 
+  // 書式を選んでいる間に別のカードや文書へ移動した場合、古い操作を確定させない。
+  function _sameFormatOwner(owner, session) {
+    const focused = _editableFromNode(document.activeElement);
+    return owner?.isConnected && owner === _activeEditable && (!focused || focused === owner)
+      && owner._bdEditSession === session && (!session || session.currentEdit())
+      && (!owner.matches('.bd-text') || owner.matches(BOARD_BODY));
+  }
+
   function _openColor(anchor, command) {
-    _restoreSelection();
-    if (typeof openColorPalette !== 'function') return;
+    if (typeof openColorPalette !== 'function' || !_restoreSelection()) return;
+    const owner = _activeEditable, session = owner?._bdEditSession;
+    const board = owner?.matches(BOARD_BODY);
     const fallback = command === 'hiliteColor' ? '#ffff88' : '#ffffff';
+    let saved = _savedRange?.cloneRange(), closed = false;
+    // 共通パレットはスウォッチへ自動フォーカスする。外の要素への blur は通常通り確定する。
+    const keepEditing = event => {
+      if (event.relatedTarget === anchor ||
+          event.relatedTarget?.closest?.('.gb-palette-popup')?._bdFormatOwner === owner) {
+        event.stopImmediatePropagation();
+      }
+    };
     openColorPalette(anchor, anchor?.dataset?.color || '', (color) => {
+      if (closed || !_sameFormatOwner(owner, session)) return;
+      if (board && (!saved || !owner.contains(saved.commonAncestorContainer))) return;
       const next = color || fallback;
       if (anchor?.dataset) anchor.dataset.color = next;
-      _execTextCommand(command, next);
-    });
+      _execTextCommand(command, next, saved);
+      saved = _savedRange?.cloneRange();
+    }, { onClose() {
+      closed = true;
+      if (!board) return;
+      // Escape では共通パレットが onClose の後で起点ボタンへフォーカスを戻す。
+      queueMicrotask(() => {
+        owner.removeEventListener('blur', keepEditing, true);
+        if (_sameFormatOwner(owner, session) &&
+            (document.activeElement === anchor || document.activeElement === document.body)) {
+          _restoreSelection(saved);
+        }
+      });
+    }});
+    if (board && !closed) {
+      const popup = document.querySelector('.gb-palette-popup');
+      if (popup) {
+        popup._bdFormatOwner = owner;
+        owner.addEventListener('blur', keepEditing, true);
+      }
+    }
   }
 
   function _normalizeSafeMobileUrl(rawUrl) {
-    const raw = String(rawUrl || '').trim();
-    if (!raw) return null;
+    const input = String(rawUrl || '');
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(input)) return null;
+    const raw = input.trim();
+    if (!raw || /[\s<>"'\\]/.test(raw)) return null;
     let candidate = raw;
     if (!/^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
       if (!/^[^\s/@]+\.[^\s/]{2,}([/?#].*)?$/i.test(candidate)) return null;
       candidate = 'https://' + candidate;
     }
+    if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(candidate)) return null;
     try {
       const parsed = new URL(candidate);
       if (!['http:', 'https:', 'mailto:', 'tel:'].includes(parsed.protocol)) return null;
@@ -240,9 +294,10 @@
   }
 
   function _createLink() {
-    _restoreSelection();
+    if (!_restoreSelection()) return;
+    const owner = _activeEditable, session = owner?._bdEditSession;
     const url = window.prompt?.('リンク先URL');
-    if (!url) return;
+    if (!url || !_sameFormatOwner(owner, session)) return;
     const safeUrl = _normalizeSafeMobileUrl(url);
     if (!safeUrl) {
       if (typeof showStatus === 'function') showStatus('安全なURLを入力してください', true);
@@ -251,7 +306,110 @@
     _execTextCommand('createLink', safeUrl);
   }
 
+  // ボードでは本文そのものを装飾する。ノート用のアイコン、仮の文字、別の編集欄は挿入しない。
+  const BOARD_BODY = '.bd-node.bd-editing .bd-text[contenteditable="true"]';
+  function _toggleBoardCallout(editable) {
+    const sel = window.getSelection();
+    if (!editable?.matches(BOARD_BODY) || document.activeElement !== editable || !sel?.rangeCount ||
+        !editable.contains(sel.anchorNode) || !editable.contains(sel.focusNode)) return false;
+    const range = sel.getRangeAt(0);
+    const rows = [];
+    // 初回の編集は text + br、見出し・箇条書きの操作後はブロック要素になる。
+    // br 境界をブロック境界と二重に残すと、確定時の本文に余分な改行が入る。
+    function collect(parent) {
+      let run = [];
+      const flush = br => {
+        if (run.length) rows.push({nodes: run, br});
+        else if (br) rows.push({nodes: [br], blank: true});
+        run = [];
+      };
+      for (const child of parent.childNodes) {
+        if (child.nodeName === 'BR') {
+          flush(child);
+        } else if (child.matches?.('ul,ol')) {
+          flush();
+          for (const item of child.children) if (item.matches('li')) collect(item);
+        } else if (child.matches?.('div,p,h1,h2,h3,blockquote')) {
+          flush();
+          rows.push({nodes: [child], block: child, blank: !child.textContent});
+        } else run.push(child);
+      }
+      flush();
+    }
+    collect(editable);
+    const caret = range.startContainer;
+    const touches = node => {
+      if (range.collapsed && node.parentNode === caret) {
+        const child = caret.childNodes[range.startOffset] || caret.lastChild;
+        return child === node || (child?.nodeName === 'BR' && child.previousSibling === node);
+      }
+      if (!range.intersectsNode(node)) return false;
+      // 行末から次行の先頭まで選択したとき、次の段落を含めない。
+      if (!range.collapsed && node.contains(range.endContainer) && !range.endOffset) {
+        let end = range.endContainer;
+        while (end !== node && !end.previousSibling) end = end.parentNode;
+        if (end === node) return false;
+      }
+      return true;
+    };
+    const selected = new Set(rows.filter(row => !row.blank && row.nodes.some(touches)));
+    if (!selected.size) return false;
+    const clear = [...selected].every(row => row.block?.classList.contains('callout-block'));
+    if (!editable.dispatchEvent(new InputEvent('beforeinput', {bubbles:true, cancelable:true}))) return false;
+    if (!editable.matches(BOARD_BODY) || document.activeElement !== editable ||
+        !editable.contains(sel.anchorNode) || !editable.contains(sel.focusNode)) return false;
+
+    // DOM 移動時に Range は親へ縮む。選択の向きと部分選択を元のテキストノードに戻す。
+    const point = (node, offset) => {
+      if (node.nodeType === Node.TEXT_NODE) return () => [node, offset];
+      const right = node.childNodes[offset], left = node.childNodes[offset - 1];
+      return () => {
+        const edge = right?.isConnected ? right : left?.isConnected ? left : null;
+        if (!edge) return [node, Math.min(offset, node.childNodes.length)];
+        return [edge.parentNode, Array.prototype.indexOf.call(edge.parentNode.childNodes, edge) + Number(edge === left)];
+      };
+    };
+    const anchor = point(sel.anchorNode, sel.anchorOffset), focus = point(sel.focusNode, sel.focusOffset);
+    // 変換する行に接する空行は明示的な空ブロックへ。離れた段落の br は動かさない。
+    const touched = new Set(selected);
+    for (const [i, row] of rows.entries()) {
+      if (!selected.has(row)) continue;
+      for (const direction of [-1, 1]) {
+        for (let j = i + direction; rows[j]?.blank && !rows[j].block; j += direction) {
+          if (rows[j].nodes[0].parentNode !== row.nodes[0].parentNode) break;
+          touched.add(rows[j]);
+        }
+      }
+    }
+    for (const [index, row] of rows.entries()) {
+      const {nodes, block, br, blank} = row;
+      const next = rows[index + 1];
+      if (br && next?.nodes[0].parentNode === br.parentNode && (touched.has(row) || touched.has(next))) br.remove();
+      if (!touched.has(row)) continue;
+      if (block?.nodeName === 'DIV') {
+        block.classList.toggle('callout-block', !clear);
+        continue;
+      }
+      const first = nodes[0];
+      const box = document.createElement('div');
+      if (!blank) box.className = 'callout-block';
+      first.before(box);
+      // .callout-block は flex。複数の装飾断片も1行の本文として配列する。
+      if (!block && nodes.length > 1) {
+        const span = document.createElement('span');
+        box.appendChild(span);
+        span.append(...nodes);
+      } else box.appendChild(first);
+    }
+    sel.setBaseAndExtent(...anchor(), ...focus());
+    _dispatchInput();
+    _saveSelection();
+    return true;
+  }
+
   function _insertCalloutFromMobile() {
+    const editable = _activeEditable || _getActiveEditable();
+    if (editable?.matches('.bd-text')) return _toggleBoardCallout(editable);
     _restoreSelection();
     if (typeof insertCallout === 'function') {
       insertCallout();
@@ -626,10 +784,15 @@
 
     const grid = document.createElement('div');
     grid.className = 'cloud-mobile-menu-grid';
+    const boardOwner = document.activeElement?.matches(BOARD_BODY) ? document.activeElement : null;
+    if (boardOwner) _overflowOverlay._bdFormatOwner = boardOwner;
+    const session = boardOwner?._bdEditSession;
     OVERFLOW_ITEMS.forEach((item, index) => {
       const itemId = _stableItemId(item, index);
       const button = _button('cloud-mobile-menu-item', item.label, item.icon, () => {
         _closeOverflowSheet();
+        if (boardOwner && (document.activeElement !== boardOwner || !_sameFormatOwner(boardOwner, session))) return;
+        if (!boardOwner && document.activeElement?.matches(BOARD_BODY)) return;
         item.action?.();
       });
       button.dataset.cloudMobileMenuAction = itemId;
@@ -639,7 +802,9 @@
     sheet.appendChild(grid);
     _overflowOverlay.appendChild(sheet);
     _overflowOverlay.addEventListener('pointerdown', (event) => {
-      if (event.target === _overflowOverlay) _closeOverflowSheet();
+      if (event.target !== _overflowOverlay) return;
+      if (boardOwner && document.activeElement === boardOwner) event.preventDefault();
+      _closeOverflowSheet();
     });
     document.body.appendChild(_overflowOverlay);
   }
@@ -733,168 +898,3 @@
     const currentBoardTitle = typeof _bdToolbarRoot === 'function'
       ? _bdToolbarRoot()?.querySelector('[data-bd-control="title"],#bd-title')?.textContent?.trim() : '';
     title.textContent = currentBoardTitle || (typeof bd !== 'undefined' && bd.label) || 'ボード';
-    title.dataset.cloudMobileBoardTitle = '1';
-    title.setAttribute('role', 'button');
-    title.setAttribute('aria-label', 'ボード名を編集');
-    title.title = 'ボード名を編集';
-    title.tabIndex = 0;
-    const editTitle = () => window._bdStartInlineBoardTitleEdit?.(title);
-    title.addEventListener('click', editTitle);
-    title.addEventListener('keydown', event => {
-      if (event.target !== title || !['Enter', ' '].includes(event.key)) return;
-      event.preventDefault();
-      editTitle();
-    });
-    header.appendChild(title);
-    const closeButton = _button('cloud-mobile-sheet-close', '閉じる', 'x', _closeOverflowSheet);
-    closeButton.dataset.cloudMobileMenuAction = 'close';
-    closeButton.dataset.e2eId = 'cloud-mobile-board-overflow-close';
-    header.appendChild(closeButton);
-    sheet.appendChild(header);
-
-    const grid = document.createElement('div');
-    grid.className = 'cloud-mobile-menu-grid';
-    BOARD_OVERFLOW_ITEMS.forEach((item, index) => {
-      const itemId = _stableItemId(item, index);
-      const button = _button('cloud-mobile-menu-item', item.label, item.icon, () => {
-        _closeOverflowSheet();
-        item.action?.();
-      });
-      button.dataset.cloudMobileMenuAction = itemId;
-      button.dataset.e2eId = `cloud-mobile-board-overflow-${itemId}`;
-      grid.appendChild(button);
-    });
-    sheet.appendChild(grid);
-    _overflowOverlay.appendChild(sheet);
-    _overflowOverlay.addEventListener('pointerdown', (event) => {
-      if (event.target === _overflowOverlay) _closeOverflowSheet();
-    });
-    document.body.appendChild(_overflowOverlay);
-  }
-
-  function _closeOverflowSheet() {
-    _overflowOverlay?.remove();
-    _overflowOverlay = null;
-  }
-
-  function _updateViewportVars(detail) {
-    const state = detail || _viewportState || {};
-    const vv = window.visualViewport || null;
-    const bottom = vv
-      ? Math.max(0, Math.round((window.innerHeight || state.innerHeight || vv.height) - vv.height - (vv.offsetTop || 0)))
-      : 0;
-    const value = `${bottom}px`;
-    if (document.documentElement.style.getPropertyValue('--cloud-mobile-editbar-bottom') !== value) {
-      document.documentElement.style.setProperty('--cloud-mobile-editbar-bottom', value);
-    }
-  }
-
-  // 同じ値の再設定も変更通知になり、ツールバーのあふれ判定を起こしてしまう。
-  // 変わる時だけ書く（あふれ判定と互いに起こし合う無限ループの防止）。
-  function _setHidden(el, hidden) {
-    if (el && el.hidden !== !!hidden) el.hidden = !!hidden;
-  }
-
-  function _hasVisibleInlineMobileMenu() {
-    const folderView = document.getElementById('folder-view');
-    const folderToolbar = document.getElementById('folder-toolbar');
-    return _isVisibleElement(folderView) && _isVisibleElement(folderToolbar)
-      && !!folderToolbar.querySelector('.tool-menu-btn');
-  }
-
-  function _refresh() {
-    if (!document.body) return;
-    const enabled = _isEnabled();
-    // 無効（パソコン表示）の時はどのバーも出さないため、文書全体からダイアログを探す重い判定を省く。
-    // パネル幅の変更や大きなシートの描画のたびに走り、境界線ドラッグを重くしていた（2026-11-11）。
-    const modalOpen = enabled && _hasBlockingModal();
-    const keyboardOpen = document.body.dataset.cloudMobileKeyboard === '1';
-    const annotationTextInput = enabled ? _annotationTextInputFromNode(document.activeElement) : null;
-    const annotationActive = enabled && _isAnnotationActive();
-    const annotationRequested = document.body.dataset.cloudMobileAnnotationRequested === '1';
-    const editable = enabled ? _getActiveEditable() : null;
-    const chatInput = enabled ? _getActiveChatInput() : null;
-    const plainInput = enabled ? _getActivePlainInput() : null;
-    const showEditBar = enabled && !modalOpen && keyboardOpen && !!editable && !annotationTextInput;
-    const showChatBar = enabled && !modalOpen && keyboardOpen && !showEditBar && !!chatInput;
-    const showInputBar = enabled && !modalOpen && keyboardOpen && !showEditBar && !showChatBar && !!plainInput;
-    const showAnnotationBar = enabled && _isAnnotationPhoneViewport() && !modalOpen && !showEditBar && !showChatBar && !showInputBar && (annotationActive || annotationRequested) && (!keyboardOpen || !!annotationTextInput);
-    const showBoardBar = enabled && !modalOpen && !showEditBar && !showChatBar && !showInputBar && !showAnnotationBar && !keyboardOpen && _isBoardActive();
-    const treeOpen = document.body.classList.contains('cloud-mobile-tree-screen-active')
-      || document.getElementById('sidebar')?.classList?.contains('cloud-mobile-tree-screen-open');
-    const inlineMenuAvailable = enabled && _hasVisibleInlineMobileMenu();
-    const chatPaneActive = enabled && typeof GBLayout !== 'undefined' && typeof GBTabs !== 'undefined'
-      && GBTabs.getActiveTab?.(GBLayout.activePane)?.type === 'chat';
-    _activeEditable = editable || _activeEditable;
-    _activeChatInput = chatInput || (_activeChatInput?.isConnected ? _activeChatInput : null);
-    _activePlainInput = plainInput || (_activePlainInput?.isConnected ? _activePlainInput : null);
-    if (enabled) _updateViewportVars();
-    _ensureMainButton();
-    _ensureEditBar();
-    _ensureInputBar();
-    _ensureChatBar();
-    _ensureBoardBar();
-    _ensureAnnotationBar();
-    if (enabled) _syncAnnotationBarState();
-    _setHidden(_mainButton, !enabled || modalOpen || treeOpen || inlineMenuAvailable || chatPaneActive || keyboardOpen || showChatBar || showInputBar || showBoardBar || showAnnotationBar);
-    _setHidden(_editBar, !showEditBar);
-    _setHidden(_chatBar, !showChatBar);
-    _setHidden(_inputBar, !showInputBar);
-    _setHidden(_boardBar, !showBoardBar);
-    _setHidden(_annotationBar, !showAnnotationBar);
-    _setDatasetFlag('cloudMobileEditbarOpen', showEditBar || showInputBar);
-    _setDatasetFlag('cloudMobileInputbarOpen', showInputBar);
-    _setDatasetFlag('cloudMobileChatbarOpen', showChatBar);
-    _setDatasetFlag('cloudMobileBoardbarOpen', showBoardBar);
-    _setDatasetFlag('cloudMobileAnnotationbarOpen', showAnnotationBar);
-    if (enabled && typeof window.GBTextSelectionFormat?.close === 'function') window.GBTextSelectionFormat.close();
-    if (!enabled || modalOpen) {
-      _closeMenuSheet();
-      _closeOverflowSheet();
-    }
-  }
-
-  function _setDatasetFlag(name, enabled) {
-    if (!document.body) return;
-    if (enabled) {
-      if (document.body.dataset[name] !== '1') document.body.dataset[name] = '1';
-    } else if (name in document.body.dataset) {
-      delete document.body.dataset[name];
-    }
-  }
-
-  const _TOOLBAR_OVERFLOW_HIDDEN_CLASS = 'gb-tbo-hidden';
-  function _classWithoutToolbarOverflow(value) {
-    return String(value || '').split(/\s+/).filter(name => name && name !== _TOOLBAR_OVERFLOW_HIDDEN_CLASS).sort().join(' ');
-  }
-
-  function _isToolbarOverflowClassToggle(record) {
-    return record?.type === 'attributes' && record.attributeName === 'class'
-      && _classWithoutToolbarOverflow(record.oldValue) === _classWithoutToolbarOverflow(record.target?.getAttribute?.('class'));
-  }
-
-  function _scheduleRefresh() {
-    clearTimeout(_refreshTimer);
-    _refreshTimer = setTimeout(_refresh, 0);
-  }
-
-  function _bind() {
-    _ensureMainButton();
-    _ensureEditBar();
-    _ensureInputBar();
-    _ensureChatBar();
-    _ensureBoardBar();
-    _ensureAnnotationBar();
-    document.addEventListener('meldex-cloud-mobile-viewport', (event) => {
-      _viewportState = event.detail || {};
-      _syncSubtreeObservers();
-      if (_isEnabled()) _updateViewportVars(_viewportState);
-      _scheduleRefresh();
-    });
-    document.addEventListener('selectionchange', () => {
-      if (!_isEnabled()) return;
-      _saveSelection();
-      _scheduleRefresh();
-    });
-    document.addEventListener('focusin', () => {
-      if (!_isEnabled()) return;

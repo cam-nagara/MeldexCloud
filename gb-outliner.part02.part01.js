@@ -500,13 +500,60 @@ if (typeof window !== 'undefined') {
   };
 }
 
+// 復元する行はまだ無いので、戻る先のフォルダの行を「処理中」にして受け付け済みと分かるようにする
+// （保存の往復が終わるまで何も変わらず、0.1秒以内の初動表示が無かった: 2026-12-22 M-014 被リンク）。
+// 戻る先の行は操作できるままにし、再描画された別の行には触れず、元の状態を戻す。
+function _showOutlinerRestorePending(records) {
+  const base = _normalizeOutlinerPathForCompare(typeof state !== 'undefined' ? state.vaultPath : '');
+  const parents = new Set();
+  for (const record of records) {
+    const path = _normalizeOutlinerPathForCompare(record?.item?.path || record?.currentPath || '');
+    if (path) parents.add(_normalizeOutlinerPathForCompare(_outlinerParentPath(path)) || base);
+  }
+  return _showOutlinerPathsPending(parents);
+}
+
+// 指定した場所のツリーの行を「処理中」にし、元へ戻す関数を返す（通信の前に呼び、終わったら戻す）。
+function _showOutlinerPathsPending(paths) {
+  const marked = [];
+  const base = _normalizeOutlinerPathForCompare(typeof state !== 'undefined' ? state.vaultPath : '');
+  for (const raw of new Set(paths)) {
+    const path = _normalizeOutlinerPathForCompare(raw || '');
+    if (!path || typeof _pruneTreeNodeCache !== 'function') continue;
+    const keys = [path];
+    if (base && path !== base && !/^(?:[a-z]:\/|\/)/i.test(path)) keys.push(base + '/' + path);
+    for (const key of keys) {
+      for (const node of _pruneTreeNodeCache(key)) {
+        const row = node.querySelector(':scope > .tree-node-row');
+        if (!row || node.getAttribute('aria-busy') === 'true') continue;
+        marked.push({ node, row, busy: node.getAttribute('aria-busy'), opacity: row.style.opacity });
+        node.setAttribute('aria-busy', 'true');
+        row.style.opacity = '0.62';
+      }
+    }
+  }
+  return () => {
+    for (const { node, row, busy, opacity } of marked) {
+      row.style.opacity = opacity;
+      if (busy == null) node.removeAttribute('aria-busy');
+      else node.setAttribute('aria-busy', busy);
+    }
+  };
+}
+
 async function _restoreOutlinerDeleteRecords(records) {
   const restored = [];
   const reflectedByParent = new Map();
   const failures = [];
   const skipped = [];
   const pending = (records || []).filter(record => record?.deleted && record.trashRef?.trash_name);
-  const outcomes = await restoreTrashRefsWithConflicts(pending.map(record => record.trashRef));
+  const clearRestorePending = _showOutlinerRestorePending(pending);
+  let outcomes;
+  try {
+    outcomes = await restoreTrashRefsWithConflicts(pending.map(record => record.trashRef));
+  } finally {
+    clearRestorePending();
+  }
   pending.forEach((record, index) => {
     const outcome = outcomes[index];
     if (outcome?.ok && outcome.skipped) {
@@ -655,6 +702,35 @@ async function _deleteOutlinerTargetsInChunks(targets, options = {}) {
   return results;
 }
 
+// 参照確認ではまだ削除しない。再描画された別の行には触れず、元の状態を戻す。
+function _showOutlinerDeleteCheck(targets) {
+  const marked = [];
+  const base = _normalizeOutlinerPathForCompare(typeof state !== 'undefined' ? state.vaultPath : '');
+  for (const target of targets) {
+    const path = _normalizeOutlinerPathForCompare(target.path);
+    if (!path || typeof _pruneTreeNodeCache !== 'function') continue;
+    const keys = [path];
+    if (base && !/^(?:[a-z]:\/|\/)/i.test(path)) keys.push(base + '/' + path);
+    for (const key of keys) {
+      for (const node of _pruneTreeNodeCache(key)) {
+        if (node.inert || node.getAttribute('aria-busy') === 'true') continue;
+        marked.push({ node, busy: node.getAttribute('aria-busy'), opacity: node.style.opacity });
+        node.setAttribute('aria-busy', 'true');
+        node.style.opacity = '0.62';
+        node.inert = true;
+      }
+    }
+  }
+  return () => {
+    for (const { node, busy, opacity } of marked) {
+      node.inert = false;
+      node.style.opacity = opacity;
+      if (busy == null) node.removeAttribute('aria-busy');
+      else node.setAttribute('aria-busy', busy);
+    }
+  };
+}
+
 async function deleteOutlinerItemsWithHistory(items, options = {}) {
   const requestedTargets = (Array.isArray(items) ? items : []).filter(item => item && item.path);
   if (requestedTargets.some(item => item.linked)) {
@@ -670,8 +746,10 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
   // 履歴の枠は操作の時点で取る（画面からは先に消えるので、保存の完了を待たずに Ctrl+Z を押すと、
   // 削除ではなくその前の操作が取り消されていた: 2026-11-22 M-014 フォルダツリー網羅テスト。v0.7.529 のシートと同じ型）。
   // 枠は取り消し・やり直しの側で中身が入るまで待たれる。削除できなかった時は枠を外す。
+  // 1件も削除できなかった時は、直前の取り消しで残っていた「やり直し」の候補も元へ戻す
+  // （失敗した削除がやり直しの履歴だけを消していた: 2026-12-22 M-014 フォーム網羅テスト）。
   const historyReservation = typeof historyReserve === 'function'
-    ? historyReserve(options.label || (targets.length + ' 件を削除'), options.scope || '', options.detail || targetPaths.join(', '))
+    ? historyReserve(options.label || (targets.length + ' 件を削除'), options.scope || '', options.detail || targetPaths.join(', '), { preserveRedoOnCancel: true })
     : null;
   try {
   _markOutlinerDeletePending(targetPaths, { preserveReferences: true });
@@ -774,9 +852,16 @@ async function deleteOutlinerItemsWithHistory(items, options = {}) {
           kind: record.item.type === 'folder' || record.item.kind === 'folder' ? 'folder' : 'file',
           ...(record.item.assetId ? { assetId: record.item.assetId } : {}),
         }));
-        const confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
-          ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(redoTargets)
-          : { confirmed: true, operation: 'trash' };
+        // 確認待ちの間も元の行を残し、受け付け済みと分かるようにする。
+        const clearChecking = _showOutlinerDeleteCheck(redoTargets);
+        let confirmed;
+        try {
+          confirmed = typeof MeldexDeleteImpactWarning !== 'undefined'
+            ? await MeldexDeleteImpactWarning.authorizeReversibleDelete(redoTargets)
+            : { confirmed: true, operation: 'trash' };
+        } finally {
+          clearChecking();
+        }
         if (!confirmed) throw new Error('削除の参照確認に失敗しました');
         const redoFailures = [];
         let redoSkippedCount = 0;
@@ -1152,6 +1237,67 @@ async function _outlinerSyncFolderChildren(folderPath) {
     node.remove();
   });
   return true;
+}
+
+// アプリ自身が作ったファイル・フォルダを、通信なしでフォルダツリーへ足す（Cloud）。
+// ボードへ画像をドロップすると共有の置き場（Meldexファイル）へ保存されるが、開いているソースフォルダの一覧は
+// 読み込み済みのままなので、新しいフォルダが読み直すまでツリーに出なかった。
+// 足すのは「読み込み済みで開いている親」の直下に無い最初の1段だけ（その下は開いた時に読む）。
+// 仮想化した大きなフォルダ・複数のソースフォルダが出ている時（どのソースか決められない）は何もしない。
+function _outlinerNoteAppCreatedPath(path, type, label) {
+  const relative = String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!relative || typeof _findTreeNodeByPath !== 'function' || typeof createTreeNodeFromBrowse !== 'function') return false;
+  let rootPath = '';
+  let parts = relative.split('/');
+  const rooted = /^(__dropbox_root__\/[^/]+)\/(.+)$/.exec(relative);
+  if (rooted) {
+    rootPath = rooted[1];
+    parts = rooted[2].split('/');
+  } else {
+    const roots = Array.from(document.querySelectorAll('#outliner-tree .tree-node'))
+      .map(node => node._nodeData).filter(data => data?._isRoot && /^__dropbox_root__\/[^/]+$/.test(String(data.path || '')));
+    if (roots.length !== 1) return false;
+    rootPath = String(roots[0].path);
+  }
+  let parentNode = _findTreeNodeByPath(rootPath);
+  let parentPath = rootPath;
+  for (let index = 0; parentNode && index < parts.length; index += 1) {
+    const itemPath = parentPath + '/' + parts[index];
+    const existing = _findTreeNodeByPath(itemPath);
+    if (existing) { parentNode = existing; parentPath = itemPath; continue; }
+    const container = parentNode.querySelector(':scope > .tree-children');
+    if (!container || container.dataset.loaded !== 'true' || container.dataset.virtual === 'true') return false;
+    const last = index === parts.length - 1;
+    const fileType = type || window.MeldexDocumentPackage?.browseTypeForPath?.(itemPath)
+      || (/\.md$/i.test(itemPath) ? 'page' : 'unknown');
+    const item = { path: itemPath, name: (last && label) || parts[index], type: last ? fileType : 'folder' };
+    if (typeof registerFileTypes === 'function') registerFileTypes([item]);
+    const node = createTreeNodeFromBrowse(item);
+    const siblings = Array.from(container.children).filter(child => child._nodeData);
+    const nodesByItem = new Map(siblings.map(child => [child._nodeData, child]));
+    const rows = [...nodesByItem.keys(), item];
+    const cfg = getSortForFolder(parentPath);
+    const ordered = cfg.sort === 'manual' ? _sortItemsByManualOrder(rows, parentPath)
+      : rows.sort((a, b) => compareItemsForFolderSort(a, b, cfg.sort, cfg.order));
+    container.insertBefore(node, nodesByItem.get(ordered[ordered.indexOf(item) + 1]) || null);
+    return true;
+  }
+  return false;
+}
+// Cloud の操作が終わった時の通知（通信はしない。応答が持つ情報だけ）。取り込みと、ツリー以外の画面からの新規作成
+// （ボードのリンク付きトピック、シートのリンクなど）を足す。ツリー自身の新規作成は自分で行を入れるので何もしない。
+if (typeof window !== 'undefined') {
+  const hooks = window.__MeldexPwaRequestCompletedHooks = window.__MeldexPwaRequestCompletedHooks || [];
+  hooks.push(({ pathname, result }) => {
+    try {
+      if (!result?.ok || document.querySelector('#outliner-tree .tree-node-pending-create')) return;
+      if (pathname === '/upload-file' && result.path) {
+        _outlinerNoteAppCreatedPath(result.path, /\.(?:apng|jpe?g|png|webp|gif|bmp|svg)$/i.test(result.path) ? 'image' : '');
+      } else if (pathname === '/outliner/add' && result.node?.path) {
+        _outlinerNoteAppCreatedPath(result.node.path, result.node.type, result.node.name || result.node.label);
+      }
+    } catch (error) { console.warn('[outliner] 作成した項目の反映に失敗しました', error); }
+  });
 }
 
 // 複数のフォルダを差分で反映し、どれかが差分で反映できなければツリー全体を読み直す。

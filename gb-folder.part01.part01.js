@@ -122,6 +122,25 @@ function _folderUpdateStatusCounts(items) {
   else { const countEl = document.getElementById('sb-count'); if (countEl) countEl.textContent = countText; }
 }
 
+// スクロール位置の決まり: 同じフォルダの描き直し（再読み込み・貼り付けの後など）は位置を保ち、
+// 子フォルダから上のフォルダへ戻った時は離れた時の位置へ戻す。通信・描き直しは増やさない。
+function _folderTakeReturnScroll(container, fromPath, toPath) {
+  if (!container) return null;
+  const key = value => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const from = key(fromPath), to = key(toPath);
+  const memory = container._folderLeftScroll || (container._folderLeftScroll = new Map());
+  if (from) {
+    const position = _folderScrollPosition(container);
+    memory.delete(from);
+    if (position) memory.set(from, position);
+    if (memory.size > 50) memory.delete(memory.keys().next().value);
+  }
+  if (!to || !from.startsWith(to + '/')) return null;
+  const kept = memory.get(to) || null;
+  memory.delete(to);
+  return kept;
+}
+
 async function openFolder(label, path, opts) {
   const openOpts = opts || {};
   // レイアウトの描画し直しで、サブパネルが明示的に開いたフォルダから共有状態を奪わない。
@@ -198,6 +217,7 @@ async function openFolder(label, path, opts) {
   // 別のフォルダへ切り替える時は、読み込みが終わるまで前のフォルダの中身（空なら「このフォルダは空です」）を
   // 残さず「読み込み中...」にする。大きなフォルダ（数千件）では読み込みに数秒かかり、その間「空です」と
   // 前のフォルダの表示が出ていた（2026-11-22 M-014 フォルダの横断の検査: 三千件のフォルダ）。
+  const returnScroll = switchingFolder ? _folderTakeReturnScroll(folderLoadingGrid, _folderPath, path) : null;
   if (switchingFolder && !Array.isArray(openOpts.items)) {
     const loadingGrid = _folderGridEl();
     if (loadingGrid) {
@@ -224,6 +244,11 @@ async function openFolder(label, path, opts) {
     ++_folderUnifiedSearchSeq;
     _folderUnifiedSearchPaths = new Set();
     if (switchingFolder) {
+      // 選択後すぐ別フォルダへ移動すると、予約したプレビューが切り取り元を開いてしまう。
+      // メイン画面の予約だけを取り消し、サブパネル自身のフォルダ移動とは切り離す。
+      if (!_folderIsIndependentSurface() && typeof _folderCancelSelectionSubpanel === 'function') {
+        _folderCancelSelectionSubpanel();
+      }
       _folderSelected = null;
       _folderSelectedItems = [];
     }
@@ -259,6 +284,7 @@ async function openFolder(label, path, opts) {
     const openedLarge = !Array.isArray(openOpts.items) && globalThis.MeldexFolderLarge
       ? await globalThis.MeldexFolderLarge.open(path, {
         isCurrent: () => !isStaleFolderLoad(), displayReady: folderDisplayReady, resetScroll: switchingFolder,
+        restoreScrollTop: returnScroll?.top || 0,
         forceRefresh: openOpts.forceRefresh, onSmallFolder: items => { initialItems = items; },
         onWatchToken: token => { folderWatchToken = token; },
         onSmallProbe: probe => { listingProbe = probe; },
@@ -285,7 +311,7 @@ async function openFolder(label, path, opts) {
         previewing = true;
         _folderItems = visible;
         _folderBrowseIncomplete = { loading: true };
-        renderFolderGrid({ preserveSelectedPaths: [] });
+        renderFolderGrid({ preserveSelectedPaths: [], restoreScroll: returnScroll });
       } : undefined;
     let fetchedItems;
     try {
@@ -327,7 +353,8 @@ async function openFolder(label, path, opts) {
     if (verifiedDesktopSelection) {
       openSelectedPaths = fetchedItems.filter(item => _folderSameDesktopWatchItem(verifiedDesktopSelection.get(item.path), item)).map(item => item.path);
     }
-    await renderFolderGrid({ preserveSelectedPaths: openOpts.renamePath ? [openOpts.renamePath] : openSelectedPaths, renamePath: openOpts.renamePath });
+    await renderFolderGrid({ preserveSelectedPaths: openOpts.renamePath ? [openOpts.renamePath] : openSelectedPaths, renamePath: openOpts.renamePath,
+      restoreScroll: _folderGridEl()?.scrollTop > 0 ? null : returnScroll });
     // 手元の写しで描いた時は、裏で最新の一覧と比べ、違えば描き直す（先頭を選べるまでを待たせない）
     if (reusedSnapshotItems && !isStaleFolderLoad()) {
       void _folderRevalidateSmallListing(path, listingProbe, reusedSnapshotItems, () => !isStaleFolderLoad(), listingStartedAt);
@@ -520,7 +547,9 @@ function _ensureWaterfallResizeObserver() {
     _waterfallResizeOb = new ResizeObserver(entries => {
       if (!_folderEnterSurface(observedSurface)) return;
       const width = _waterfallElementWidth(target) || _waterfallElementWidth(grid);
-      const cardsChanged = entries.some(entry => entry.target !== target);
+      // 描画対象から外した・戻しただけのカード（高さが前回の配置と同じ）は、配置のやり直しの理由にしない。
+      const cardsChanged = entries.some(entry => entry.target !== target && !entry.target._folderParked
+        && Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.target.offsetHeight) !== entry.target._folderWfHeight);
       if (width === _waterfallObservedWidth && !cardsChanged) return;
       _waterfallObservedWidth = width;
       // サムネイルの後挿入、文字の折返し・フォント、付加情報もカード全体の寸法で検知する。
@@ -568,7 +597,10 @@ function applyWaterfallLayout() {
   // 書き込みと読み取りを分ける（幅をすべて書く→高さをまとめて読む→位置を書く）。以前はカードごとに位置を書いた直後に
   // 高さを読み、カードの数だけ配置の計算をやり直していた（三千件で約9秒: 2026-11-22 M-014 フォルダパネル網羅テスト）。
   items.forEach(el => _setStyleIfChanged(el, 'width', colW + 'px'));
-  const heights = items.map(el => el.offsetHeight);
+  // 複製から戻った要素などで、印（fv-parked）だけが残り配置の値を持たないカードは、描画対象へ戻して測る。
+  for (const el of items) if (!el._folderParked && el.classList.contains('fv-parked')) el.classList.remove('fv-parked');
+  // 描画対象から外しているカード（fv-parked）は高さを測れないので、外す前に測った高さを使う。
+  const heights = items.map(el => (el._folderParked ? el._folderWfHeight : el.offsetHeight) || 0);
   if (grid.classList.contains('vflow-layout')) {
     // 幅揃え: 先頭の段から上から下へ順に積み、各段の高さがそろうところで次の段へ移る（縦方向の段組み）
     const start = colHeights[0];
@@ -582,6 +614,7 @@ function applyWaterfallLayout() {
       if (column < cols - 1 && stacked > 0 && stacked + size / 2 > target) { column += 1; stacked = 0; }
       _setStyleIfChanged(el, 'left', (padLeft + column * (colW + gap)) + 'px');
       _setStyleIfChanged(el, 'top', (padTop + start + stacked) + 'px');
+      el._folderWfTop = padTop + start + stacked; el._folderWfHeight = heights[index];
       stacked += size;
       colHeights[column] = start + stacked;
     });
@@ -590,6 +623,7 @@ function applyWaterfallLayout() {
     const colIdx = colHeights.indexOf(minH);
     _setStyleIfChanged(el, 'left', (padLeft + colIdx * (colW + gap)) + 'px');
     _setStyleIfChanged(el, 'top', (padTop + minH) + 'px');
+    el._folderWfTop = padTop + minH; el._folderWfHeight = heights[index];
     colHeights[colIdx] = minH + heights[index] + gap;
   });
   // 内部の高さスペーサーでスクロール可能にする（grid自体のheightは変えない）
@@ -603,6 +637,65 @@ function applyWaterfallLayout() {
     grid.appendChild(spacer);
   }
   _setStyleIfChanged(spacer, 'height', Math.max(...colHeights) + 'px');
+  _folderParkOffscreenCards(grid, items);
+}
+
+// 項目の多い一覧（位置で並べる表示形式）は、見えている範囲と前後の余白のカードだけを描画の対象にする。
+// カードの要素は一覧に残す（選択・全選択・並び順・データとの対応は今までどおり要素で扱える）。外したカードは
+// 配置・当たり判定・描画・見えているかの監視の対象にならない（2,000項目で長いフレームの主因だった）。
+const FOLDER_PARK_MIN_ITEMS = FOLDER_PANEL_RENDER_CHUNK_SIZE * 4;
+// カードの画面上の位置。描画対象から外しているカードは、配置した時の位置から求める（外す前と同じ値になる）。
+function _folderCardRect(el, grid, gridRect) {
+  if (!el?._folderParked) return el.getBoundingClientRect();
+  const base = gridRect || grid.getBoundingClientRect();
+  const left = base.left + grid.clientLeft + (parseFloat(el.style.left) || 0) - grid.scrollLeft;
+  const top = base.top + grid.clientTop + el._folderWfTop - grid.scrollTop;
+  const width = parseFloat(el.style.width) || 0, height = el._folderWfHeight;
+  return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top };
+}
+// 外しているカードを描画対象へ戻す（スクロールして見せる・名前を変える・フォーカスを置く前に呼ぶ）。
+function _folderRevealCard(el) {
+  if (!el?._folderParked) return;
+  el._folderParked = false;
+  el.classList.remove('fv-parked');
+}
+function _folderParkOffscreenCards(grid, items) {
+  if (!grid) return;
+  const cards = items || Array.from(grid.querySelectorAll('.fv-item'));
+  // 列の幅が変わるとカードの高さも変わる。外していたカードの高さは古いので、一度すべて戻して測り直す。
+  const colW = cards[0]?.style.width || '';
+  if (items && grid._folderParking && grid._folderParkColW && grid._folderParkColW !== colW
+      && cards.some(el => el._folderParked)) {
+    grid._folderParkColW = colW;
+    cards.forEach(_folderRevealCard);
+    applyWaterfallLayout();
+    return;
+  }
+  grid._folderParkColW = colW;
+  const enabled = cards.length > FOLDER_PARK_MIN_ITEMS && grid.classList.contains('waterfall-layout')
+    && !grid.classList.contains('vflow-layout');
+  if (!enabled && !grid._folderParking) return;
+  grid._folderParking = enabled;
+  const view = grid.clientHeight || 0;
+  // 別の面が全画面になって高さが0の間は、今の状態を保つ（表示へ戻った時の配置で決め直す）。
+  if (enabled && view <= 0) return;
+  const top = grid.scrollTop - view, bottom = grid.scrollTop + view * 2;
+  for (const el of cards) {
+    const park = enabled && view > 0 && el._folderWfHeight > 0
+      && (el._folderWfTop + el._folderWfHeight < top || el._folderWfTop > bottom)
+      && !el.classList.contains('dragging') && !el.contains(document.activeElement);
+    if (!!el._folderParked === park && el.classList.contains('fv-parked') === park) continue;
+    el._folderParked = park;
+    el.classList.toggle('fv-parked', park);
+  }
+  if (enabled && !grid._folderParkScroll) {
+    let frame = 0;
+    grid._folderParkScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; _folderParkOffscreenCards(grid); });
+    };
+    grid.addEventListener('scroll', grid._folderParkScroll, { passive: true });
+  }
 }
 
 function applyFolderZoom() {
@@ -922,6 +1015,15 @@ const _folderPreviewObserver = typeof IntersectionObserver === 'function'
   }), { rootMargin: '240px' })
   : null;
 
+function _folderObservePreview(thumb) {
+  if (_folderPreviewObserver) {
+    _folderPreviewObserved.add(thumb);
+    _folderPreviewObserver.observe(thumb);
+    return;
+  }
+  setTimeout(() => { if (thumb.isConnected) thumb._folderPreviewRequest(); }, 0);
+}
+
 function _folderCreateItemCard(item, idx, context) {
   const { container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags } = context;
     const el = document.createElement('div');
@@ -1223,6 +1325,7 @@ function _folderCreateItemCard(item, idx, context) {
       } else if (showDocumentThumb && documents?.supports(item)) {
         const icon = appendIconThumb();
         thumb.classList.add('fv-document-thumb');
+        if (context.stagedPreviews) el.classList.add('fv-staged-document');
         thumb._folderPreviewRequest = () => documents.request(thumb, item, icon);
       } else if (isFolderItem) {
         appendIconThumb();
@@ -1281,25 +1384,9 @@ function _folderCreateItemCard(item, idx, context) {
       }
       el.appendChild(thumb);
       if (thumb._folderPreviewRequest) {
-        const schedulePreview = (attempt = 0) => {
-          if (!thumb.isConnected) {
-            if (attempt < 24) setTimeout(() => schedulePreview(attempt + 1), 25);
-            // 大きなフォルダでは画面外で組み立て中のまま待ちが尽きる。監視に任せ、画面に入った時に取る。
-            else if (_folderPreviewObserver) {
-              _folderPreviewObserved.add(thumb);
-              _folderPreviewObserver.observe(thumb);
-            }
-            return;
-          }
-          const rect = thumb.getBoundingClientRect();
-          const visible = rect.bottom >= 0 && rect.top <= (window.innerHeight || document.documentElement.clientHeight);
-          if (visible || !_folderPreviewObserver) thumb._folderPreviewRequest();
-          else {
-            _folderPreviewObserved.add(thumb);
-            _folderPreviewObserver.observe(thumb);
-          }
-        };
-        setTimeout(schedulePreview, 0);
+        // 表示範囲は共通の監視で判定する。カードごとのタイマーと強制レイアウトを避ける。
+        if (context.stagedPreviews) context.stagedPreviews.push(thumb);
+        else _folderObservePreview(thumb);
       }
     }
 
@@ -1509,27 +1596,7 @@ function _folderCreateItemCard(item, idx, context) {
       window._gbFolderViewDragPayload = null;
       window._gbFolderViewDragNonce = '';
     });
-    el.addEventListener('dragover', (e) => {
-      const routedNode = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(e, 'node');
-      if (routedNode && MeldexDnD.resolveTargetRoute?.(e)?.kind !== 'topic-placement') return;
-      const osDrop = _folderCanAcceptOsDrop(e, item);
-      const nodeDrag = routedNode || (typeof MeldexDnD === 'undefined'
-        && Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node'));
-      if (!osDrop && !nodeDrag && !window._gbOutlinerDragPayload && !window._gbFolderViewDragPayload) return;
-      const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
-      const manualDrop = !osDrop && manualSort ? _folderManualDropIntent(e, el, item) : null;
-      // ドロップ前に実行する操作を出す（M-024 段階2）。実行できない時も理由を出し、背景（今のフォルダ）へ移らない
-      const decision = osDrop ? { operation: 'import' } : manualDrop ? { operation: 'reorder' }
-        : nodeDrag ? _folderDropDecision(e, item) : null;
-      if (!decision) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (manualDrop) MeldexDnD.hideDropIndicator(null, { keepHint: true });
-      _folderShowDropDecision(e, manualDrop ? null : manualSort ? el : container, decision);
-      // 印は今付けているカードだけを付け替える。同じなら何も書かない（M-027）
-      _folderSetCardDropMark(el, decision.blocked ? ''
-        : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : '');
-    });
+    // dragover は一覧が el._folderItem を使って受ける。実際の drop はここで改めて判定する。
     el.addEventListener('dragleave', (e) => {
       // カードの中の画像・名前へ移っただけなら外さない（外して次の dragover で付け直すと書き込みが増える）
       if (e.relatedTarget && el.contains(e.relatedTarget)) return;
@@ -1799,6 +1866,8 @@ function _folderObserveGridRows(container) {
     cards = Array.from(picked);
   }
   const rowHeightProperty = '--fv-grid-row-height';
+  // 項目が多い時は、見えている範囲の外のカードの描画を省く（指定はスタイル側。位置は変わらない）。
+  container.classList.toggle('fv-many-items', allCards.length > FOLDER_PARK_MIN_ITEMS);
   const dirtyCards = new Set(cards);
   const heights = new Map();
   let frame = null;
@@ -1870,8 +1939,24 @@ function _folderObserveGridRows(container) {
     observer.disconnect();
     if (frame !== null) cancelAnimationFrame(frame);
     container.style.removeProperty(rowHeightProperty);
+    container.classList.remove('fv-many-items');
   };
   schedule();
+}
+
+// 今の位置と、そこまでを覆うカードの番号（位置を保つ描き直しと、戻った時の復元で使う）
+function _folderScrollPosition(container) {
+  const top = container?.scrollTop || 0;
+  if (!(top > 0)) return null;
+  // 下端の余白ぶんを含めて覆う（足りないと位置が手前で止まる）
+  const limit = top + container.clientHeight * 1.5;
+  let cover = 0;
+  for (const card of container.children) {
+    if (card.offsetTop >= limit || !card.classList.contains('fv-item')) continue;
+    const index = Number(card.dataset.idx);
+    if (index > cover) cover = index;
+  }
+  return { top, cover };
 }
 
 function renderFolderGrid(opts) {
@@ -1906,6 +1991,8 @@ function renderFolderGrid(opts) {
   }
   container._folderGridRowsCleanup?.();
   container._folderGridRowsCleanup = null;
+  // 位置を保つ描き直しは、見えていた所までのカードを最初のひとまとまりで置き、同じ描画の中で位置を戻す。
+  let keepScroll = resetScrollTop ? null : (renderOpts.restoreScroll || _folderScrollPosition(container));
   container.innerHTML = '';
   if (resetScrollTop) container.scrollTop = 0;
   const layoutClass = FOLDER_LAYOUT_CLASSES[_folderLayout] || 'grid-layout';
@@ -2041,7 +2128,13 @@ function renderFolderGrid(opts) {
   let nextRenderIndex = 0;
   // 先頭のカードをすぐ表示し、残りは画面から外した場所で組み立てて最後に一度だけ置く。
   // 各80件を画面へ置くたびに周辺の寸法計算と描画が走り、三千件で数秒かかっていた。
-  const stagedCards = filteredItems.length > FOLDER_PANEL_RENDER_CHUNK_SIZE ? document.createDocumentFragment() : null;
+  // 数百件は末尾の一括挿入でも長いフレームになる。少数ずつ表示し、
+  // 一覧全体の再配置が支配的になる大きなフォルダだけ画面外でまとめる。
+  // 幅揃えは全体の高さから列を決めるため、従来の一括配置を使う。
+  const stageTail = filteredItems.length > FOLDER_PANEL_RENDER_CHUNK_SIZE
+    && (_folderLayout === 'vflow' || filteredItems.length > FOLDER_PANEL_RENDER_CHUNK_SIZE * 4);
+  const stagedCards = stageTail ? document.createDocumentFragment() : null;
+  const stagedPreviews = stagedCards ? [] : null;
   let resolveRender;
   const rendered = new Promise(resolve => { resolveRender = resolve; });
   const finishFolderGridRender = () => {
@@ -2078,21 +2171,38 @@ function renderFolderGrid(opts) {
     }
     const fragment = document.createDocumentFragment();
     const firstChunk = nextRenderIndex === 0;
-    const endIndex = Math.min(filteredItems.length, nextRenderIndex + _folderPanelRenderChunkSize(filteredItems.length));
+    const batch = _folderPanelRenderChunkSize(filteredItems.length);
+    const endIndex = Math.min(filteredItems.length, Math.max(firstChunk && keepScroll ? keepScroll.cover + 1 : 0,
+      nextRenderIndex + (!stagedCards && filteredItems.length > batch ? 24 : batch)));
     for (; nextRenderIndex < endIndex; nextRenderIndex++) {
       const item = filteredItems[nextRenderIndex];
       const idx = nextRenderIndex;
-    const el = _folderCreateItemCard(item, idx, { container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb: showThumb, isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags });
-    fragment.appendChild(el);
+      const el = _folderCreateItemCard(item, idx, {
+        stagedPreviews: firstChunk ? null : stagedPreviews,
+        container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb: showThumb,
+        isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags,
+      });
+      fragment.appendChild(el);
     }
     (stagedCards && !firstChunk ? stagedCards : container).appendChild(fragment);
+    if (firstChunk && keepScroll) {
+      if (_folderIsColumnLayout()) applyWaterfallLayout();
+      container.scrollTop = keepScroll.top;
+      keepScroll = null;
+    }
     if (firstChunk && _folderIsColumnLayout()) _scheduleWaterfallLayout();
+    // 後続のカードは描画直前に追加される。同じフレームで位置を決め、左上での重なりを防ぐ。
+    else if (!stagedCards && filteredItems.length > batch && _folderIsColumnLayout()) applyWaterfallLayout();
     if (nextRenderIndex < filteredItems.length) {
       if (stagedCards) setTimeout(renderFolderGridChunk, 0);
       else _folderScheduleRenderFrame(renderFolderGridChunk);
       return;
     }
-    if (stagedCards) container.appendChild(stagedCards);
+    if (stagedCards) {
+      container.appendChild(stagedCards);
+      for (const thumb of stagedPreviews) _folderObservePreview(thumb);
+      stagedPreviews.length = 0;
+    }
     finishFolderGridRender();
   };
   renderFolderGridChunk();
@@ -2191,6 +2301,7 @@ function _folderStartRename(item, card) {
   if (!item?.path || item.type === 'entity' || item._isRoot || _folderMenuItemLocked(item)) return false;
   card = card || [...(_folderGridEl()?.querySelectorAll('.fv-item') || [])].find(el => el.dataset.path === item.path);
   if (!card) return false;
+  _folderRevealCard(card);
   let label = card.querySelector('.fv-list-name-text, .fv-name-text') || card.querySelector('.fv-name');
   if (!label) {
     label = document.createElement('div');
@@ -2199,6 +2310,7 @@ function _folderStartRename(item, card) {
     card.appendChild(label);
   }
   if (label.querySelector('input') || typeof startTreeLabelEdit !== 'function') return false;
+  if (typeof _folderCancelPendingSelection === 'function') _folderCancelPendingSelection([item]);
   startTreeLabelEdit(label, item);
   return true;
 }
@@ -2239,6 +2351,21 @@ function _folderApplyRename(oldPath, newPath, newName, fileId) {
 }
 
 let _folderContextMenuOpenSeq = 0;
+
+// パスとIDは同じカレンダーを指す。2件目の保存が拒否されたらパスも戻す。
+function _folderSaveMainCalendar(path, fileId) {
+  const previousPath = localStorage.getItem('main-calendar-path');
+  if (path) localStorage.setItem('main-calendar-path', path);
+  else localStorage.removeItem('main-calendar-path');
+  try {
+    if (fileId) localStorage.setItem('main-calendar-id', fileId);
+    else localStorage.removeItem('main-calendar-id');
+  } catch (error) {
+    if (previousPath === null) localStorage.removeItem('main-calendar-path');
+    else localStorage.setItem('main-calendar-path', previousPath);
+    throw error;
+  }
+}
 
 // フォルダアイテムの右クリックメニュー
 async function showFolderItemContextMenu(e, item, options = {}) {
@@ -2531,15 +2658,13 @@ async function showFolderItemContextMenu(e, item, options = {}) {
     const calSub = addSub('メインカレンダー', 'calendar');
     calSub.item((isMain ? '✓ ' : '') + '設定する', () => {
       const before = typeof _captureMainCalendarSettingsHistory === 'function' ? _captureMainCalendarSettingsHistory() : null;
-      localStorage.setItem('main-calendar-path', item.path);
-      if (nodeFid) localStorage.setItem('main-calendar-id', nodeFid);
+      _folderSaveMainCalendar(item.path, nodeFid);
       showStatus(`「${item.name}」をメインカレンダーに設定しました`);
       if (typeof _pushMainCalendarSettingsHistory === 'function') _pushMainCalendarSettingsHistory('カレンダー: メインカレンダー設定', before, item.path);
     });
     calSub.item((!isMain ? '✓ ' : '') + '解除する', () => {
       const before = typeof _captureMainCalendarSettingsHistory === 'function' ? _captureMainCalendarSettingsHistory() : null;
-      localStorage.removeItem('main-calendar-path');
-      localStorage.removeItem('main-calendar-id');
+      _folderSaveMainCalendar(null, null);
       showStatus('メインカレンダー設定を解除しました');
       if (typeof _pushMainCalendarSettingsHistory === 'function') _pushMainCalendarSettingsHistory('カレンダー: メインカレンダー解除', before, item.path);
     });

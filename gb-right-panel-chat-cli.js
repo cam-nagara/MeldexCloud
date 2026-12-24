@@ -670,7 +670,8 @@
     );
     const enabled = panel.querySelector('#chat-cli-enabled');
     if (enabled) enabled.addEventListener('change', () => saveCliConfigFromControl('取り込みの有効化'));
-    renderProviderSettings();
+    // 初期化中は非表示の設定欄が既知。表示先を探し直して配置を強制しない。
+    renderProviderSettings(panel);
     return panel;
   }
 
@@ -776,8 +777,8 @@
     if (!options.skipRenderSettings) renderProviderSettings();
   }
 
-  function renderProviderSettings() {
-    const container = liveElement('chat-cli-provider-settings');
+  function renderProviderSettings(panel) {
+    const container = panel ? panel.querySelector('#chat-cli-provider-settings') : liveElement('chat-cli-provider-settings');
     if (!container) return;
     const sources = cliConfig?.cli_transcript_sources || {};
     container.innerHTML = '';

@@ -121,6 +121,9 @@ function _refreshOutlinerAfterStartupReady() {
 
 function _highlightLastOutlinerNodeAfterStartup() {
   setTimeout(() => {
+    // プレビューがオフなら、最後に開いた画像と利用者が今選んだ行は別になる。
+    // 遅れて終わる起動時の復元で選択中の行から強調を奪わない。
+    if (document.querySelector('.tree-node-row.selected.active')) return;
     const last = _readLastViewFromStorage();
     if (!last) return;
     const p = last.path || last.dbPath || last.entityPath || '';
@@ -457,7 +460,7 @@ async function init() {
     }
 
     // 起動後の重い補助処理は背景で継続し、表示を先に返す。
-    if (!isChatStandalone) _scheduleStartupDatabaseViewTabsRepair();
+    if (!isStandaloneSurface) _scheduleStartupDatabaseViewTabsRepair();
     _hideStartupSplash();
     if (!isStandaloneSurface) {
       _runStartupBackground('team-profile-sync', _syncMyTeamProfile(roots));
@@ -470,21 +473,30 @@ async function init() {
     if (typeof _logPerfEvent === 'function') {
       _logPerfEvent('startup.visible', initStartedAt, { restored });
     }
-    _runStartupBackground('file-id-migration-finalize', isChatStandalone ? Promise.resolve(null) : rawMigrationPromise.then(() => _migratePathsToFileIds()), () => {
-      if (state.currentDbPath && typeof _refreshDbViewConfigAfterHistory === 'function') {
-        _refreshDbViewConfigAfterHistory(state.currentDbPath);
-      }
+    // 復元中に新しい旧形式キーが届くため二度目の確認は必要。設定の移行・ID変更が
+    // あったシートだけ再読込する。待機中に別のシートへ移った場合も現在のIDで判定する。
+    _runStartupBackground('file-id-migration-finalize', isStandaloneSurface ? Promise.resolve([]) : Promise.all([
+      rawMigrationPromise, rawMigrationPromise.then(() => _migratePathsToFileIds()),
+    ]), changes => {
+      const path = state.currentDbPath;
+      if (!path || typeof _refreshDbViewConfigAfterHistory !== 'function') return;
+      if (changes.some(ids => ids?.has(_pathToFileId(path)))) _refreshDbViewConfigAfterHistory(path);
     });
     _runStartupBackground('post-init-ready', Promise.allSettled([migrationPromise, outlinerPromise, linkDictPromise]), () => {
       if (isChatStandalone) {
-        showStatus('チャット準備完了');
+        // 起動の仕上げの知らせは状態の知らせ。その間に始まった処理の進行中の表示を終わらせない。
+        showStatus('チャット準備完了', false, { keepProgress: true });
+        return;
+      }
+      if (isStandaloneSurface) {
+        showStatus('準備完了', false, { keepProgress: true });
         return;
       }
       initGlobalFilterBar();
       _runStartupBackground('outliner-startup-refresh', _refreshOutlinerAfterStartupReady(), () => {
         if (openedCloudStartupHome) highlightOutlinerNode(homeRes.path);
         else _highlightLastOutlinerNodeAfterStartup();
-        showStatus('準備完了');
+        showStatus('準備完了', false, { keepProgress: true });
       });
     });
   } catch (e) {
@@ -503,7 +515,7 @@ function showView(viewName, ctx) {
   if (ctx && ctx.containerEl) {
     const isDbView = isDbViewName(viewName);
     const c = ctx.containerEl;
-    const hasPaneViewSurfaces = !!c.querySelector('#pivot-view, #tree-view, #gallery-view, #kanban-view, #timeline-view, #chart-view, #graph-view, #form-view, .pivot-view, .tree-view, .gallery-view, .kanban-view, .timeline-view, .chart-view, .graph-view, .form-view');
+    const hasPaneViewSurfaces = !!c.querySelector('#pivot-view, #tree-view, #gallery-view, #kanban-view, #timeline-view, #chart-view, #graph-view, #form-view, .pivot-view, .tree-view, .gallery-view, .kanban-view, .timeline-view, .chart-view, .graph-view, .form-view:not(.gb-form-app-surface)');
     if (hasPaneViewSurfaces) {
       const _sv = (sel, show) => { const el = c.querySelector(sel); if (el) el.style.display = show; };
       _sv('#db-view-container, .db-view-container', isDbView ? 'flex' : 'none');
@@ -514,7 +526,7 @@ function showView(viewName, ctx) {
       _sv('#timeline-view, .timeline-view', resolvedViewName === 'timeline' ? '' : 'none');
       _sv('#chart-view, .chart-view', resolvedViewName === 'chart' ? 'flex' : 'none');
       _sv('#graph-view, .graph-view', resolvedViewName === 'graph' ? 'flex' : 'none');
-      _sv('#form-view, .form-view', resolvedViewName === 'form' ? 'flex' : 'none');
+      _sv('#form-view, .form-view:not(.gb-form-app-surface)', resolvedViewName === 'form' ? 'flex' : 'none');
       ctx.viewMode = viewName;
       if (typeof _dbTreeSetOptionTabVisible === 'function') {
         _dbTreeSetOptionTabVisible(resolvedViewName === 'tree', ctx);

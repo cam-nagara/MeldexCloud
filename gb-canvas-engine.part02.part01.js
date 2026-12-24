@@ -20,7 +20,7 @@ function bdDrawFrames(options = {}) {
   bd.groups.forEach(g => {
     const resolvedGroupId = String(g.groupId || g.id || '');
     if (groupIds && !groupIds.has(resolvedGroupId)) return;
-    const gNodes = (g.nodeIds || []).map(id=>bd.nodes.find(n=>n.id===id)).filter(Boolean).filter(n => !n.contained);
+    const gNodes = (g.nodeIds || []).map(id => typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(n => n.id === id)).filter(Boolean).filter(n => !n.contained);
     if (!gNodes.length && ![g.x, g.y, g.w, g.h].every(Number.isFinite)) return;
     let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
     gNodes.forEach(n => {
@@ -166,7 +166,7 @@ function bdUpdateFramesForNodes(nodeIds) {
     const frame = [...document.querySelectorAll('.bd-frame')]
       .find(candidate => candidate.dataset.groupId === groupId);
     if (!frame) return;
-    const nodes = (group.nodeIds || []).map(id => bd.nodes.find(node => node.id === id))
+    const nodes = (group.nodeIds || []).map(id => typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(node => node.id === id))
       .filter(node => node && !node.contained);
     if (nodes.length < 2) return;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;

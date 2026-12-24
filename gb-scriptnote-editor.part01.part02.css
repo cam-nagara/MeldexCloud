@@ -1,3 +1,12 @@
+/* 長い横書きの非折り返し表示で、遠くの行を再描画範囲から除く。
+   本文・自由列のはみ出し指定、編集中、ホバー中はセルや操作表示を切らない。 */
+@supports (overflow-clip-margin: 16px) {
+  .sn2-long-horizontal > .sn2-row:not(:focus-within):not(:hover):not(:has(:is(.sn2-text,.sn2-custom-text)[data-overflow="overflow"])) {
+    contain: layout paint;
+    overflow-clip-margin: 16px;
+  }
+}
+
 /* === 行 === */
 .sn2-editor {
   --sn2-border-color: var(--border);

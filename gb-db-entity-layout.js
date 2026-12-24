@@ -215,8 +215,14 @@ function _elSelectTab(grid, entityPath, dbPath, tabId, rerender, options = {}) {
 
 /* --- タブ操作 --- */
 
-function _elAddLayout(grid, entityPath, dbPath, rerender) {
+function _elAddLayout(grid, entityPath, dbPath, rerender, commitLayout) {
   if (!_elCanMutateGrid(grid)) return;
+  // シートのフォームビューでは、追加と共通レイアウトの選択を同じ履歴に保存する。
+  if (typeof commitLayout === 'function') {
+    const layout = _elNormalizeLayout({ name: _elMakeNewLayoutName(_elGetState(dbPath).layouts) });
+    if (commitLayout(layout) !== false) rerender?.();
+    return;
+  }
   let newId = '';
   _elMutateState(dbPath, 'トピックレイアウト: 追加', '', (state) => {
     const layout = _elNormalizeLayout({ name: _elMakeNewLayoutName(state.layouts) });
@@ -551,7 +557,7 @@ async function _elShowAddLayoutMenu(anchor, context) {
   }
   if (!api) {
     _elShowActionMenu(anchor, [{ key: 'new', label: '新規に追加', icon: 'plus',
-      run: () => _elAddLayout(context.grid, context.entityPath, context.dbPath, context.rerender) }], 'entity-layout-add-menu');
+      run: () => _elAddLayout(context.grid, context.entityPath, context.dbPath, context.rerender, context.commitLayout) }], 'entity-layout-add-menu');
     return;
   }
   _elCloseTabMenus();
@@ -820,7 +826,7 @@ async function _elShowAddLayoutMenu(anchor, context) {
   close.classList.add('el-preset-close');
   name.addEventListener('input', () => { dirty = true; });
   addLayout.addEventListener('click', async () => {
-    if (canEdit() && await body._requestClose()) _elAddLayout(context.grid, context.entityPath, context.dbPath, context.rerender);
+    if (canEdit() && await body._requestClose()) _elAddLayout(context.grid, context.entityPath, context.dbPath, context.rerender, context.commitLayout);
   });
   const childPopupSelector = '.el-edit-popup, .gb-palette, .gb-palette-popup, [aria-modal="true"], dialog[open]';
   const insideChildPopup = target => !!target?.closest?.(childPopupSelector);

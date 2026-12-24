@@ -17,7 +17,9 @@
     // 同一クリック内でコンテンツDOMが差し替わらないようにする。
     pane.addEventListener('pointerdown', (e) => {
       if (e.button === 0) _blurFocusedChatInputForWorkPanePointer(node, e.target);
-      if (e.button === 0 && _isPassivePaneActiveTab(node) && e.target.closest('.gb-pane-content, .gb-pane-tabs')) return;
+      // 右クリックも同じ（補助パネルの行のメニューを開くだけで作業パネルを奪うと、押した行が描き直され、
+      // メニューから開いた先も二度読み込まれる）。
+      if ((e.button === 0 || e.button === 2) && _isPassivePaneActiveTab(node) && e.target.closest('.gb-pane-content, .gb-pane-tabs')) return;
       if (_activePane === node.id) return;
       if (e.target.closest('.gb-legacy-snapshot-host')) {
         _activatePaneAfterCurrentPointerClick(node.id);

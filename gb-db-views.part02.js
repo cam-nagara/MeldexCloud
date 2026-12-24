@@ -1567,6 +1567,41 @@ function _buildKanbanToolbar(dbPath, groupByProp, visibleProps, kanbanCfg, activ
   return toolbar;
 }
 
+// カンバンのカード移動の後、動かしたトピック1件だけを取り直して手元のデータを差し替え、カンバンを描き直す。
+// 差し替えられなかった時は false を返し、呼び出し側が従来どおりシートを読み直す。
+async function _kanbanRefreshMovedCard(dbPath, ctx, entityName, propName) {
+  try {
+    const pivotData = (typeof _dbPivotDataForContext === 'function' ? _dbPivotDataForContext(ctx) : null) || state.pivotData;
+    if (!pivotData?.entities || pivotData.windowed_slice || typeof renderKanban !== 'function') return false;
+    const current = pivotData.entities[entityName];
+    if (!current || current._stub === true) return false;
+    const pts = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, ctx) : null) || {};
+    if (Object.values(pts).some(cfg => cfg && ['rollup', 'multi-source-relation'].includes(cfg.type))) return false;
+    if (propName !== '_status' && typeof _shouldReloadPivotAfterRelationChange === 'function'
+        && _shouldReloadPivotAfterRelationChange(propName, pts[propName], [], { dbPath, ctx })) return false;
+    const loadSeq = ctx?._dbLoadSeq;
+    const filterParam = typeof getFilterParam === 'function' ? getFilterParam(ctx?.filter) : '';
+    const slice = await apiPost('/pivot/window', { path: dbPath, status_filter: filterParam || null, entity_names: [entityName] });
+    const livePivot = (typeof _dbPivotDataForContext === 'function' ? _dbPivotDataForContext(ctx) : null) || state.pivotData;
+    // 取り直しの間に別のシートへ切り替わった・読み直しが始まった場合は、そちらが最新を表示する。
+    if (ctx?.destroyed || livePivot !== pivotData || ctx?._dbLoadSeq !== loadSeq) return true;
+    const fresh = slice?.entities?.[entityName];
+    if (!fresh || typeof fresh !== 'object' || pivotData.entities[entityName] !== current) return false;
+    if (current._id && fresh._id && current._id !== fresh._id) return false;
+    const single = { entities: { [entityName]: fresh } };
+    if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(dbPath, single);
+    window.GbDbEntryIdentity?.registerPivot?.(dbPath, single);
+    // 行の入れ物は替えない（同じ行を参照している他の面にも届く）。
+    Object.keys(current).forEach(key => { if (!key.startsWith('_') && !Object.prototype.hasOwnProperty.call(fresh, key)) delete current[key]; });
+    Object.keys(fresh).forEach(key => { current[key] = fresh[key]; });
+    if (typeof _dbRecordLoadedCellBases === 'function') _dbRecordLoadedCellBases(current);
+    renderKanban(ctx);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function renderKanban(ctx) {
   ctx = ctx || _currentPaneState();
   const data = ctx.pivotData || state.pivotData;
@@ -1884,7 +1919,9 @@ function renderKanban(ctx) {
         }
       }
       showStatus(entityName + ' → ' + colKey);
-      selectDatabase(dbPath, ctx);
+      // カードを1枚動かしただけでシート全体を読み直さない。動かしたトピックだけ取り直して、手元のデータからカンバンを描き直す。
+      // 他のトピックや計算列へ波及しうるシートだけ、従来どおり全体を読み直す。
+      if (!await _kanbanRefreshMovedCard(dbPath, ctx, entityName, groupByProp)) selectDatabase(dbPath, ctx);
     });
 
     // カード描画

@@ -494,12 +494,100 @@
   // 非破壊経路に統一する。どちらもレイアウトルートやビューワーiframeのDOMは
   // 一切触らず、寸法が変わったことだけを通知する（ビューワー安定化計画 2026-07-31 §1）。
   let _layoutResizeNotifyTimer = 0;
+  let _layoutResizePaint = null;
+  // 境界を指した直後の押下と、寸法通知を受けた進捗表示の再配置を
+  // 大きな本文の初回配置より先に通す。古い描画で次の操作の保留を解除しない。
+  function _prioritizeSplitPaint() {
+    if (typeof requestAnimationFrame !== 'function') return;
+    const paint = {};
+    _layoutResizePaint = paint;
+    const finish = () => {
+      if (_layoutResizePaint === paint) _layoutResizePaint = null;
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (_layoutResizePaint !== paint) return;
+      // rAF の中で本文を作ると入力の反映より配置が先になる。描画後に
+      // ブラウザへ制御を返し、入力が連続しても通知1回分で再開可能にする。
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(finish, { timeout: 80 });
+      else finish();
+    }));
+  }
+  // 利用者の入力（押下中・直後）を、復元の重い段階より先に画面へ反映するための目印。
+  // 境界・閉じるボタン・タブなど対象を限定しない。待つ側が上限時間を持ち、
+  // 押し続けや連続入力で復元を止め続けない。全画面の監視は増やさず、入力の通知だけを使う。
+  let _inputBusyUntil = 0;
+  let _inputPointerDown = false;
+  let _startupReadyAt = 0;
+  function _noteUserInput(event) {
+    if (!event?.isTrusted) return;
+    const now = performance.now();
+    if (event.type === 'pointerdown') {
+      _inputPointerDown = true;
+      _inputBusyUntil = now + 250;
+    } else if (event.type === 'pointermove') {
+      // 押したまま動かしている間だけ延長する。止めたまま保持する場合は延長しない。
+      if (_inputPointerDown && event.buttons) _inputBusyUntil = Math.max(_inputBusyUntil, now + 150);
+    } else {
+      if (event.type === 'pointerup' || event.type === 'pointercancel') _inputPointerDown = false;
+      _inputBusyUntil = Math.max(_inputBusyUntil, now + 150);
+    }
+  }
+  let _inputTrackingInstalled = false;
+  function _installInputTracking() {
+    if (_inputTrackingInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    _inputTrackingInstalled = true;
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'click', 'keydown']) {
+      window.addEventListener(type, _noteUserInput, { capture: true, passive: true });
+    }
+    window.addEventListener('meldex-startup-ready', () => { _startupReadyAt = performance.now(); }, { once: true });
+  }
+  // startupOnly: 起動画面が消えてから復元が落ち着くまで（5秒）に限って判定する。
+  // 通常操作の結果として起きる再計測（ツールバーのあふれ等）を遅らせない。
+  function _isInputBusy(options) {
+    if (typeof performance === 'undefined') return false;
+    const now = performance.now();
+    if (options?.startupOnly && _startupReadyAt && now - _startupReadyAt > 5000) return false;
+    return now < _inputBusyUntil;
+  }
+  // 重い復元段階（本文の取付・表の初回描画）の直前で呼ぶ。入力が続く間は
+  // フレームごとに確認し、落ち着いた時点か上限時間で再開する。非表示の画面では待たない。
+  // 境界を離した直後は、縦書きの段組み直しとツールバーの退避計算が同じ描画に重なる。
+  // 重い配置処理を済ませた側が申告し、後回しにできる側は同じ描画の中なら次の描画へ1回だけ送る。
+  // 申告は、その描画の前処理が一巡するまで（先に予約済みの処理が走り終えるまで）有効。
+  let _heavyLayoutThisFrameFlag = false;
+  function _noteHeavyLayout() {
+    if (_heavyLayoutThisFrameFlag || typeof requestAnimationFrame !== 'function' || document.visibilityState === 'hidden') return;
+    _heavyLayoutThisFrameFlag = true;
+    requestAnimationFrame(() => { _heavyLayoutThisFrameFlag = false; });
+  }
+  function _heavyLayoutThisFrame() { return _heavyLayoutThisFrameFlag; }
+
+  function _afterInputSettles(maxMs) {
+    if (!_isInputBusy() || typeof requestAnimationFrame !== 'function'
+        || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return Promise.resolve();
+    const limit = performance.now() + (Number.isFinite(maxMs) ? maxMs : 3000);
+    return new Promise(resolve => {
+      const check = () => {
+        if (!_isInputBusy() || performance.now() >= limit || document.visibilityState === 'hidden') resolve();
+        else requestAnimationFrame(() => setTimeout(check, 0));
+      };
+      requestAnimationFrame(() => setTimeout(check, 0));
+    });
+  }
+  function _isViewportResizePending(options) {
+    if (options?.pendingMoveOnly) {
+      return !!_layoutEl?.querySelector?.('.gb-split-handle.active')?._gbHasPendingMove?.();
+    }
+    return !!_layoutResizeNotifyTimer || !!_layoutResizePaint || _isInputBusy()
+      || !!_layoutEl?.querySelector?.('.gb-split-handle.active');
+  }
   function _notifyLayoutViewportResize() {
     clearTimeout(_layoutResizeNotifyTimer);
     _layoutResizeNotifyTimer = setTimeout(() => {
       _layoutResizeNotifyTimer = 0;
       if (!_layoutEl || typeof window === 'undefined' || typeof window.dispatchEvent !== 'function'
           || typeof CustomEvent !== 'function') return;
+      _prioritizeSplitPaint();
       window.dispatchEvent(new CustomEvent('gb:layout-viewport-resize', {
         detail: { width: _layoutEl.clientWidth, height: _layoutEl.clientHeight },
       }));
@@ -531,7 +619,9 @@
   }
 
   function _isStartupUtilityPane(pane) {
-    return STARTUP_ACTIVE_PANE_AVOID_TYPES.has(_activeTabTypeForStartupPane(pane));
+    // テーマなどの補助パネルが最後に選ばれても、復元する文書はメインにある。
+    return pane?.meldexRole === 'right-sidebar' || pane?.meldexRole === 'left-sidebar'
+      || pane?.meldexRole === 'chat-sidebar' || STARTUP_ACTIVE_PANE_AVOID_TYPES.has(_activeTabTypeForStartupPane(pane));
   }
 
   function _isStartupVisiblePane(pane) {
@@ -623,6 +713,7 @@
       }
       _notifyLayoutViewportResize();
     };
+    _installInputTracking();
     window.addEventListener('resize', handleLayoutViewportResize, { passive: true });
     window.visualViewport?.addEventListener('resize', handleLayoutViewportResize, { passive: true });
   }

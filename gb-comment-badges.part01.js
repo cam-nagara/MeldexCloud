@@ -757,10 +757,18 @@
   }
 
   // バッジクリック時: アノテートタブを開いて該当コメントを絞り込む
-  function _openPanelForTarget(filePath, targetKind, targetRef, annotationIds) {
+  // 電話幅では右側のパネルは右ドロワーの中に出る。バッジを押した時はドロワーごと開く
+  // （パネルの切替だけでは一覧が画面に出ず、コメントの場所へ移動できなかった）。
+  function _showAnnotationPanel() {
+    try { window.MeldexMobileNotionUi?.openRightDrawer?.('annotation'); } catch {}
+    if (document.getElementById('mn-right-drawer')?.classList.contains('open')) return;
     if (typeof openRightPanelTab === 'function') openRightPanelTab('annotation');
     else if (typeof toggleRightPanelTab === 'function') toggleRightPanelTab('annotation');
     else if (typeof switchRightTab === 'function') switchRightTab('annotation');
+  }
+
+  function _openPanelForTarget(filePath, targetKind, targetRef, annotationIds) {
+    _showAnnotationPanel();
     const typeSel = document.getElementById('rp-ann-type'); if (typeSel) typeSel.value = 'comment';
     const scopeSel = document.getElementById('rp-ann-scope'); if (scopeSel) scopeSel.value = 'current';
     const statusSel = document.getElementById('rp-ann-status'); if (statusSel) statusSel.value = 'all';
@@ -773,9 +781,7 @@
   }
 
   function openPanelForFileComments(filePath) {
-    if (typeof openRightPanelTab === 'function') openRightPanelTab('annotation');
-    else if (typeof toggleRightPanelTab === 'function') toggleRightPanelTab('annotation');
-    else if (typeof switchRightTab === 'function') switchRightTab('annotation');
+    _showAnnotationPanel();
     const typeSel = document.getElementById('rp-ann-type'); if (typeSel) typeSel.value = 'comment';
     const scopeSel = document.getElementById('rp-ann-scope'); if (scopeSel) scopeSel.value = 'current';
     const statusSel = document.getElementById('rp-ann-status'); if (statusSel) statusSel.value = 'open';

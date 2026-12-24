@@ -1041,7 +1041,7 @@ async function _openLinkInCurrentTab(filePath, name) {
   } else if (mediaExts.includes(ext)) {
     const mtype = ['mp3','wav','ogg','flac','aac'].includes(ext) ? 'audio' : 'video';
     if (typeof openMedia === 'function') openMedia(name, filePath, mtype);
-  } else if (ext === 'mel-scenario' || ext === 'scriptnote.json' || filePath.endsWith('.scriptnote.json')) {
+  } else if (ext === 'mel-scenario' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(filePath) === 'scriptnote' || ext === 'scriptnote.json' || filePath.endsWith('.scriptnote.json')) {
     if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(filePath, name);
   } else if (!ext || ext === 'json') {
     // フォルダ or DB
@@ -1162,6 +1162,13 @@ function _resolveContextLinkTarget(rawTarget) {
       linkType: backlink.dataset.linkType || '',
       sourcePaneId,
       element: backlink,
+      // 「リンク先を開く」は行を押した時と同じ開き方にする（種類は一覧が既に知っている。
+      // 汎用の開き方はシートのトピックかどうかを保存先へ問い合わせてから開くため、Cloudで約0.3〜0.4秒かかる）。
+      openAction: () => {
+        const row = backlink.closest('.gb-backlink-row--openable');
+        if (row?.isConnected) row.click();
+        else return openLink(path, _contextLinkLabel(backlink, path));
+      },
     };
   }
 
@@ -1243,9 +1250,10 @@ function _showLinkContextMenu(e, linkTarget) {
   document.querySelectorAll('.gb-context-menu').forEach(m => m.remove());
   // サブパネル内では、サブパネルで開く（別サブパネルを開くUI）を
   // 表示しない（計画書「右サイドバー操作の制限」節）。
-  const _canUseRightSidebar = typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
+  const _canUseRightSidebar = !e?.target?.closest?.('#gb-subpanel-content, .gb-subpanel')
+    && (typeof GBPaneBridge === 'undefined' || typeof GBPaneBridge.canUseRightSidebarTools !== 'function'
     || typeof GBPaneBridge.surfaceOf !== 'function'
-    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(e?.target || null));
+    || GBPaneBridge.canUseRightSidebarTools(GBPaneBridge.surfaceOf(e?.target || null)));
 
   const menu = document.createElement('div');
   menu.className = 'gb-context-menu gb-link-context-menu';
@@ -1486,6 +1494,8 @@ document.addEventListener('click', (e) => {
   // ダブルクリック判定（320ms）へ渡すと専用処理へクリックが届かない。
   if (e.target?.closest?.('[data-file-info-folder-action="true"]')) return;
   if (_suppressLinkContextLongPressFollowup(e)) return;
+  // 狭い表示では行の中央もラベルになる。行のクリックを Enter / Space と同じ経路に渡す。
+  if (e.target?.closest?.('.gb-backlink-row--openable .gb-backlink-label')) return;
   const linkTarget = _resolveContextLinkTarget(e.target);
   if (!_consumeUnifiedLinkEvent(e, linkTarget)) return;
   if (e.detail > 1) {
@@ -1504,6 +1514,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('dblclick', (e) => {
   if (e.button !== 0) return;
+  if (e.target?.closest?.('.gb-backlink-row--openable .gb-backlink-label')) return;
   if (e.target?.closest?.('[data-file-info-folder-action="true"]')) return;
   const linkTarget = _resolveContextLinkTarget(e.target);
   if (!_consumeUnifiedLinkEvent(e, linkTarget)) return;

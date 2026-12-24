@@ -8,8 +8,12 @@ async function hydrateCommonTagsValueElement(container) {
   const tagIds = Array.isArray(container?._commonTagIds) ? container._commonTagIds : [];
   if (!container || !tagIds.length || !api || typeof api.loadTagsCached !== 'function') return;
   const sourceFolder = String(container.dataset.tagSourceFolder || '').trim();
+  // 辞書がキャッシュ済みなら、行を取り付ける前に結果が返る場合もある。
+  // 同じセルで後から開始した改名の再描画を、古い取得結果で上書きしない。
+  const generation = (container._commonTagsGeneration || 0) + 1;
+  container._commonTagsGeneration = generation;
   const data = await api.loadTagsCached(sourceFolder);
-  if (!container.isConnected) return;
+  if (generation !== container._commonTagsGeneration || tagIds !== container._commonTagIds) return;
   const allTags = Array.isArray(data?.tags) ? data.tags : [];
   const groups = Array.isArray(data?.groups) ? data.groups : [];
   const groupsById = Object.fromEntries(groups.map(g => [g.id, g]));
@@ -389,7 +393,22 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
   moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
     + '-' + String(val?.candidate_index ?? 0);
   row._openCandidateMenu = (e) => {
+    const ownerForm = row.closest('.gb-form-app');
     const imageReturnFocus = () => {
+      // Touch menus hide the hover button. A save can also replace the row.
+      if (e.target !== moreBtn && !moreBtn.contains(e.target) && ownerForm) {
+        const trigger = ownerForm.querySelector(`[data-e2e-id="${MeldexEscape.cssIdent(moreBtn.dataset.e2eId)}"]`);
+        const live = trigger?.closest('.cell-value');
+        if (live) {
+          const button = [...live.querySelectorAll('button:enabled')].find(el => el.getClientRects().length);
+          if (button) return button;
+          if (!live.hasAttribute('tabindex')) {
+            live.tabIndex = -1;
+            live.addEventListener('blur', () => live.removeAttribute('tabindex'), { once: true });
+          }
+          return live;
+        }
+      }
       const target = e.target === moreBtn || moreBtn.contains(e.target)
         ? document.querySelector(`[data-e2e-id="${MeldexEscape.cssIdent(moreBtn.dataset.e2eId || '')}"]`) || moreBtn
         : e.target.closest('button, [tabindex]') || row.closest('[tabindex]');
@@ -460,7 +479,9 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
         const hasExistingValue = val?.file && val.candidate_index != null;
         if (hasExistingValue) {
           await _apiPutValue(val, { new_value: nv });
-          _dbUndoValue('チェック: ' + oldValue + ' → ' + nv, val, oldValue, nv, undefined, undefined, { dbPath, ctx: valueCtx, historyScope, onHistoryChanged: options.onHistoryChanged });
+          _dbUndoValue('チェック: ' + oldValue + ' → ' + nv, val, oldValue, nv, undefined, undefined, { dbPath, ctx: valueCtx, historyScope, onHistoryChanged: options.onHistoryChanged,
+            // 取り消し・やり直しではこの項目の値だけを差し替える（回答欄全体を作り直すとキーボードの操作位置を失う）。
+            valueProperty: propName });
         } else {
           const result = await _apiPostValue(entityPath, propName, nv, '採用', '');
           val.file = result?.path || entityPath;
@@ -747,6 +768,8 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       }
       tagContainer.appendChild(tag);
       });
+      // 空のシートセルは空欄のまま、回答の編集欄には次の選択先を表示する。
+      if (!tagContainer.childElementCount && options.ctx?.formApp) tagContainer.textContent = '選択...';
     };
     renderTags(v);
     tagContainer.addEventListener('click', (e) => {

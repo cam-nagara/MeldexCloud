@@ -38,14 +38,15 @@
   }
 
   function stampEntityValues(entityData, canonicalPath, entryId) {
-    Object.values(entityData || {}).forEach(values => {
-      if (!Array.isArray(values)) return;
+    for (const key in entityData) {
+      const values = entityData[key];
+      if (!Array.isArray(values) || !Object.hasOwn(entityData, key)) continue;
       values.forEach(value => {
         if (!value || typeof value !== 'object') return;
         value.entry_path = canonicalPath;
         if (entryId) value.entry_id = entryId;
       });
-    });
+    }
   }
 
   function registerEntry(dbPath, entryId, canonicalPath) {
@@ -53,22 +54,31 @@
     const path = normalize(canonicalPath);
     if (!path) return path;
     const reg = registry(dbPath || (typeof _dbPathFromEntityPath === 'function' ? _dbPathFromEntityPath(path) : ''));
+    rememberPath(reg, id, path);
+    return path;
+  }
+
+  function rememberPath(reg, id, path) {
     if (id) {
       const previous = reg.pathById.get(id);
       if (previous && previous !== path) reg.aliases.set(previous, path);
       reg.pathById.set(id, path);
       reg.idByPath.set(path, id);
     }
-    return path;
   }
 
   function registerPivot(dbPath, pivotData) {
-    Object.entries(pivotData?.entities || {}).forEach(([entityName, entityData]) => {
-      const path = entryPath(dbPath, entityName, pivotData);
+    // 同じシートの登録先は一度だけ解決する。未読の行もIDとパスは登録する。
+    const reg = dbPath ? registry(dbPath) : null;
+    const entities = pivotData?.entities || {};
+    for (const name of Object.keys(entities)) {
+      const entityData = entities[name];
+      const path = entryPath(dbPath, name, pivotData);
       const id = entryIdFromEntity(entityData);
-      registerEntry(dbPath, id, path);
+      if (reg && path) rememberPath(reg, id, path);
+      else registerEntry(dbPath, id, path);
       stampEntityValues(entityData, path, id);
-    });
+    }
     return pivotData;
   }
 
@@ -588,7 +598,7 @@
       const successNames = successful.map(item => item.name).filter(Boolean);
       if (successNames.length && typeof _dbRemoveNamesFromCurrentManualOrder === 'function') {
         try {
-          _dbRemoveNamesFromCurrentManualOrder(queue.dbPath, successNames);
+          _dbRemoveNamesFromCurrentManualOrder(queue.dbPath, successNames, skipReload ? reloadCtx : null);
         } catch (error) {
           console.warn('削除済みエントリの手動並び順更新に失敗:', error);
         }

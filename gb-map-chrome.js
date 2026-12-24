@@ -109,8 +109,12 @@
     for (const [id, label] of [['layers', 'レイヤー'], ['places', '地点・図形']]) {
       const b = app._button(label, () => app._mapNavigatorTab(id)); b.className = 'gb-inner-tab'; b.setAttribute('role', 'tab'); tabs.set(id, b); nav.appendChild(b);
     }
-    sidebar.append(nav, layers, places); app._mapNavigatorTab('layers');
-    const closeNav = iconButton(app, '一覧を閉じる', 'x', () => { sidebar.hidden = true; app.sidebarToggle.setAttribute('aria-pressed', 'false'); }, 'close-navigator'); nav.appendChild(closeNav);
+    // スマホでタブ一覧が選択メニューに替わっても、閉じるボタンは残す。
+    const navigatorHeader = document.createElement('div');
+    navigatorHeader.className = 'gb-map-navigator-header';
+    navigatorHeader.appendChild(nav);
+    sidebar.append(navigatorHeader, layers, places); app._mapNavigatorTab('layers');
+    const closeNav = iconButton(app, '一覧を閉じる', 'x', () => { sidebar.hidden = true; app.sidebarToggle.setAttribute('aria-pressed', 'false'); }, 'close-navigator'); navigatorHeader.appendChild(closeNav);
 
     const options = app.optionsRoot = document.createElement('div'); options.className = 'gb-map-options';
     const settingsTitle = document.createElement('h3'); settingsTitle.textContent = '地図の設定';

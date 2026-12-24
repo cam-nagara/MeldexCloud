@@ -60,8 +60,9 @@
 
   function _setDatasetFlag(name, enabled) {
     if (!document.body) return;
-    if (enabled) document.body.dataset[name] = '1';
-    else delete document.body.dataset[name];
+    if (enabled) {
+      if (document.body.dataset[name] !== '1') document.body.dataset[name] = '1';
+    } else if (name in document.body.dataset) delete document.body.dataset[name];
   }
 
   function isMobileEditingUiEnabled() {
@@ -552,7 +553,9 @@
   function _syncPaneSafeTopBars() {
     const tabBars = Array.from(document.querySelectorAll('#gb-layout-root .gb-pane-tabs'));
     const mobile = shouldUseSidebarDrawer();
-    const visualTop = Math.max(0, Math.round(window.visualViewport?.offsetTop || 0));
+    // PCでは上端補正を外すだけ。タブ追加直後に visualViewport を読むと
+    // 表示中の本文まで同期レイアウトが必要になる。
+    const visualTop = mobile ? Math.max(0, Math.round(window.visualViewport?.offsetTop || 0)) : 0;
     // Batch reads before writes, and keep an unchanged safe-area class intact.
     // MAP marker edits otherwise force full layout through every pane header.
     const updates = tabBars.map((tabBar) => {
@@ -919,7 +922,6 @@
     GBLayout.render = function () {
       const result = originalRender.apply(this, arguments);
       _ensurePaneTreeBackButtons();
-      _syncPaneSafeTopBars();
       if (!_sanitizingLayout) setTimeout(sanitizeLayoutForMobile, 0);
       return result;
     };
@@ -980,7 +982,6 @@
     _setDatasetFlag('mobileUiLocal', mobile && (localMobileMode || browserLocalMode));
     _setDatasetFlag('mobileEditingUi', editingUiEnabled);
     _ensurePaneTreeBackButtons();
-    _syncPaneSafeTopBars();
     const keyboardOpen = mobile && (
       visualViewport
         ? (keyboardGap > KEYBOARD_THRESHOLD || (_isFocusedTextInput() && keyboardGap > 40))
@@ -1011,7 +1012,7 @@
 
   function _bind() {
     _ensureTreeScreenHeader();
-    _ensurePaneTreeBackButtons();
+    // 戻るボタンは下の refreshCloudMobileViewport がモード確定後に揃える。
     _installSidebarOverride();
     _installLayoutSaveHook();
     _installLayoutRenderHook();

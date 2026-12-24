@@ -176,12 +176,21 @@
     submitButton.setAttribute('aria-label', submitButton.textContent);
     cancelButton.textContent = '閉じて作業を続ける';
     cancelButton.setAttribute('aria-label', cancelButton.textContent);
+    // CSVからのシート作成は取り消し・やり直しの対象（新規作成と同じく共通の履歴。取り消しは作ったシートをゴミ箱へ移し、元のCSVは触らない）。
+    // 枠は保存の前に取り、作れなかった時は取り除く。既存シートへの追加は作成ではないので対象外。
+    const reservation = mode !== 'append' && typeof historyReserve === 'function' && typeof pushCreatedOutlinerItemHistory === 'function'
+      ? historyReserve('CSVからシートを作成: ' + sheetName, '', null, { preserveRedoOnCancel: true }) : null;
+    let historyFilled = false;
     try {
       // 単独シートアプリには裏の処理の仕組み（runBackgroundJob と /api/jobs）が無いので、その場で取り込む要求を送る。
       const result = typeof runBackgroundJob === 'function'
         ? await runBackgroundJob('/import-csv', { ...body, background: true }, { operationLabel: 'CSVをシートに変換しています' })
         : await apiPost('/import-csv', body);
       if (!result?.ok) throw new Error('変換を完了できませんでした');
+      if (reservation && result.path) {
+        reservation.capture(() => pushCreatedOutlinerItemHistory({ path: result.path, type: 'database' }, 'CSVからシートを作成: ' + sheetName, { scope: '' }));
+        historyFilled = true;
+      }
       if (!dialog.isConnected) {
         if (typeof showStatus === 'function') showStatus(`シートを作成しました: ${result.imported_count || 0}件`);
         return result;
@@ -204,6 +213,7 @@
       if (typeof showStatus === 'function') showStatus('CSV変換を停止しました。確定前のシートは作成していません。');
       return null;
     } finally {
+      if (!historyFilled) reservation?.cancel();
       if (active?.dialog === dialog) {
         submitButton.disabled = false;
         submitButton.textContent = dialog.querySelector('[name="mode"]').value === 'append' ? '既存シートへ追加' : 'シートを作成';

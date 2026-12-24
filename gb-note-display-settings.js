@@ -436,10 +436,20 @@
         _notifyRubyChange(cached.doc);
       }
     });
-    try {
-      // 本文の字形が届いてから測り直す（字形の差し替えで親文字の幅が変わるため）。
-      document.fonts?.ready?.then(function () { refreshAllHosts(); });
-    } catch (_) {}
+    // 初回の配置を同期的に発生させず、描画後に字形の確定を待つ。
+    // 親文字の幅が変わるため、フォントが届いたら従来どおり測り直す。
+    // fonts.ready の参照は様式の確定を同期で行う。起動直後の押下・クリックの
+    // 反映と重ねず、入力が落ち着いてから確認する（最長2秒で必ず実行）。
+    const startedAt = Date.now();
+    const checkFonts = () => {
+      if (typeof GBLayout !== 'undefined' && GBLayout.isInputBusy?.() && Date.now() - startedAt < 2000) {
+        setTimeout(checkFonts, 120);
+        return;
+      }
+      document.fonts?.ready?.then(refreshAllHosts);
+    };
+    if (global.requestAnimationFrame) global.requestAnimationFrame(() => setTimeout(checkFonts, 0));
+    else checkFonts();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

@@ -490,6 +490,9 @@ td.active-cell .cell-value > .cell-value-more {
   transform: none !important;
   height: var(--sheet-cell-more-size);
 }
+/* 複数選択は札の列全体が編集ボタンなので、長い値でもメニューと重ねない。 */
+#pivot-table td .cell-value[data-chip-type="multi-select"],
+.pivot-table td .cell-value[data-chip-type="multi-select"],
 #pivot-table td .cell-value[data-more-place="reserve"],
 .pivot-table td .cell-value[data-more-place="reserve"] {
   padding-right: var(--sheet-cell-more-reserve) !important;
@@ -502,6 +505,8 @@ td.active-cell .cell-value > .cell-value-more {
 @media (pointer: coarse), (max-width: 640px) {
   body #pivot-table td .cell-value,
   body .pivot-table td .cell-value,
+  body #pivot-table td .cell-value[data-chip-type="multi-select"],
+  body .pivot-table td .cell-value[data-chip-type="multi-select"],
   body #pivot-table td .cell-value[data-more-place="reserve"],
   body .pivot-table td .cell-value[data-more-place="reserve"] {
     padding-right: 0 !important;
@@ -587,6 +592,8 @@ td.active-cell .cell-value > .cell-value-more {
   background: transparent !important;
   pointer-events: none;
 }
+/* 離れた位置へ移った直後、行が出そろうまでの数フレームは見せない（高さは確保する）。 */
+#pivot-table tbody tr.db-virtual-row-pending, .pivot-table tbody tr.db-virtual-row-pending { opacity: 0; }
 #pivot-table .db-virtual-spacer-row td, .pivot-table .db-virtual-spacer-row td {
   padding: 0 !important;
   border: 0 !important;
@@ -1273,6 +1280,12 @@ html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important
 }
 /* グリッドモード */
 .grid-layout .fv-item { padding: 3px; text-align: center; width: var(--fv-card-w, 120px); }
+/* 項目の多いグリッド: 見えている範囲の外のカードは、中身の描画をブラウザーに省かせる。
+   グリッドは全行の高さを揃えてある（--fv-grid-row-height）ので、省いてもカードの位置と全体の高さは変わらない。 */
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout.fv-many-items > .fv-item {
+  content-visibility: auto;
+  contain-intrinsic-size: var(--fv-card-w, 120px) var(--fv-grid-row-height, 164px);
+}
 .grid-layout .fv-thumb {
   width: 100%; display: flex; align-items: center; justify-content: center;
   overflow: hidden; border-radius: 4px; margin-bottom: 2px; background: var(--fv-panel-bg, var(--content-bg, var(--bg)));
@@ -1323,6 +1336,16 @@ html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important
   /* 再配置中にtop/left/幅を補間すると、文字が下のカードを横切る。色だけを変化させる。 */
   transition-property: color, background-color, border-color, box-shadow;
 }
+/* 大きな一覧で後から置く文書カードは、列位置が決まるまで画面外に置く。
+   実寸は表示時に記憶し、ResizeObserverで列の高さを更新する。 */
+.waterfall-layout .fv-item.fv-staged-document {
+  top: 200vh;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--fv-card-w, 120px) + 44px);
+}
+/* 項目の多い一覧で、見えている範囲の外のカード。要素は残し、描画の対象からだけ外す。 */
+/* 別のパネルに出す静止した控え（複製）では外さない（控えはスクロールしてもカードを戻す処理が動かないため）。 */
+.waterfall-layout .fv-item.fv-parked:not(.gb-legacy-snapshot-host .fv-item) { display: none; }
 .waterfall-layout .fv-thumb > .fv-icon {
   display: grid;
   place-items: center;

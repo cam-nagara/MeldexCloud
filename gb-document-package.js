@@ -122,7 +122,7 @@
     return bytes;
   }
 
-  async function decode(path, bytes, { includeAttachments = true } = {}) {
+  async function decode(path, bytes, { includeAttachments = true, hydrateImages = true } = {}) {
     const expected = manifestForPath(path);
     if (!(bytes instanceof Uint8Array) || bytes.length > MAX_PACKAGE_BYTES) {
       throw new Error('文書のサイズまたはZIPデータが不正です');
@@ -151,7 +151,7 @@
         attachments.set(name, await engine.extractMember(bytes, member));
       }
     }
-    if (expected.body.endsWith('.md')) {
+    if (hydrateImages && expected.body.endsWith('.md')) {
       const images = new Map();
       let hydratedSize = bodyMember.size;
       for (const [name, subtype] of content.matchAll(imagePath)) {

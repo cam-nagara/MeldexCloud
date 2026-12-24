@@ -44,6 +44,11 @@
     }});
     return vectorRenderer;
   }
+  // Leaflet はレイヤーの再追加でアイコンを作り直す。初回と再追加で同じ地点を識別する。
+  function identifySheetPlace() {
+    const element = this.getElement();
+    if (element) element.dataset.e2eId = 'map-sheet-place-' + this.options.meldexSheetIndex;
+  }
   class MapView {
     constructor(container, callbacks) {
       this.container = container; this.callbacks = callbacks; this.tool = 'select'; this.draft = []; this.symbol = 'pin';
@@ -82,11 +87,15 @@
       const size = this.rotation ? Math.ceil(Math.hypot(w, h)) : null;
       Object.assign(this.host.style, { width: (size || w) + 'px', height: (size || h) + 'px', transform: `translate(-50%,-50%) rotate(${this.rotation}deg)` });
       const center = this.map.getCenter(), zoom = this.map.getZoom();
-      this.map.invalidateSize({ pan: true, animate: false });
-      const after = this.map.getCenter();
-      // Leaflet rounds the resize pan to whole pixels. At low zoom every drawer
-      // toggle otherwise accumulates several map units of camera drift.
-      if (after.lat !== center.lat || after.lng !== center.lng) this.map.setView(center, zoom, { animate: false, reset: true });
+      // 枠の寸法に合わせ直すだけの移動は、利用者が表示位置を変えた扱いにしない（_automaticView）。
+      this._automaticView = (this._automaticView || 0) + 1;
+      try {
+        this.map.invalidateSize({ pan: true, animate: false });
+        const after = this.map.getCenter();
+        // Leaflet rounds the resize pan to whole pixels. At low zoom every drawer
+        // toggle otherwise accumulates several map units of camera drift.
+        if (after.lat !== center.lat || after.lng !== center.lng) this.map.setView(center, zoom, { animate: false, reset: true });
+      } finally { this._automaticView -= 1; }
       this._indicators();
     }
     zoomAt(zoom, screen = null, anchor = null) {
@@ -136,8 +145,12 @@
       }
       this._terrain(); this._features(); this._indicators();
       if (rebuild) {
-        if (doc.view) this.map.setView(this.latlng(doc.view.center), doc.view.zoom);
-        else this.fit();
+        // 開いた時に保存済みの位置へ合わせる・全体を収めるのは自動の表示で、利用者の操作ではない。
+        this._automaticView = (this._automaticView || 0) + 1;
+        try {
+          if (doc.view) this.map.setView(this.latlng(doc.view.center), doc.view.zoom);
+          else this.fit();
+        } finally { this._automaticView -= 1; }
       }
     }
     _create() {
@@ -186,7 +199,7 @@
         if (!this.map || this._destroyed) return;
         this._indicators();
         this._layoutLabels();
-        this.callbacks.view?.({ center: this.xy(this.map.getCenter()), zoom: this.map.getZoom() });
+        this.callbacks.view?.({ center: this.xy(this.map.getCenter()), zoom: this.map.getZoom() }, { automatic: (this._automaticView || 0) > 0 });
         this.callbacks.zoom?.(this.map.getZoom());
       });
       this.map.on('mousemove', event => this.callbacks.position?.(this.xy(event.latlng)));
@@ -374,7 +387,9 @@
     hit(event, excluded = new Set()) {
       // Pointer capture retargets a stroke to the surface. Pins have no Canvas
       // path hit-test, so inspect the element at the actual pointer position.
-      const target = this.container.hasPointerCapture(event.pointerId)
+      // A click redraws the pin it selects. The following dblclick then targets
+      // the surface, their common ancestor, although the pin is under the pointer.
+      const target = this.container.hasPointerCapture(event.pointerId) || event.target === this.container
         ? document.elementFromPoint(event.clientX, event.clientY) : event.target;
       // Glyph boxes contain transparent font padding. A nearby foreground pin
       // must not steal a click on the visible centre of a pin behind it.
@@ -436,12 +451,14 @@
     setSheetPlaces(places) {
       if (!this.map || !this.sheetFeatures) return;
       this.sheetFeatures.clearLayers();
-      for (const place of places.slice(0, 10000)) {
+      for (let index = 0; index < Math.min(places.length, 10000); index++) {
+        const place = places[index];
         const el = document.createElement('span'); el.className = 'gb-map-pin';
         const icon = document.createElement('b'); icon.textContent = '◇'; icon.style.color = 'var(--ui-accent)';
         const label = document.createElement('span'); label.textContent = place.label; el.append(icon, label);
-        const marker = L.marker(this.latlng(place.point), { keyboard: true, title: place.label,
-          icon: L.divIcon({ html: el, className: 'gb-map-marker gb-map-sheet-place', iconSize: [24, 28], iconAnchor: [12, 26] }) }).addTo(this.sheetFeatures);
+        const marker = L.marker(this.latlng(place.point), { keyboard: true, title: place.label, meldexSheetIndex: index,
+          icon: L.divIcon({ html: el, className: 'gb-map-marker gb-map-sheet-place', iconSize: [24, 28], iconAnchor: [12, 26] }) });
+        marker.on('add', identifySheetPlace).addTo(this.sheetFeatures);
         marker.on('click', event => { L.DomEvent.stopPropagation(event); this.callbacks.sheetPlace?.(place); });
       }
     }
@@ -456,8 +473,10 @@
       this.drafts?.clearLayers();
       if (!this.draft.length) { this.callbacks.draft?.(0, ''); return; }
       const points = this.draft.map(p => this.latlng(p));
-      L.polyline(points, { color: 'var(--ui-accent)', dashArray: '5 5', weight: 3 }).addTo(this.drafts);
-      for (const point of points) L.circleMarker(point, { radius: 4, color: 'var(--ui-accent)' }).addTo(this.drafts);
+      // The preview must not take pointer input. A press on the vertex just drawn
+      // would lose its target at the next redraw, and no dblclick would finish.
+      L.polyline(points, { color: 'var(--ui-accent)', dashArray: '5 5', weight: 3, interactive: false }).addTo(this.drafts);
+      for (const point of points) L.circleMarker(point, { radius: 4, color: 'var(--ui-accent)', interactive: false }).addTo(this.drafts);
       this.callbacks.draft?.(this.draft.length, D().distanceLabel(D().distance(this.draft, this.doc), this.doc));
     }
     finish() {

@@ -171,7 +171,7 @@
     return { items, total, truncated: total > items.length || scanTruncated, scannedFiles, scannedDirs };
   }
 
-  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview }) => {
+  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview, onBacklinkProgress }) => {
     if (pathname === '/cloud/space-usage' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       if (typeof provider.refreshSharedSpaceUsage !== 'function') return { ok: false, error: 'Dropbox 容量確認に未対応です' };
@@ -207,7 +207,10 @@
       const originalStats = originalEntry?.kind === 'file'
         ? await _fileStats(originalEntry.handle).catch(() => ({ size: 0, modified: '' }))
         : { size: 0, modified: '' };
-      const textLike = _isTextLikePath(conflictPath) && (!originalEntry || _isTextLikePath(originalPath));
+      // 標準の形式（ZIPのパッケージ）は文字として読むと意味のない文字になるため、内容の比較には出さない。
+      const packageFormat = window.MeldexDocumentPackage?.formatForPath?.(conflictPath)
+        || (originalEntry ? window.MeldexDocumentPackage?.formatForPath?.(originalPath) : null);
+      const textLike = !packageFormat && _isTextLikePath(conflictPath) && (!originalEntry || _isTextLikePath(originalPath));
       const payload = {
         ok: true,
         text_like: textLike,

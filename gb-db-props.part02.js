@@ -818,7 +818,7 @@ function _addDependencyPairProps(dbPath, ctx) {
 }
 
 // 依存エントリを作成
-async function _createDependentEntry(dbPath, sourceEntityName, overrideCopyProps, ctx) {
+async function _createDependentEntry(dbPath, sourceEntityName, overrideCopyProps, ctx, options = {}) {
   const pts = getPropertyTypes(dbPath);
   const pivotData = (typeof _dbPivotDataForContext === 'function' ? _dbPivotDataForContext(ctx) : null) || state.pivotData;
   const entities = pivotData?.entities || {};
@@ -834,11 +834,17 @@ async function _createDependentEntry(dbPath, sourceEntityName, overrideCopyProps
     suffix++;
   } while (existingNames.includes(newName));
 
+  // 依存トピックの作成は取り消し・やり直しの対象。枠は保存の前に取り、作成に失敗したら取り除く。
+  const historyScope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
+  const reservation = !options.skipHistory && historyScope && typeof historyReserve === 'function'
+    ? historyReserve('依存トピックを作成: ' + newName, historyScope, null, { preserveRedoOnCancel: true }) : null;
+  let dependentNewId = '';
+  let dependentBlockingProp = '';
   // エントリ作成
   let created = null;
   try {
     created = await apiPost('/entity/create', { parent_path: dbPath, name: newName });
-  } catch (e) { showStatus('トピック作成に失敗: ' + e, true); return; }
+  } catch (e) { reservation?.cancel(); showStatus('トピック作成に失敗: ' + e, true); return; }
 
   const newPath = _entityPath(dbPath, newName, pivotData);
 
@@ -900,6 +906,8 @@ async function _createDependentEntry(dbPath, sourceEntityName, overrideCopyProps
       _relationCache[dbPath] = null; // キャッシュ無効化して再取得
       const freshMap = await _getRelationMap(dbPath);
       const newId = freshMap.nameToId[newName] || newName;
+      dependentNewId = newId;
+      dependentBlockingProp = blockingProp;
       const sourceBlockingVals = sourceData[blockingProp] || [];
       const sourceBlockingVal = typeof getAdoptedValueForWrite === 'function'
         ? getAdoptedValueForWrite(sourceBlockingVals)
@@ -925,6 +933,32 @@ async function _createDependentEntry(dbPath, sourceEntityName, overrideCopyProps
     showStatus('依存トピックを作成しましたが、一部の値保存に失敗: ' + dependencyErrors.slice(0, 3).join(' / '), true);
   } else {
     showStatus('依存トピックを作成: ' + newName);
+  }
+  if (reservation) {
+    const liveCtx = () => (typeof _dbFindPaneContextForPath === 'function' ? _dbFindPaneContextForPath(dbPath) : null) || ctx;
+    reservation.fill(async () => {
+      // 元のトピックの先行関係から作ったトピックを外してから、作ったトピックを削除する（削除は復元できる経路）。
+      await selectDatabase(dbPath, liveCtx());
+      const livePivot = (typeof _dbPivotDataForContext === 'function' ? _dbPivotDataForContext(liveCtx()) : null) || state.pivotData;
+      if (dependentBlockingProp && dependentNewId) {
+        for (const value of (livePivot?.entities?.[sourceEntityName]?.[dependentBlockingProp] || [])) {
+          const ids = String(value?.value || '').split(',').map(item => item.trim()).filter(Boolean);
+          if (!ids.includes(dependentNewId)) continue;
+          await _apiPutValue(value, { new_value: ids.filter(id => id !== dependentNewId).join(', ') });
+        }
+      }
+      const result = await window.GbDbEntryIdentity.deleteEntries({
+        dbPath, ctx: liveCtx(),
+        entries: [{ name: newName, path: created?.path || created?.entry_path || newPath, entryId: String(created?.entry_id || created?.id || '') }],
+        source: 'entry-create-undo',
+      });
+      if (result.failures.length) throw result.failures[0].error;
+      await selectDatabase(dbPath, liveCtx());
+    }, async () => {
+      await selectDatabase(dbPath, liveCtx());
+      await _createDependentEntry(dbPath, sourceEntityName, overrideCopyProps, liveCtx(), { skipHistory: true });
+      await selectDatabase(dbPath, liveCtx());
+    }, '依存トピックを作成: ' + newName);
   }
   selectDatabase(dbPath, ctx);
 }
@@ -1097,10 +1131,18 @@ async function _addColumnFromDisplayOrderModal(root) {
   if (!dbPath) return;
   const input = root.querySelector('#col-vis-new-name');
   const name = _dbUniqueColumnName(input?.value || '新しい列', _dbColumnModalNames(root, dbPath, ctx));
-  await Promise.resolve(setPropertyType(dbPath, name, { type: 'text' }));
+  // 保存を断られた時は列を足さない（一覧にも表示設定にも残さない）。入力した列名は残して、やり直せるようにする。
+  let saved;
+  try { saved = await Promise.resolve(setPropertyType(dbPath, name, { type: 'text' })); }
+  catch (error) { saved = false; if (typeof showStatus === 'function') showStatus('列を追加できません: ' + (error?.message || error), true); }
+  if (saved === false) return;
   _addColumnDisplayOrderItem(root, name, true);
   if (input) input.value = '';
   _saveColumnDisplayOrderState(root);
+  if (typeof _dbPushColumnAddHistory === 'function') {
+    const orderAfter = Array.from(root.querySelectorAll('#col-vis-list .col-vis-item[data-prop]')).map(item => item.dataset.prop).filter(Boolean);
+    _dbPushColumnAddHistory(dbPath, name, { type: 'text' }, orderAfter, ctx, true);
+  }
   if (typeof renderPivot === 'function') renderPivot(ctx);
   if (typeof showStatus === 'function') showStatus('列を追加しました: ' + name);
 }
@@ -1224,7 +1266,7 @@ async function duplicateDbColumn(dbPath, propName, ctx, opts = {}) {
   const historyScope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath)
     : (typeof _dbScope === 'function' ? _dbScope(dbPath) : undefined);
   const reservation = typeof historyReserve === 'function' && typeof historyPush === 'function'
-    ? historyReserve('列の複製: ' + newName, historyScope) : null;
+    ? historyReserve('列の複製: ' + newName, historyScope, null, { preserveRedoOnCancel: true }) : null;
   try {
     const created = await _dbDuplicateColumnNow(dbPath, propName, ctx, opts, { newName, pt, pivotData, reservation, historyScope });
     if (!created) reservation?.cancel();
@@ -1440,6 +1482,7 @@ function showColumnDisplayOrderModal(ctxOrDbPath) {
       <input id="col-vis-new-name" type="text" placeholder="新しい列名">
       <button type="button" id="col-vis-add">${typeof lucide === 'function' ? lucide('plus', 14) : ''} 追加</button>
     </div>
+    <div class="col-vis-save-error" role="alert" hidden></div>
     <div class="col-vis-summary" id="col-vis-summary"></div>
     <div class="col-vis-list" id="col-vis-list"></div>`;
   const closeBtn = document.createElement('button');
@@ -1481,7 +1524,7 @@ function showColumnDisplayOrderModal(ctxOrDbPath) {
     finally { if (btn.isConnected) btn.disabled = false; }
   });
   o.querySelector('#col-vis-new-name')?.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     o.querySelector('#col-vis-add')?.click();
   });
@@ -1555,7 +1598,17 @@ function showColVisibilityModal(ctxOrDbPath) {
 }
 
 function applyColVisibility(root) {
-  const saved = _saveColumnDisplayOrderState(root, 'シート表示: 列の表示と順序');
+  let saved;
+  try {
+    saved = _saveColumnDisplayOrderState(root, 'シート表示: 列の表示と順序');
+  } catch (error) {
+    if (!['QuotaExceededError', 'SecurityError'].includes(error?.name)) throw error;
+    // 保存できない場合は入力を残し、同じダイアログから再試行できるようにする。
+    const alert = root.querySelector('.col-vis-save-error');
+    alert.textContent = '列の表示設定を保存できませんでした。空き容量と保存の許可を確認し、もう一度適用してください。';
+    alert.hidden = false;
+    return;
+  }
   if (!saved) return;
   const overlay = root?.classList?.contains('modal-overlay') ? root : document.querySelector('.modal-overlay');
   if (overlay?._columnDisplayOrderModalApi) overlay._columnDisplayOrderModalApi.close('apply');

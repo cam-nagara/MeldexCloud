@@ -1,3 +1,67 @@
+    if (options.runtimeOnly === true) {
+      // Auxiliary windows render a saved snapshot without changing the main
+      // window's preferences or publishing theme-change events.
+      const defaults = getBuiltInThemes().find(theme => theme.id === themeDef.id) || themeDef;
+      _activeThemeColorSet = paintThemeColorSet(resolveThemeColorSet(themeDef), { themeDef, bindTargets: false });
+      applyThemeUiApplications(resolveSavedThemeUiApplications(defaults, themeDef.ui?.themeUiApplications), {
+        autoTone: themeDef.ui?.themeUiAutoTone, forceTargets: true,
+      });
+      return;
+    }
+    const preservePresetAccent = getThemeAccentPolicy(themeDef).kind === 'system-or-default';
+    const osAccentEnabled = applyThemeOsAccentSettingFromTheme(themeDef, {
+      preserveStored: preservePresetAccent || options.preserveStoredThemeUi === true || options.preserveStoredOsAccent === true,
+    });
+    applyThemeStandardPaletteAdjustFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true || options.preserveStoredStandardPalette === true });
+    applyOsAccentColorSetting(osAccentEnabled, { restorePrevious: false, themeDef });
+    applyThemeUiSettingsFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true });
+    applyPaletteTargets(themeDef);
+    applyThemeColorSlotSettingsFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true || options.preserveStoredColorSlots === true });
+    applyThemeColorExtraSlotSettingsFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true || options.preserveStoredColorSlots === true });
+  }
+
+  function applyDefaultTheme(id, options = {}) {
+    const before = _captureThemeSettingsStorage(THEME_SETTINGS_HISTORY_KEYS);
+    const stored = _withThemeSettingsHistorySuppressed(() => {
+      // テーマ未選択の旧配色は editor-theme だけにある。起動時の既定色を選択として
+      // 保存すると、直後の loadColorSettings がその配色を古い写しとして削除してしまう。
+      const restoringUnnamed = options.preserveStoredThemeUi && options.silent && options.skipHistory
+        && id === 'builtin-dark' && !localStorage.getItem(DEFAULT_THEME_KEY)
+        && !localStorage.getItem('editor-theme-name') && localStorage.getItem('editor-theme');
+      const nextId = restoringUnnamed ? id : setDefaultThemeId(id, { skipHistory: true });
+      const shouldResetColorSet = options.resetThemeColorSet === true || (!options.silent && options.resetThemeColorSet !== false);
+      if (shouldResetColorSet) {
+        cancelThemeColorSetCommit();
+        try { localStorage.removeItem(THEME_COLOR_SET_KEY); } catch {}
+      }
+      const nextThemeDef = getThemeById(nextId);
+      applyThemeToDocument(nextThemeDef, options);
+      return nextId;
+    });
+    const themeDef = getThemeById(stored);
+    _pushThemeSettingsHistory('設定: テーマ切替', before, THEME_SETTINGS_HISTORY_KEYS, themeDef.name || stored, options);
+    scheduleBoardRender();
+    global.dispatchEvent(new CustomEvent('meldex-theme-change', { detail: { themeId: stored, resolvedThemeId: themeDef.id } }));
+    if (!options.silent && typeof global.showStatus === 'function') global.showStatus(`テーマ「${themeDef.name}」を適用しました`);
+    return themeDef;
+  }
+
+  function getActiveBoardTheme(board) {
+    return getThemeById(board?.themeId || getDefaultThemeId());
+  }
+
+  function boardUsesDocumentTheme(board) {
+    return !String(board?.themeId || '').trim();
+  }
+
+  function applyBoardThemeCssVars(board, canvas, world, themeDef) {
+    if (!canvas) return;
+    const vars = themeDef?.ui?.cssVars || {};
+    const fileStyle = board?._fileStyle && typeof board._fileStyle === 'object' ? board._fileStyle : {};
+    const hasFileVar = key => Object.prototype.hasOwnProperty.call(fileStyle, key);
+    const prevKeys = canvas.__meldexBoardThemeVarKeys instanceof Set ? canvas.__meldexBoardThemeVarKeys : new Set();
+    prevKeys.forEach(key => {
+      if (key === '--bd-theme-font-family') {
         canvas.style.removeProperty(key);
         if (world) world.style.removeProperty(key);
       } else if (!hasFileVar(key)) {
@@ -621,6 +685,7 @@
     setDefaultThemeId,
     applyThemeToDocument,
     applyDefaultTheme,
+    restoreStartupTheme,
     applyPaletteTargets,
     getThemeColorSet,
     getThemeAccentPolicy,
@@ -685,10 +750,16 @@
   global.MeldexThemeManager = api;
   migrateStoredThemeColorSet();
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => applyDefaultTheme(getDefaultThemeId(), { silent: true, preserveStoredThemeUi: true, skipHistory: true }), { once: true });
-  } else {
+  let startupThemeRestored = false;
+  function restoreStartupTheme() {
+    if (startupThemeRestored) return;
     applyDefaultTheme(getDefaultThemeId(), { silent: true, preserveStoredThemeUi: true, skipHistory: true });
+    startupThemeRestored = true;
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', restoreStartupTheme, { once: true });
+  } else {
+    restoreStartupTheme();
   }
 })(window);
 
@@ -744,7 +815,11 @@
   document.addEventListener('meldex-cloud-mobile-viewport', schedule);
   document.addEventListener('visibilitychange', schedule);
   // 画面の切替（フォルダツリーの画面・ダイアログ等）で上端の帯が変わる。操作の後に1回だけ読み直す。
-  document.addEventListener('pointerup', () => setTimeout(schedule, 300), true);
+  document.addEventListener('pointerup', event => {
+    // 境界線の移動では上端の配色は変わらない。elementFromPoint による
+    // 同期レイアウトを次の境界入力に重ねない。テーマ・画面幅変更は上で扱う。
+    if (!event.target?.closest?.('.gb-split-handle')) setTimeout(schedule, 300);
+  }, true);
   // 操作を伴わない画面の切替（読み込み後に開くパネル等）にも追従する。上端の帯が出る狭い画面で、表示中だけ。
   // 読むのは上端の1点だけで、色が変わった時しか書かない。
   const topEdgeTimer = setInterval(() => {

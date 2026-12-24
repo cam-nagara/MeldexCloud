@@ -306,6 +306,9 @@ function _bdInferLinkType(path, explicitType) {
   const lower = String(path || '').trim().toLowerCase();
   if (_bdIsExternalUrl(lower)) return 'html';
   const ext = _bdLinkExt(lower);
+  // 標準の形式（.mscn・.mbrd・.mnot など）は、共通の判定（MeldexDocumentPackage）で種類を決める。
+  const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower);
+  if (packageType) return packageType;
   if (lower.endsWith('.mel-scenario')) return 'scriptnote';
   if (lower.endsWith('.mel-board')) return 'board';
   if (lower.endsWith('.mel-sheet')) return 'database';
@@ -350,6 +353,8 @@ function _bdResolveLinkedEntry(path, label, linkType) {
   if (explicitType === 'media') {
     return { type: 'media', mediaType: explicitMediaType || _bdLinkMediaType(ext) || 'file', label: nextLabel, path: nextPath };
   }
+  const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower);
+  if (packageType) return { type: packageType, label: nextLabel, path: nextPath };
   if (lower.endsWith('.mel-scenario')) return { type: 'scriptnote', label: nextLabel, path: nextPath };
   if (lower.endsWith('.mel-board')) return { type: 'board', label: nextLabel, path: nextPath };
   if (lower.endsWith('.mel-sheet')) return { type: 'database', label: nextLabel, path: nextPath };
@@ -765,6 +770,7 @@ async function openLinkedPathInRightPane(path, label, options) {
       label: entry.label || label || '',
       state: { ..._bdTabStateForLinkedEntry(entry), ...(opts.state || {}) },
     }, { reveal: opts.reveal !== false, selectionIsCurrent: opts.selectionIsCurrent, firstTab: opts.firstSubpanelTab === true,
+      fromDrop: opts.fromDrop === true,
       ...(Number.isInteger(opts.subpanelIndex) ? { index: opts.subpanelIndex } : {}) });
   }
   if (typeof navOpen === 'function') {
@@ -1119,6 +1125,10 @@ function _bdFileIcon(ext, path, linkType) {
   if (explicitType === 'folder') return byType('folder', 'folder');
   if (explicitType === 'calendar') return byType('calendar', 'calendar');
   // 複合拡張子（アプリ種別）を優先判定
+  const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(name);
+  if (packageType === 'scriptnote') return byType('scriptnote', 'bookOpenText');
+  if (packageType === 'board') return byType('board', 'presentation');
+  if (packageType === 'page') return byType('page', 'fileText');
   if (name.endsWith('.mel-scenario')) return byType('scriptnote', 'bookOpenText');
   if (name.endsWith('.mel-board')) return byType('board', 'presentation');
   if (name.endsWith('.mel-sheet')) return byType('database', 'db');

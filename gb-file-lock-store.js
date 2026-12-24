@@ -436,6 +436,13 @@
   }
 
   function warmDropboxWorkspace(provider) {
+    // 初回の接続先が未確定の間は、設定の復元ごとに破棄される先読みを始めない。
+    // 明示読取と書込ガードは引き続き _readVerifiedStore で即座に検証する。
+    if (!window._meldexStartupReady && window.document?.getElementById?.('gb-splash')) {
+      const known = window.MeldexRuntimeAdapter?.getWorkspaceState?.();
+      if (!known?.securityScopeId || known.accountId !== _currentAccountId()
+          || known.path !== provider.getVaultPath()) return;
+    }
     const key = JSON.stringify([_currentAccountId(), provider.getVaultPath()]);
     if (_warmedProviders.get(provider)?.key === key) return;
     const warmup = { key };
@@ -647,7 +654,7 @@
     const sourceName = _basename(oldPath);
     const nextPath = boardTitle && body?.title_only === true ? oldPath : source.kind === 'directory'
       ? _joinPath(parentPath, newName)
-      : _joinPath(parentPath, newName + _splitNameAndExt(sourceName).ext);
+      : _joinPath(parentPath, newName + _splitNameAndExt(sourceName, body?.type).ext);
     if (nextPath !== oldPath) await requireUnlocked(provider, nextPath, { action: 'rename-destination' });
   }
 

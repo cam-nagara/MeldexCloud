@@ -113,9 +113,14 @@ class FormAppComponent extends ToolComponent {
     if (trustedRead) FormAppComponent._preparedOpenReads.delete(prepared);
     const openRead = trustedRead && prepared.path === path && !options.copyOpen ? prepared : null;
     const generation = ++this._generation;
-    if (this.path && path !== this.path && !await this.flush()) return false;
+    if (this.path && path !== this.path && !await this.flush()) {
+      if (this.el && this._generation === generation) this._scheduleResponseIntake();
+      return false;
+    }
     if (this.store?.pending) await this.store.pending;
     if (generation !== this._generation || !this.el) return false;
+    this._intakeNotice = '';
+    this._pendingIntake = null;
     this._annotationContentGeneration = generation;
     this._annotationReadyGeneration = null;
     clearTimeout(this._saveTimer);
@@ -307,10 +312,15 @@ class FormAppComponent extends ToolComponent {
         if (typeof localStorage.getItem !== 'function' || localStorage.getItem(key) !== draft.raw) localStorage.setItem(key, draft.raw);
       } else { this._removeOwnDraft(); this._draftWriteCache = null; }
     } catch (_) { /* beforeunload and flush still guard the in-memory draft. */ }
+    this._renderSaveStatus();
+  }
+  _renderSaveStatus() {
     let statusText = this.store.error
       ? '保存できません: ' + (this.store.error.userMessage || this.store.error.message)
       : this.store.pending ? '保存しています…' : this.store.dirty ? '未保存の変更があります' : '保存済み';
     if (this._sourceMoved) statusText += ' — 参照先シートが移動しました。入力を確認して再読込してください。';
+    // 定義の保存通知で同じフォームの未反映回答を隠さない。
+    if (this._intakeNotice) statusText = statusText === '保存済み' ? this._intakeNotice : statusText + ' — ' + this._intakeNotice;
     if (this.status && this.status.textContent !== statusText) this.status.textContent = statusText;
     if (this.retry && this.retry.hidden !== !this.store.error) this.retry.hidden = !this.store.error;
     if (this.exportDraft && this.exportDraft.disabled !== !this.store.dirty) this.exportDraft.disabled = !this.store.dirty;
@@ -521,7 +531,8 @@ class FormAppComponent extends ToolComponent {
     const store = this.store;
     if (!store || this.definitionReadOnly || store.doc.sheet !== source || !dbPath) return;
     const cloudId = source.cloud_id || sheetCloudId || '';
-    const path = sheetCloudId && sheetCloudId === source.cloud_id ? dbPath : source.path;
+    const nativeId = !sheetCloudId && source.id && !globalThis.MeldexExportSave?.isBrowserDataContext?.();
+    const path = nativeId || (sheetCloudId && sheetCloudId === source.cloud_id) ? dbPath : source.path;
     if (path === source.path && (source.cloud_id || '') === cloudId) return;
     const doc = MeldexFormDocument.clone(store.doc);
     doc.sheet.path = path;
@@ -973,6 +984,7 @@ class FormAppComponent extends ToolComponent {
     if (!field) return false;
     const target = [...(this.surface?.querySelectorAll?.('[data-form-field]') || [])].find(el => el.dataset.formField === field);
     if (!target) return false;
+    window.MeldexMobileNotionUi?.closeRightDrawer?.();
     target.scrollIntoView?.({ block: 'center' });
     const input = target.matches?.('input,textarea,select') ? target : target.querySelector('input,textarea,select,[tabindex]');
     input?.focus?.({ preventScroll: true });
@@ -998,24 +1010,68 @@ class FormAppComponent extends ToolComponent {
   _scheduleResponseIntake() {
     clearTimeout(this._responseTimer);
     if (!globalThis.MeldexCloudFormRelay?.drainApp || !this.store?.doc.publish?.intake_channel) return;
+    const store = this.store, generation = this._generation, path = this.path;
+    let timer;
+    const current = () => this.el && this.store === store && this._generation === generation
+      && this.path === path && timer === this._responseTimer;
     const run = async () => {
-      if (!this.el) return;
-      const store = this.store, generation = this._generation;
+      if (!current()) return;
+      const cfg = store.doc.publish;
+      const channel = cfg?.intake_channel?.id;
+      const { form_source_id, form_submit_token, form_submit_enabled, html_vault_path } = cfg || {};
+      const samePublication = () => {
+        const active = store.doc.publish;
+        return active?.intake_channel?.id === channel && active?.form_source_id === form_source_id
+          && active?.form_submit_token === form_submit_token && active?.form_submit_enabled === form_submit_enabled
+          && active?.html_vault_path === html_vault_path;
+      };
+      const outcomes = new Map();
       try {
-        const result = await MeldexCloudFormRelay.drainApp(this);
-        if (this.store !== store || this._generation !== generation) return;
-        if (result?.failed || result?.blocked) {
-          if (this.status) this.status.textContent = '未反映の回答があります。保存先・共有権限・受付設定を確認してください。';
-        } else if (result?.queued && this.status) {
-          this.status.textContent = (result.imported ? '回答を' + result.imported + '件取り込みました。' : '')
-            + '回答' + result.queued + '件は受付待ちです。保存先を編集できる状態になると再試行します。';
-        } else if (result?.imported && this.status) this.status.textContent = '回答を' + result.imported + '件取り込みました。参照先シートで確認できます。';
-        else if (result?.replayed && this.status) this.status.textContent = '受領済みの回答を確認しました。';
-      } catch (error) { if (this.store === store && this._generation === generation && this.status) this.status.textContent = '回答を取り込めません: ' + (error.userMessage || error.message); }
-      if (this.store !== store || this._generation !== generation) return;
-      if (this.el) this._responseTimer = setTimeout(run, 30000);
+        const result = await MeldexCloudFormRelay.drainApp(this, outcomes);
+        // busy・準備待ちでは未反映の回答が解消したとはいえない。
+        if (result && current() && samePublication()) {
+          this._applyIntakeResult(channel, result, outcomes);
+          this._renderSaveStatus();
+        }
+      } catch (error) {
+        if (current() && samePublication()) {
+          this._intakeNotice = '回答を取り込めません: ' + (error.userMessage || error.message);
+          this._renderSaveStatus();
+        }
+      } finally {
+        if (current()) timer = this._responseTimer = setTimeout(run, 30000);
+      }
     };
-    this._responseTimer = setTimeout(run, 1000);
+    timer = this._responseTimer = setTimeout(run, 1000);
+  }
+
+  _applyIntakeResult(channel, result, outcomes) {
+    // 一覧は最大100件ずつ。空の一覧や別の回答の取込で未解決の警告を消さない。
+    if (!this._pendingIntake || this._pendingIntake.channel !== channel) {
+      this._pendingIntake = { channel, failed: new Set(), queued: new Set() };
+    }
+    const { failed, queued } = this._pendingIntake;
+    // 別のタブで同じ受付番号が受領済みになった場合も照合する。
+    if (failed.size || queued.size) {
+      const io = MeldexCloudFormRelay.appIo(channel);
+      for (const ids of [failed, queued]) {
+        for (const id of ids) if (!outcomes.has(id) && io.hasReceipt(id)) ids.delete(id);
+      }
+    }
+    for (const [id, state] of outcomes) {
+      failed.delete(id);
+      queued.delete(id);
+      if (state === 'queued') queued.add(id);
+      else if (state !== 'received') failed.add(id);
+    }
+    if (result.failed || result.blocked || failed.size) {
+      this._intakeNotice = '未反映の回答があります。保存先・共有権限・受付設定を確認してください。';
+    } else if (result.queued || queued.size) {
+      this._intakeNotice = (result.imported ? '回答を' + result.imported + '件取り込みました。' : '')
+        + '回答' + (queued.size || result.queued) + '件は受付待ちです。保存先を編集できる状態になると再試行します。';
+    } else if (result.imported) this._intakeNotice = '回答を' + result.imported + '件取り込みました。参照先シートで確認できます。';
+    else if (result.replayed) this._intakeNotice = '受領済みの回答を確認しました。';
+    else this._intakeNotice = '';
   }
 
   _ownsDetailPanel() {
@@ -1142,11 +1198,30 @@ class FormAppComponent extends ToolComponent {
       }
     }
     if (path !== this.path) {
+      // A move notification may use another alias for the retained tab.
+      // Keep the existing component and its unsaved inputs on reactivation.
+      const tab = this.paneId && typeof GBLayout !== 'undefined' ? this._tab() : null;
+      if (tab?.path === this.path) {
+        tab.path = path;
+        tab.state = { ...tab.state, formPath: path };
+      }
       const oldKey = this._draftKey(); this.path = path; this.state.formPath = path;
+      this._scheduleResponseIntake();
       if (this.store.dirty) { this._changed(); try { localStorage.removeItem(oldKey); } catch (_) {} }
     }
-    if (this.path === newPath && options?.label != null) {
+    // A vault-relative rename can target a retained absolute form path.
+    // Match only the document itself, never a renamed parent folder.
+    const sameDocument = () => {
+      if (this.path === newPath) return true;
+      if (typeof MeldexRuntimeAdapter === 'undefined' || MeldexRuntimeAdapter.isBrowserDataMode?.() !== false
+          || typeof GBPathUtils === 'undefined' || !GBPathUtils.resolveForClipboard) return false;
+      const absolute = value => GBPathUtils.resolveForClipboard(value, typeof state !== 'undefined' ? state.vaultPath : '').replace(/\\/g, '/');
+      return absolute(this.path) === absolute(newPath);
+    };
+    if (options?.label != null && sameDocument()) {
       this.state.label = options.label;
+      const tab = this.paneId && typeof GBLayout !== 'undefined' ? this._tab() : null;
+      if (tab?.path === this.path) tab.label = options.label;
       this.store.doc.title = options.label;
       if (this.store.doc.display_title != null || options.titleOnly) this.store.doc.display_title = options.label;
       if (options.etag && !this.store.pending) this.store.etag = options.etag;

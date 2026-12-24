@@ -329,7 +329,8 @@ window.GBAnnotationSurfaces = (() => {
       }
     }
     const host = document.getElementById('gb-subpanel-content');
-    const tab = typeof GBSubPanel !== 'undefined' && GBSubPanel.isOpen() ? GBSubPanel.getCurrentTarget() : null;
+    // Cloud の同一スクリプトではサブパネルの宣言は後続。取付前は参照しない。
+    const tab = host && typeof GBSubPanel !== 'undefined' && GBSubPanel.isOpen() ? GBSubPanel.getCurrentTarget() : null;
     if (tab && _ANNOTATION_TARGET_VIEW_TYPES.has(tab.type) && !out.some(s => s.host === host) && visible(host)) out.push({ id: 'gb-subpanel-inner-pane', host, tab });
     return out;
   }
@@ -457,7 +458,7 @@ window.GBAnnotationSurfaces = (() => {
     new MutationObserver(records => {
       if (scheduled || !enabled()) return;
       // Content, surface mounting and permission changes still synchronize.
-      if (records.length && records.every(chromeOnly)) return;
+      if (records?.length && records.every(chromeOnly)) return;
       scheduled = true;
       // RAFは配置・描画の前。ツリー等の変更直後に寸法を読むと全体の配置を強制する。
       // そのフレームを描いてから確認し、待っている間の変更も同じ確認にまとめる。
@@ -582,7 +583,11 @@ window.GBAnnotationSurfaces = (() => {
       if (msg.ok && typeof loadRpAnnotationList === 'function') void loadRpAnnotationList();
     }
   });
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observe, { once: true }); else observe();
+  // 本体はペイン復元前に初期探索を済ませる。復元による面の追加は既存の
+  // 描画後の通知でまとめる。後から読んだ場合も既存の面をその場で同期する。
+  if (document.body && typeof GBLayout !== 'undefined') observe();
+  else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', observe, { once: true });
+  else observe();
   return { enabled, isOpen, sync, toggle, close, broadcast, clear, syncHighlightButton,
     usesHistory: () => isOpen() || !!selected?.iframe,
     forElement: fromElement,

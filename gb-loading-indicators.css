@@ -150,6 +150,8 @@ img.meldex-image-load-error {
   transform: translate(-50%, -50%);
 }
 
+/* .meldex-operation-tray-warm: 起動後の手すきに一度だけ置く、見えない下描き（下の説明を参照）。 */
+.meldex-operation-tray-warm,
 .meldex-operation-tray {
   position: fixed;
   display: flex;
@@ -182,6 +184,12 @@ img.meldex-image-load-error {
 }
 
 .meldex-operation-tray[hidden] { display: none; }
+
+/* 進行中の処理の箱を初めて出す時だけ、背景ぼかし・輪の模様・アニメーションの描き方の準備で
+   絵が約0.25秒出なくなる環境がある（Windows のソフトウェア描画で実測。2026-12-23）。
+   起動後の手すきに、同じ場所・同じ描き方の箱を、見えない濃さで一度だけ描いておく。
+   操作できず、読み上げにも出さない（JS 側で aria-hidden と inert）。約0.5秒で取り除く。 */
+.meldex-operation-tray-warm { opacity: .004; pointer-events: none; }
 
 .meldex-operation-tray-header {
   display: flex;

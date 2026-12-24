@@ -106,9 +106,18 @@
   }
 
   function notifyChange() {
-    if (typeof _ctx.onChange === 'function') {
-      _ctx.onChange(Array.from(_selected), _ctx.matchMode);
+    const next = Array.from(_selected);
+    if (_ctx.onChange?.(next, _ctx.matchMode) === false) {
+      // 呼び出し側が保存できなかった場合は、直前に確定した選択・判定へ戻す。
+      _selected = new Set(_ctx.tagIds);
+      _ctx.matchMode = _ctx.savedMode;
+      _syncModeButtons();
+      _renderList();
+      _renderStatus();
+      return;
     }
+    _ctx.tagIds = next;
+    _ctx.savedMode = _ctx.matchMode;
   }
 
   function toggleTag(tag, chip) {
@@ -240,13 +249,17 @@
     }
   }
 
-  function _setMode(mode) {
-    _ctx.matchMode = mode === 'any' ? 'any' : 'all';
+  function _syncModeButtons() {
     _toolbarEl?.querySelectorAll('[data-tag-picker-mode]').forEach(btn => {
       const active = btn.dataset.tagPickerMode === _ctx.matchMode;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
+  }
+
+  function _setMode(mode) {
+    _ctx.matchMode = mode === 'any' ? 'any' : 'all';
+    _syncModeButtons();
     notifyChange();
   }
 
@@ -368,15 +381,10 @@
       anchor: opts.anchor instanceof Element ? opts.anchor : null,
       closeOnOutside: opts.closeOnOutside === true,
     };
+    _ctx.savedMode = _ctx.matchMode;
     _selected = new Set(_ctx.tagIds);
     if (_titleEl) _titleEl.textContent = _ctx.headerLabel;
-    if (_toolbarEl) {
-      _toolbarEl.querySelectorAll('[data-tag-picker-mode]').forEach(btn => {
-        const active = btn.dataset.tagPickerMode === _ctx.matchMode;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
-    }
+    _syncModeButtons();
     _renderStatus();
     _catalog = { tags: [], groups: [] };
     _catalogError = '';

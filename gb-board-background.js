@@ -196,14 +196,13 @@ function bdApplyCanvasBackground(canvasEl, fallbackColor) {
     ? _bdBoardThemeBackgroundColor()
     : fallbackColor);
   const color = bd._bgColor || resolvedFallback || '';
-  canvas.style.backgroundColor = color || 'var(--bg)';
 
   // ファイル固有値が未設定のときはボード専用テーマ値、なければ :root 値を参照
   const fileBgImage = String(bd._bgImage || fileStyle[BD_BG_IMAGE_STYLE_KEY] || '').trim();
   const hasFileBgImage = !!fileBgImage;
   const themeBgImage = hasFileBgImage ? '' : _bdBoardThemeCssVar(canvas, BD_BG_IMAGE_STYLE_KEY);
-  const themeBgFit = hasFileBgImage ? '' : _bdBoardThemeCssVar(canvas, BD_BG_IMAGE_FIT_STYLE_KEY);
-  const themeBgScale = hasFileBgImage ? '' : _bdBoardThemeCssVar(canvas, BD_BG_IMAGE_SCALE_STYLE_KEY);
+  const themeBgFit = themeBgImage ? _bdBoardThemeCssVar(canvas, BD_BG_IMAGE_FIT_STYLE_KEY) : '';
+  const themeBgScale = themeBgImage && themeBgFit.trim() === 'world' ? _bdBoardThemeCssVar(canvas, BD_BG_IMAGE_SCALE_STYLE_KEY) : '';
   const rawImage = fileBgImage || themeBgImage;
   const image = rawImage;
   const fileFit = hasFileBgImage ? (bd._bgImageFit || fileStyle[BD_BG_IMAGE_FIT_STYLE_KEY]) : '';
@@ -216,6 +215,8 @@ function bdApplyCanvasBackground(canvasEl, fallbackColor) {
   const scale = _bdNormalizeBackgroundScale(
     hasFileBgImage ? fileScale : themeBgScale
   );
+  // 背景は読込・テーマ・背景変更時に同期する。選択だけのツールバー更新では再適用しない。
+  canvas.style.backgroundColor = color || 'var(--bg)';
   if (image && fit === 'world') {
     // ボード要素と一緒にパン/ズーム/回転する: bd-canvas の background-image は使わず、
     // bd-world の子要素として img を配置する (transform が連動する)。
@@ -461,12 +462,3 @@ document.addEventListener('click', event => {
     bdClearBoardBackground();
   }
 });
-
-if (typeof bdRefreshBoardToolbar === 'function') {
-  const _bdRefreshBoardToolbarBase = bdRefreshBoardToolbar;
-  bdRefreshBoardToolbar = function bdRefreshBoardToolbarWithBackground(...args) {
-    const result = _bdRefreshBoardToolbarBase.apply(this, args);
-    if (typeof bdApplyCanvasBackground === 'function') _bdApplyCurrentBoardBackground();
-    return result;
-  };
-}

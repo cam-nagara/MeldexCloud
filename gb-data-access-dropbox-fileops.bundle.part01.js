@@ -37,6 +37,9 @@
   const handlers = window.__MeldexPwaDataAccessExtensions;
   if (!internals || !Array.isArray(handlers)) return;
   const pathMutationHooks = window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
+  // Dropboxの直接複製の控え（完了済みの応答・保存済みで後処理待ちのコピー）。要求ごとの処理の内側へ置くと
+  // 再試行で参照できないため、ここで1回だけ作る。メモリだけに置き、通信は増やさない。
+  const _directCopyOperationMemory = { completed: new Map(), published: new Map() };
 
   const {
     NOT_HANDLED,
@@ -122,9 +125,8 @@
   }
 
   function _isProductionFolderNotePath(path) {
-    const parts = _productionSheetPathParts(path);
-    return parts.length === 4 && parts[0] === '制作管理' && parts[1] === 'シート'
-      && !!parts[2] && parts[3] === `${parts[2]}.md`;
+    // 判定は gb-data-access.part02.js の1か所（現行の定義ファイルと旧形式の同名ノートの両方）を共有する。
+    return !!internals._isProductionSheetSchemaFilePath(path);
   }
 
   const _rejectProductionStructureMutation = internals._rejectProductionStructureMutation || ((path, action = '変更') => {
@@ -144,18 +146,45 @@
   // このIIFE内で明示的に適用する必要がある。判定規則の正本は
   // gb-sheet-attachments.js の MeldexSheetAttachments.itemFitsInSheet に
   // 一本化されているので再実装しない。
-  async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory, readKind = _databaseKind) {
-    const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
-    if (typeof checker !== 'function' || typeof readKind !== 'function'
-        || checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })) return;
+  // 移動先・作成先がシートか。定義ファイルを持たない旧形式のシート（フォルダと同じ名前のノートの
+  // type: settings-db で種類を示す）もシートとして扱う（デスクトップ版 meldex_sheet_folder_guard と同じ）。
+  // 以前は定義ファイルだけを見ていたため、旧形式のシートへボードや画像を移動できていた。
+  async function _isSheetDestination(provider, destFolder, readKind = _databaseKind) {
+    if (typeof readKind !== 'function') return false;
     let kind = '';
     try {
       kind = await readKind(provider, destFolder);
     } catch {
-      return;
+      return false;
     }
-    if (kind !== 'settings-db') return;
-    throw new Error(`シートの中にはトピックだけを置けます。「${_basename(sourcePath)}」はシートの外へ移動してください`);
+    if (kind === 'settings-db') return true;
+    if (kind || typeof internals._legacyFolderNoteType !== 'function') return false;
+    try {
+      return await internals._legacyFolderNoteType(provider, destFolder) === 'settings-db';
+    } catch {
+      return false;
+    }
+  }
+
+  function _sheetRejection(name) {
+    const message = `シートの中にはトピックだけを置けます。「${name}」はシートの外へ移動してください`;
+    return Object.assign(new Error(message), { status: 409, userMessage: message, code: 'sheet_accepts_topics_only' });
+  }
+
+  // 移動・コピー・取り込み（ドロップ・貼り付け）の各入口が、書き込む前に呼ぶ。
+  async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory, readKind = _databaseKind) {
+    const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
+    if (typeof checker !== 'function' || typeof readKind !== 'function'
+        || checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })) return;
+    if (!await _isSheetDestination(provider, destFolder, readKind)) return;
+    throw _sheetRejection(_basename(sourcePath));
+  }
+
+  // 新規作成（フォルダツリーの＋など）: シートの中にはトピック以外を作らせない（デスクトップ版と同じ）。
+  async function _rejectCreateIntoSheet(provider, parentFolder) {
+    if (!parentFolder || !await _isSheetDestination(provider, parentFolder)) return;
+    const message = 'シートの中にはトピックだけを追加できます。ほかの項目はシートの外に作成してください';
+    throw Object.assign(new Error(message), { status: 409, userMessage: message, code: 'sheet_accepts_topics_only' });
   }
 
   const PRODUCTION_RESERVED_ENTRY_PROPERTIES = Object.freeze({
@@ -555,6 +584,8 @@
     const trashDir = parsedSource
       ? window.MeldexSourceFolderRegistry.sourcePath(parsedSource.sourceId, '_trash')
       : PWA_TRASH_DIR;
+    const generation = provider._folderSnapshotGeneration;
+    let trashReceipt;
     const originalName = _basename(targetPath);
     const split = _splitNameAndExt(originalName);
     let destName = originalName;
@@ -642,7 +673,7 @@
         itemCount: trashItemCount,
         csv_sidecar_trash_path: csvSidecarTrashPath,
       });
-      await _moveEntry(provider, targetPath, destPath);
+      trashReceipt = await _moveEntry(provider, targetPath, destPath, { returnReceipt: true });
       if (csvSidecarTrashPath) await _moveEntry(provider, csvSidecarPath, csvSidecarTrashPath);
     } catch (error) {
       if (await _pathExists(provider, destPath) && !await _pathExists(provider, targetPath)) {
@@ -666,6 +697,7 @@
         ? _removeStoredPathEntriesForProvider(provider, targetPath, source.kind === 'directory')
         : Promise.resolve(_removeStoredPathEntries(targetPath, source.kind === 'directory'))
     ));
+    window.MeldexCloudPathAlias?.rememberBacklinkTrash?.(provider, targetPath, trashReceipt?.metadata, generation);
     await _runPathMutationHooksSafe({ action: 'delete', path: targetPath, isFolder: source.kind === 'directory', trashPath: destPath }, warnings);
     await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
       action: 'delete',
@@ -866,35 +898,3 @@
     }
     const nextBytes = changesTitle && (packageSource
       ? await codec.encode(newPath, content, packageSource.attachments)
-      : new TextEncoder().encode(content));
-    const sourceId = String(snapshot.providerId || '');
-    const receipt = newPath !== oldPath ? await _moveEntry(provider, oldPath, newPath, {
-      returnReceipt: true, createParent: false,
-      ...(sourceId ? { preparedSource: { id: sourceId, path: oldPath } } : {}),
-    }) : null;
-    const movedMeta = receipt?.metadata;
-    if (!changesTitle) return movedMeta || null;
-    const equalBytes = (a, b) => a.length === b.length && a.every((byte, index) => b[index] === byte);
-    try {
-      // Dropbox moves preserve the revision. A matching move receipt proves
-      // which bytes moved, and the conditional write detects subsequent edits.
-      const moved = movedMeta?.id && movedMeta.id === snapshot.providerId && movedMeta.rev === snapshot.etag
-        ? snapshot : await readSnapshot(newPath);
-      if (!moved.etag) throw new Error('移動後の版を確認できないため題名を保存しません');
-      if ((sourceId && moved.providerId !== sourceId)
-          || (packageSource ? !equalBytes(moved.bytes, snapshot.bytes) : decoder.decode(moved.bytes) !== original)) {
-        const conflict = new Error('改名の間に文書が更新されたため題名の保存を中止しました');
-        conflict.status = 409;
-        throw conflict;
-      }
-      const saved = await provider.uploadBytesConditional(newPath, nextBytes, moved.etag);
-      return { ...movedMeta, ...saved };
-    } catch (error) {
-      let current;
-      try { current = await readSnapshot(newPath); } catch (_) { /* 応答不明の時は保存済み内容を戻し書きしない。 */ }
-      if (sourceId && current && current.providerId !== sourceId) {
-        error.detail = { ...(error.detail || {}), source_path: oldPath, target_path: newPath, provider_id: sourceId };
-        error.message += '。改名先で元のファイルIDを確認できませんでした。フォルダを開き直してください';
-        throw error;
-      }
-      if (current && (packageSource ? equalBytes(current.bytes, nextBytes) : decoder.decode(current.bytes) === content)) {

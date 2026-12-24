@@ -1295,7 +1295,9 @@
     _bindLeftChromeActionTriggers();
     _leftChromeFloatingEl();
     _syncLeftChromeUser();
-    _syncLeftChromeVisibility();
+    // 画面読込完了の通知の中で矩形を読むと、他の初期化が書いた直後の配置を
+    // 全体で同期計算する（起動直後に約35ms）。次の描画の直前に1回だけ判定する。
+    _queueLeftChromeSync();
     window.addEventListener('resize', () => {
       _queueLeftChromeSync();
       _syncPaletteViewportClamp();

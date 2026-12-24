@@ -379,7 +379,13 @@ const MeldexAutoLink = (() => {
     }
     try {
       const url = workFolder ? '/link-dict?work=' + encodeURIComponent(workFolder) : '/link-dict';
-      const data = await apiFetch(url);
+      // 受け取った項目は下で1件ずつ写し取るので、応答全体の複製は要らない（3万件で約35ms）。
+      const data = await apiFetch(url, { readOnlyPayload: true });
+      // 大きな辞書（数万件）では、応答の受け取り（解析・複製）と、この後の正規化・署名の計算を1回の処理に
+      // 重ねない（3万件で合わせて90〜100msになり、1フレームが100msを超える）。
+      if (Array.isArray(data?.entries) && data.entries.length > 5000) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
       if (seq === _dictLoadSeq) {
         const next = _normalizeDictEntries(data.entries);
         // 中身も範囲も変わらない読み直しでは通知しない。通知は開いているファイルの

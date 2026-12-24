@@ -311,7 +311,8 @@ async function _migrateDbViewConfigToBackend(dbPath, options = {}) {
 
 async function selectDatabase(dbPath, ctx, opts) {
   const historyProjection = window.MeldexChatManagementSheet?.isPath?.(dbPath) === true;
-  const openOpts = historyProjection ? { ...opts, readOnly:true, skipAutoVersion:true, skipRecent:true } : (opts || {});
+  const portableSheet = /\.mel-sheet$/i.test(String(dbPath || '')) && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  const openOpts = historyProjection || portableSheet ? { ...opts, readOnly:true, skipAutoVersion:true, skipRecent:true } : (opts || {});
   const requestedViewMode = ['pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form']
     .includes(String(openOpts.requestedViewMode || '').trim())
     ? String(openOpts.requestedViewMode).trim()
@@ -320,10 +321,14 @@ async function selectDatabase(dbPath, ctx, opts) {
   const dbPerfTargetLabel = String(dbPath || '').split(/[\\/]/).filter(Boolean).pop() || String(dbPath || '');
   ctx = _resolveDatabasePaneContext(ctx);
   if (!ctx) return { ok: false, destroyed: true };
+  // 背面の履歴復元だけは、フォーカスを奪わず、元のタブがある間だけ進める。
+  const historyPane = typeof openOpts.isHistoryPaneCurrent === 'function' && openOpts.skipGlobalState === true
+    && openOpts.skipShowView === true && openOpts.skipGlobalUi === true;
+  if (historyPane && !openOpts.isHistoryPaneCurrent(ctx)) return { ok: false, stale: true };
   ctx._historyReadOnlyCleanup?.();
   ctx._historyReadOnlyCleanup = null;
   if (ctx._historyReadOnly) {ctx.writeBlocked=false;ctx.readOnly=false;ctx._historyReadOnly=false;}
-  if (historyProjection) {
+  if (historyProjection || portableSheet) {
     ctx.readOnly = true; ctx._historyReadOnly = true;
     ctx._historyReadOnlyCleanup = window.MeldexProductionSheetEmbed?.bindReadOnly?.(ctx);
   }
@@ -389,7 +394,7 @@ async function selectDatabase(dbPath, ctx, opts) {
   ctx.pivotData = null;
   // Unified Topic migration is additive and intentionally off the Sheet load
   // critical path. The unchanged legacy Sheet remains the fallback.
-  void window.GbTopicLiveBridge?.migrateOpenedSheet?.(dbPath, {
+  if (!portableSheet) void window.GbTopicLiveBridge?.migrateOpenedSheet?.(dbPath, {
     owner: ctx,
     readOnly: openOpts.readOnly === true || !!(typeof getItemDropboxProtectionLabel === 'function' && getItemDropboxProtectionLabel(dbPath)),
     reason: 'open',
@@ -402,15 +407,24 @@ async function selectDatabase(dbPath, ctx, opts) {
   }
   const dbLoadSeq = (ctx._dbLoadSeq || 0) + 1;
   ctx._dbLoadSeq = dbLoadSeq;
+  // 同じ表へ描く読込は、別の入れ物（ctx）から始まっていても、後から始めた方だけが描く。
+  // 開いている途中の再読込では、パネルの取り付けが作る入れ物と、再読込を始めた側の入れ物が別になることがあり、
+  // 番号（_dbLoadSeq）は入れ物ごとなので互いを古いと判定できず、同じ表を2回読んで2回描いていた
+  // （2回目の描画が表を一度空にする）。背面の履歴復元は表の持ち主にならない。
+  const dbLoadSurface = !isolatedContext && !historyPane ? (_paneEl(ctx, '#' + (ctx.tableId || 'pivot-table')) || null) : null;
+  const dbLoadSurfaceOwner = {};
+  if (dbLoadSurface) dbLoadSurface._dbLoadOwner = dbLoadSurfaceOwner;
   const isStaleDbLoad = () => (typeof openOpts.isLegacyLoadCurrent === 'function' && !openOpts.isLegacyLoadCurrent())
     || !!ctx.destroyed
+    || (!!dbLoadSurface && !!dbLoadSurface._dbLoadOwner && dbLoadSurface._dbLoadOwner !== dbLoadSurfaceOwner)
     || (ctx.generation || 0) !== loadGeneration
     || ctx._dbLoadSeq !== dbLoadSeq
     || ctx.dbPath !== dbPath
     // タブ切替中の非同期読込が完了しても、既に非表示・撤去されたシート面へ
     // 描画しない。preferActivePane は通常ペインのアクティブ先を確認しつつ、
     // 埋め込み/サブパネルの正当なツリー外描画先は維持する。
-    || _resolveDatabasePaneContext(ctx, { preferActivePane: true }) !== ctx
+    || (historyPane && !openOpts.isHistoryPaneCurrent(ctx))
+    || _resolveDatabasePaneContext(ctx, { preferActivePane: !historyPane }) !== ctx
     || (!_dbIsOffTreeRenderSurface(ctx) && !!ctx?.containerEl && !document.body.contains(ctx.containerEl))
     || (!_dbIsOffTreeRenderSurface(ctx) && !_normalizeDbRenderContext(ctx));
   const hadLocalViewConfigBeforeOpen = typeof _hasLocalDbViewConfigCache === 'function'
@@ -460,9 +474,18 @@ async function selectDatabase(dbPath, ctx, opts) {
             const oldPath = state.currentDbPath;
             // 通信を待たずに、フォルダツリーとタブの名前を先に変える（失敗したら戻す）
             if (typeof applyOptimisticRenameLabel === 'function') applyOptimisticRenameLabel(oldPath, newName, 'database');
+            // フォルダツリーでの名前の変更と同じ共通の履歴へ積む（枠は保存の前に取り、失敗したら取り除く）。
+            const renameReservation = typeof historyReserve === 'function' && typeof _outlinerApplyRenameSuccess === 'function'
+              ? historyReserve(`リネーム: ${curName} → ${newName}`, '', null, { preserveRedoOnCancel: true }) : null;
+            let renameHistoryFilled = false;
             try {
               const res = await apiPost('/outliner/rename', { old_path: oldPath, new_name: newName, type: 'database' });
               const newPath = res?.new_path || oldPath.replace(/[^/]+$/, newName);
+              if (renameReservation) {
+                _outlinerApplyRenameSuccess(oldPath, newPath, newName, res?.file_id, { type: 'database', path: oldPath, name: curName }, curName,
+                  { etag: res?.etag, titleOnly: res?.title_only, historyOnly: true, historyReservation: renameReservation });
+                renameHistoryFilled = true;
+              }
               // ツリー全体を読み直さず、該当する行のパスと名前だけを書き換える
               if (typeof _renameTreeNode === 'function') _renameTreeNode(oldPath, newPath, newName, res?.file_id);
               if (typeof renameAppPathReferences === 'function') {
@@ -476,6 +499,7 @@ async function selectDatabase(dbPath, ctx, opts) {
               });
               showStatus('シート名を変更しました');
             } catch (err) {
+              if (!renameHistoryFilled) renameReservation?.cancel();
               if (typeof applyOptimisticRenameLabel === 'function') applyOptimisticRenameLabel(oldPath, curName, 'database');
               toolbarCategoryEl.textContent = curName;
               showStatus('名前変更失敗: ' + err.message, true);
@@ -540,7 +564,7 @@ async function selectDatabase(dbPath, ctx, opts) {
     // A read can start before an edit and arrive after its save has completed.
     // Checking only the current pending flag would then restore the old view
     // and may persist that old configuration through normalization again.
-    if (_canApplyDbViewConfigRead(dbPath, viewConfigReadState)) {
+    if (!portableSheet && _canApplyDbViewConfigRead(dbPath, viewConfigReadState)) {
       if (_hasBackendDbViewConfigData(backendViewConfig)) {
         backendViewConfigApplied = _applyBackendDbViewConfig(dbPath, backendViewConfig, ctx);
       } else {
@@ -675,13 +699,34 @@ async function selectDatabase(dbPath, ctx, opts) {
     if (pivotData?.windowed && typeof _dbExpandWindowedPivotStubs === 'function') {
       _dbExpandWindowedPivotStubs(pivotData);
     }
-    window.MeldexTopicPlacementUI?.projectSheetPivot?.(dbPath, pivotData);
+    if (!portableSheet) window.MeldexTopicPlacementUI?.projectSheetPivot?.(dbPath, pivotData);
     if (relationTargetIdsReady) {
       await relationTargetIdsReady;
       if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     }
+    // 大きなシートでは、行ごとの準備（経路の付与、IDの登録）と、この後の関連マップの作成・表の準備を
+    // 1回の処理に重ねない（3万行で合わせて70〜100msになり、1フレームが100msを超える）。段階の間で一度手を放す。
+    const largeOpen = !!pivotData?.windowed && (pivotData._unhydratedCount || 0) > 1000;
+    const yieldLargeOpen = async () => {
+      if (!largeOpen) return false;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return isStaleDbLoad();
+    };
     if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(dbPath, pivotData);
+    if (await yieldLargeOpen()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     if (window.GbDbEntryIdentity) window.GbDbEntryIdentity.registerPivot(dbPath, pivotData);
+    if (await yieldLargeOpen()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+    // このシート自身の関連マップ（3万行で約30ms）は、表へ内容を渡す前に作って、もう一度手を放す。
+    // 内容を渡した後（ctx.pivotData を入れた後）は、表を描き終えるまで手を放さない。渡した後に手を放すと、
+    // その隙間に同じシートを別のタブで開いた時、後のタブは「読込済み」と見て読み直さず、こちらは
+    // 古い読込として描かずに終わり、表が空のまま残る。
+    if (largeOpen && typeof _setRelationMapCache === 'function') {
+      // 上で経路を付け終えたばかりなので、付け直さない（直後の1回だけ有効な印）。
+      if (typeof _stampPivotValueEntityPaths === 'function') pivotData._dbPathsStampedFor = dbPath;
+      _setRelationMapCache(dbPath, pivotData);
+      pivotData._dbRelationMapPrimedFor = dbPath;
+      if (await yieldLargeOpen()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+    }
     ctx.pivotData = pivotData;
     if (syncGlobalState) state.pivotData = ctx.pivotData; // グローバル同期
     if (pivotData?.windowed && typeof _dbStartBackgroundPivotHydration === 'function') {
@@ -731,9 +776,17 @@ async function selectDatabase(dbPath, ctx, opts) {
       }
       if (!openOpts.skipShowView) showView('timeline', ctx);
     }
-    const entityCountForLoading = Object.keys(ctx.pivotData.entities || {}).length;
+    // 同じ同期区間で計測した件数を使う。描画待ちの後は改めて現在の件数を読む。
+    const entityCountForLoading = entityCountForPerf;
     if (showOpenLoading && typeof showLoadingBeforeHeavyWork === 'function') {
       await showLoadingBeforeHeavyWork(entityCountForLoading, '大きいシートを描画中...', { threshold: 250, loading });
+      if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+    }
+    // 押下・クリックの直後は、その結果（境界の移動・パネルの開閉）を先に描画する。
+    // 入力が続く間は待ち、落ち着いた時点か最長3秒で再開する。再開時に読込世代を照合し、
+    // 切替済みなら描画しない。
+    if (typeof GBLayout !== 'undefined' && GBLayout.isInputBusy?.()) {
+      await GBLayout.afterInputSettles(3000);
       if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
     }
     _renderDbViewTabsSafely(ctx);
@@ -765,8 +818,7 @@ async function selectDatabase(dbPath, ctx, opts) {
     }
     window.MeldexViewerPrewarm?.schedule?.();
 
-    const entityNames = Object.keys(ctx.pivotData.entities || {}).sort();
-    if (!openOpts.skipGlobalUi) showStatus(`${entityNames.length} 件のトピック`);
+    if (!openOpts.skipGlobalUi) showStatus(`${Object.keys(ctx.pivotData.entities || {}).length} 件のトピック`);
 
     // マルチソースリレーション自動収集（fire-and-forget）
     if (hasDbViews && dbViewMode === 'pivot' && typeof _autoCollectAllMsrProps === 'function') {
@@ -865,7 +917,7 @@ async function selectEntity(entityPath, opts) {
     const entityName = _entityDisplayName;
     if (!openOpts.skipGlobalUi) {
       showStatus(`トピック: ${entityName}`);
-      _syncDetailPanel(entityName, entityPath, 'entity');
+      _syncDetailPanel(entityName, entityPath, 'entity', { afterLoad: true });
     }
   } catch (e) {
     // error shown by apiFetch
@@ -1037,7 +1089,7 @@ function _dbResolveUndoCtx(dbPath, options = {}) {
 // （以前は1回の取り消しごとにシート全体を読み直し、数万トピックで秒単位に止まっていた。M-041）。
 // 差し替えで済ませられない場合（表以外の表示、並べ替え・グループ化・計算がその列に掛かる、読み込み中、
 // 行が見つからない等。通常のセル編集がシート全体を読み直すのと同じ条件）は false を返し、呼び出し側が全体を読み直す。
-async function _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName) {
+async function _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName, expectedEntryId = '') {
   try {
     if (!dbPath || !entityPath || !propName || typeof apiPost !== 'function') return false;
     const liveCtx = _resolveDatabasePaneContext(ctx);
@@ -1053,6 +1105,7 @@ async function _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName) {
     const entityName = typeof _dbPivotEntityNameForPath === 'function' ? _dbPivotEntityNameForPath(entityPath, pivotData) : '';
     const current = entityName ? pivotData.entities[entityName] : null;
     if (!current || current._stub === true) return false;
+    if (expectedEntryId && current._id !== expectedEntryId) return false;
     const ptc = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, liveCtx) : null)?.[propName];
     if (typeof _shouldReloadPivotAfterRelationChange !== 'function' || typeof _tryRefreshPivotCellLocal !== 'function') return false;
     if (_shouldReloadPivotAfterRelationChange(propName, ptc, [], { dbPath, ctx: liveCtx })) return false;
@@ -1067,6 +1120,8 @@ async function _dbRefreshEntityAfterHistory(dbPath, ctx, entityPath, propName) {
         || liveCtx.pivotData !== pivotData) return true;
     const fresh = slice?.entities?.[entityName];
     if (!fresh || typeof fresh !== 'object' || pivotData.entities[entityName] !== current) return false;
+    // 同名の別トピックに差し替わっていればセル更新ではなく、行の再構築が必要。
+    if (expectedEntryId && (fresh._id !== expectedEntryId || current._id !== expectedEntryId)) return false;
     // 差し替えるのは、取り消し・やり直しで変わった列の値と、行の管理情報（版・更新日時など）だけにする。
     // 同じ行の他のセルは、画面に出ている値・その値を持つ入力の持ち主・保存時の競合判定の基準を今のまま保つ。
     // 行の入れ物は替えないので、同じ行を参照している他の面（サブパネル等）にも届く。
@@ -1422,28 +1477,65 @@ function _dbMergeHydratedPivotSlice(ctx, dbPath, sliceData) {
   return mergedCount;
 }
 
+// 同じパネルを再利用しても前のシートの要求を混ぜない。
+function _dbHydrationQueues(ctx, pivotData) {
+  if (ctx._windowHydration?.pivot?.deref() !== pivotData || ctx._windowHydration.seq !== ctx._dbLoadSeq) {
+    ctx._windowHydration = { pivot: new WeakRef(pivotData), seq: ctx._dbLoadSeq, pending: new Set(), inflight: new Set(), raf: 0 };
+  }
+  return ctx._windowHydration;
+}
+
+// 要求後にスクロールしていることがある。応答時点の窓で、まだ未読込の行だけを差し替える。
+function _dbApplyPivotWindowSlice(ctx, dbPath, slice, foreground) {
+  const v = ctx._dbVirtualRows;
+  const indexes = [];
+  if (v && slice?.entities) {
+    for (let i = Math.max(0, v.start); i < v.end; i++) {
+      const name = v.rowTasks[i]?.entityName;
+      if (name && ctx.pivotData.entities[name]?._stub === true && Object.hasOwn(slice.entities, name)) {
+        indexes.push(i);
+      }
+    }
+  }
+  if (!_dbMergeHydratedPivotSlice(ctx, dbPath, slice)) return;
+  // 新しい列を検出して表ごと組み直した場合は、古い窓に触れない。
+  if (v !== ctx._dbVirtualRows) return;
+  if (v) {
+    if (!indexes.length) return;
+    if (v.refreshRowsAt?.(indexes)) return;
+    v.renderNow?.(true, false);
+  } else if (foreground && typeof _renderCurrentDbView === 'function') {
+    _renderCurrentDbView(ctx, dbPath);
+  }
+}
+
 function _dbRequestPivotWindowHydration(ctx, dbPath, entityNames) {
   if (!ctx || !dbPath || !Array.isArray(entityNames) || !entityNames.length) return;
   const pivotData = ctx.pivotData;
   if (!pivotData?.entities) return;
-  if (!ctx._pendingWindowNames) ctx._pendingWindowNames = new Set();
-  if (!ctx._inflightWindowNames) ctx._inflightWindowNames = new Set();
+  const queues = _dbHydrationQueues(ctx, pivotData);
+  const { pending, inflight } = queues;
   for (let i = 0; i < entityNames.length; i += 1) {
     const nm = entityNames[i];
-    if (nm && pivotData.entities[nm]?._stub === true && !ctx._inflightWindowNames.has(nm)) {
-      ctx._pendingWindowNames.add(nm);
+    if (nm && pivotData.entities[nm]?._stub === true && !inflight.has(nm)) {
+      pending.add(nm);
     }
   }
-  if (!ctx._pendingWindowNames.size || ctx._windowHydrateRaf) return;
+  if (!pending.size || queues.raf) return;
   const loadSeq = ctx._dbLoadSeq;
   const filterParam = typeof getFilterParam === 'function' ? getFilterParam(ctx.filter) : '';
-  ctx._windowHydrateRaf = requestAnimationFrame(async () => {
-    ctx._windowHydrateRaf = 0;
+  queues.raf = requestAnimationFrame(async () => {
+    queues.raf = 0;
     if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq) return;
-    const batch = Array.from(ctx._pendingWindowNames).slice(0, 260);
+    if (ctx.pivotData !== pivotData) return;
+    const batch = [];
+    for (const name of pending) {
+      pending.delete(name);
+      if (!inflight.has(name) && pivotData.entities[name]?._stub === true) batch.push(name);
+      if (batch.length === 260) break;
+    }
     batch.forEach(nm => {
-      ctx._pendingWindowNames.delete(nm);
-      ctx._inflightWindowNames.add(nm);
+      inflight.add(nm);
     });
     if (!batch.length) return;
     try {
@@ -1452,21 +1544,14 @@ function _dbRequestPivotWindowHydration(ctx, dbPath, entityNames) {
         status_filter: filterParam || null,
         entity_names: batch,
       });
-      if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq) return;
-      const merged = _dbMergeHydratedPivotSlice(ctx, dbPath, slice);
-      if (merged > 0) {
-        if (typeof ctx._dbVirtualRows?.renderNow === 'function') {
-          ctx._dbVirtualRows.renderNow(true, false);
-        } else if (typeof _renderCurrentDbView === 'function') {
-          _renderCurrentDbView(ctx, dbPath);
-        }
-      }
+      if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
+      _dbApplyPivotWindowSlice(ctx, dbPath, slice, true);
     } catch (_) {
       // ネットワーク中断・シート切替時は無視
     } finally {
-      batch.forEach(nm => ctx._inflightWindowNames?.delete(nm));
-      if (ctx._pendingWindowNames?.size && !ctx.destroyed && ctx.dbPath === dbPath) {
-        _dbRequestPivotWindowHydration(ctx, dbPath, Array.from(ctx._pendingWindowNames));
+      batch.forEach(nm => inflight?.delete(nm));
+      if (pending.size && !ctx.destroyed && ctx.dbPath === dbPath && ctx._windowHydration === queues) {
+        _dbRequestPivotWindowHydration(ctx, dbPath, Array.from(pending));
       }
     }
   });
@@ -1478,22 +1563,29 @@ function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
   const queue = Array.isArray(pivotData?._stubQueue) ? pivotData._stubQueue : [];
   if (!queue.length) return;
   let cursor = 0;
+  const { pending, inflight } = _dbHydrationQueues(ctx, pivotData);
   const CHUNK_SIZE = 2000;
+  const finish = () => {
+    // 前景で読み込み中・欠落・失敗した行を完了扱いしない。
+    const remaining = queue.filter(name => pivotData.entities[name]?._stub === true);
+    pivotData._stubQueue = remaining;
+    pivotData._unhydratedCount = remaining.length;
+    pivotData._fullyHydrated = remaining.length === 0;
+  };
   const pump = async () => {
     if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
     const batch = [];
     while (cursor < queue.length && batch.length < CHUNK_SIZE) {
       const nm = queue[cursor++];
-      if (nm && pivotData.entities?.[nm]?._stub === true && !ctx._inflightWindowNames?.has(nm)) {
+      if (nm && pivotData.entities?.[nm]?._stub === true && !inflight.has(nm) && !pending.has(nm)) {
         batch.push(nm);
       }
     }
     if (!batch.length) {
-      pivotData._stubQueue = [];
-      pivotData._unhydratedCount = 0;
-      pivotData._fullyHydrated = true;
+      finish();
       return;
     }
+    batch.forEach(name => inflight.add(name));
     try {
       const slice = await apiPost('/pivot/window', {
         path: dbPath,
@@ -1501,29 +1593,16 @@ function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
         entity_names: batch,
       });
       if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
-      const merged = _dbMergeHydratedPivotSlice(ctx, dbPath, slice);
-      if (merged > 0 && ctx._dbVirtualRows) {
-        const v = ctx._dbVirtualRows;
-        const batchSet = new Set(batch);
-        let touchesVisible = false;
-        for (let i = Math.max(0, v.start); i < Math.min(v.rowTasks.length, v.end); i += 1) {
-          if (v.rowTasks[i]?.entityName && batchSet.has(v.rowTasks[i].entityName)) {
-            touchesVisible = true;
-            break;
-          }
-        }
-        if (touchesVisible && typeof v.renderNow === 'function') {
-          v.renderNow(true, false);
-        }
-      }
+      _dbApplyPivotWindowSlice(ctx, dbPath, slice, false);
     } catch (_) {
       return;
+    } finally {
+      batch.forEach(name => inflight.delete(name));
     }
     if (cursor < queue.length) {
       setTimeout(pump, 35);
     } else {
-      pivotData._stubQueue = [];
-      pivotData._fullyHydrated = true;
+      finish();
     }
   };
   setTimeout(pump, 60);

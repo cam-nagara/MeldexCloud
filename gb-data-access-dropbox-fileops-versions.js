@@ -177,10 +177,12 @@ async function _relocateMovedVersionHistory(provider, moves) {
 }
 
 async function _canRelocateFileVersion(provider, payload, oldPath, providerId, checks) {
-  void provider; void oldPath; void checks;
   if (!providerId) return true;
   if (payload.target_provider_id) return payload.target_provider_id === providerId;
-  return true;
+  // 識別番号を持たない古い版は場所だけで結び付いている。その場所を別のファイルが使い直していたら引き継がない。
+  const key = JSON.stringify([oldPath, providerId]);
+  if (!checks.has(key)) checks.set(key, _legacyVersionPathIsReused(provider, oldPath, providerId));
+  return !(await checks.get(key));
 }
 
 const _relocationPathProjection = new Map();
@@ -514,6 +516,7 @@ async function _pendingMoveVersionPaths(provider, path, providerId) {
     const current = typeof provider.statPathFresh === 'function'
       ? await provider.statPathFresh(oldPath, { skipMissingGuard: true }).catch(() => undefined) : null;
     if (current === undefined || (current && String(current.meta?.id || current.meta?.provider_id || '') !== providerId)) continue;
+    if (await _legacyVersionPathIsReused(provider, oldPath, providerId)) continue;
     accepted.add(oldPath);
   }
   return accepted;
@@ -524,9 +527,7 @@ function _matchesPendingMoveVersion(payload, pendingPaths) {
     && pendingPaths.has(_normalizeFolderPath(payload.original_relative_path || ''));
 }
 
-async function _legacyVersionPathIsReused() {
-  return false;
-}
+// 古い版（識別番号なし）の使い直しの確認・持ち主の引き当て・識別番号の刻み込みは、続きの folder-versions.js の先頭にある。
 
 function _isVersionTargetMissingError(error) {
   return error?.status === 404 || error?.code === 'file_missing'
@@ -609,7 +610,8 @@ async function _saveFileVersionAt(provider, path, options) {
       return sameBucket || value.content_hash === payload.content_hash;
     });
     const existing = matching.find(row => row.payload.target_provider_id || row.payload.stable_document_id) || matching[0];
-    if (existing) {
+    // 持ち主を確かめられない古い版（場所だけで結び付いた版）は「同じ内容の版が既にある」とみなさない
+    if (existing && (!subject || !_isPathOnlyVersion(existing.payload))) {
       return { ok: true, skipped: true, reason: 'unchanged_or_duplicate', version: existing.payload?.version_name || '' };
     }
     if (payload.schedule_id && payload.schedule_bucket_id) {
@@ -643,8 +645,24 @@ async function _listFileVersions(provider, path, options = {}) {
     || '',
   ).trim();
   const pendingPaths = await _pendingMoveVersionPaths(provider, target.effectivePath, subject);
-  const matching = entries.filter(({ payload }) => !payload.deleted_at
-    && (_matchesFileVersionSubject(payload, target.effectivePath, subject, stableDocId) || _matchesPendingMoveVersion(payload, pendingPaths)));
+  const movedPaths = await _movedLegacyVersionPaths(provider, target.effectivePath, subject, entries);
+  const matched = entries.filter(({ payload }) => !payload.deleted_at
+    && (_matchesFileVersionSubject(payload, target.effectivePath, subject, stableDocId)
+      || _matchesPendingMoveVersion(payload, pendingPaths) || _matchesPendingMoveVersion(payload, movedPaths)));
+  const ownLegacy = matched.filter(({ payload }) => _isPathOnlyVersion(payload)
+    && !_matchesPendingMoveVersion(payload, pendingPaths) && !_matchesPendingMoveVersion(payload, movedPaths));
+  const legacyPathReused = ownLegacy.length > 0 && await _legacyVersionPathIsReused(provider, target.effectivePath, subject);
+  const matching = legacyPathReused ? matched.filter(row => !ownLegacy.includes(row)) : matched;
+  // 対応表で持ち主が1つに決まる古い版は、今のうちに識別番号を刻む（対応表の記録が消えた後も取り違えない）。
+  const adopted = matched.filter(({ payload }) => _matchesPendingMoveVersion(payload, movedPaths));
+  if (adopted.length) await _bindLegacyVersions(adapter, adopted, subject, target.effectivePath);
+  if (legacyPathReused) {
+    const owners = await _legacyVersionFormerOwners(provider, target.effectivePath, { left: 1 });
+    if (owners?.length === 1 && owners[0] !== subject) await _bindLegacyVersions(adapter, ownLegacy, owners[0], '');
+  }
+  // 残った「場所だけで結び付いた版」は持ち主を確かめられない（別のファイルの版かもしれない）。一覧には出すが印を付け、
+  // 復元は利用者が中身を確かめて進めた時だけにする。開いただけでは識別番号を刻まない。
+  const unverified = new Set(legacyPathReused || !subject ? [] : ownLegacy.map(({ payload }) => payload.version_name));
   const versions = [];
   for (const { payload } of matching) {
     const entryInfo = _fileVersionInfoFromName(payload.version_name);
@@ -655,7 +673,9 @@ async function _listFileVersions(provider, path, options = {}) {
       created: payload.created_at || entryInfo.created || '',
       modified: payload.created_at || '',
       file_kind: String(payload.file_kind || _historyFileKind(normalized, payload.content || '')),
-      size: new TextEncoder().encode(payload.content || '').length,
+      size: payload.content_base64 != null ? Number(payload.byte_length || 0) : new TextEncoder().encode(payload.content || '').length,
+      // 標準の形式（ZIP）を以前の方法で文字として積んだ版は中身が壊れていて復元できない。一覧の行で分かるようにする。
+      ...(payload.content_base64 == null && window.MeldexDocumentPackage?.formatForPath?.(normalized) ? { unrestorable: true } : {}),
       _modifiedMs: Date.parse(payload.created_at || '') || 0,
       ...Object.fromEntries(Object.entries(payload).filter(([key]) =>
         key === 'event_id' || key === 'snapshot_reason' || key === 'restore_point_kind'
@@ -666,7 +686,7 @@ async function _listFileVersions(provider, path, options = {}) {
     });
   }
   versions.sort((a, b) => (b._modifiedMs || 0) - (a._modifiedMs || 0));
-  return versions.map(({ _modifiedMs, ...row }) => row);
+  return versions.map(({ _modifiedMs, ...row }) => (unverified.has(row.name) ? { ...row, owner_unverified: true } : row));
 }
 
 async function _buildCloudVersionTimeline(provider, url) {
@@ -731,6 +751,7 @@ async function _buildCloudVersionTimeline(provider, url) {
           : (row.label || (auto ? '自動復元ポイント' : 'スナップショット')),
         snapshot_ref: row.name, snapshot_kind: folderTarget ? 'folder' : 'file', snapshot_version: row.name,
         version_type: folderTarget ? 'folder' : 'file', auto,
+        ...(row.owner_unverified ? { owner_unverified: true } : {}),
       });
     }
   }
@@ -805,10 +826,12 @@ async function _findFileVersionRecord(provider, path, version, includeDeleted, m
   const records = await adapter.listDocuments(storageKind);
   const stableDocId = await _readTargetStableDocIdIfNeeded(provider, effectivePath, records);
   const pendingPaths = await _pendingMoveVersionPaths(provider, effectivePath, subject);
-  const matching = records.filter(row => {
+  const named = records.filter(row => row?.payload?.version_name === name);
+  const movedPaths = await _movedLegacyVersionPaths(provider, effectivePath, subject, named);
+  const matching = named.filter(row => {
     const payload = row?.payload || {};
-    return (_matchesFileVersionSubject(payload, effectivePath, subject, stableDocId) || _matchesPendingMoveVersion(payload, pendingPaths))
-      && payload.version_name === name
+    return (_matchesFileVersionSubject(payload, effectivePath, subject, stableDocId)
+        || _matchesPendingMoveVersion(payload, pendingPaths) || _matchesPendingMoveVersion(payload, movedPaths))
       && (includeDeleted || !payload.deleted_at);
   });
   const record = matching.find(row => row.payload.target_provider_id)
@@ -816,11 +839,19 @@ async function _findFileVersionRecord(provider, path, version, includeDeleted, m
     || matching.find(row => row.payload.original_relative_path === effectivePath)
     || matching[0]
     || null;
-  return { adapter, storageKind, record, name, target };
+  // 場所だけで結び付いた古い版は、その場所を別のファイルが使い直していたら、このファイルの版として渡さない。
+  if (record && _isPathOnlyVersion(record.payload) && !_matchesPendingMoveVersion(record.payload, pendingPaths)
+      && !_matchesPendingMoveVersion(record.payload, movedPaths)
+      && await _legacyVersionPathIsReused(provider, effectivePath, subject)) {
+    return { adapter, storageKind, record: null, name, target };
+  }
+  const ownerUnverified = !!(record && subject && _isPathOnlyVersion(record.payload)
+    && !_matchesPendingMoveVersion(record.payload, pendingPaths) && !_matchesPendingMoveVersion(record.payload, movedPaths));
+  return { adapter, storageKind, record, name, target, ownerUnverified, subject };
 }
 
 async function _readFileVersion(provider, path, version, { forRestore = false } = {}) {
-  const { record, name, target } = await _findFileVersionRecord(provider, path, version, false);
+  const { record, name, target, adapter, ownerUnverified, subject } = await _findFileVersionRecord(provider, path, version, false);
   if (!record || record.payload?.deleted_at) throw new Error('バージョンが見つかりません');
   const effectivePath = target?.effectivePath || _normalizeFolderPath(path);
   const current = await _readConflictSnapshot(provider, effectivePath);
@@ -835,7 +866,9 @@ async function _readFileVersion(provider, path, version, { forRestore = false } 
     annotation_snapshot: _rebindVersionAnnotations(record.payload?.annotation_snapshot, effectivePath), current_annotation_snapshot: currentAnnotations,
     annotation_revision: currentAnnotations ? _contentHistoryHash(JSON.stringify(currentAnnotations)) : '',
     etag: current.revision,
-    ...(forRestore ? { currentBytes: current.bytes, currentProviderId: expectedProviderId || '' } : {}),
+    ...(ownerUnverified ? { owner_unverified: true } : {}),
+    ...(forRestore ? { currentBytes: current.bytes, currentProviderId: expectedProviderId || '',
+      bindOwner: ownerUnverified ? () => _bindLegacyVersions(adapter, [record], subject, '') : null } : {}),
     transport_revision: { transport: 'provider-revision', token: current.revision } };
 }
 
@@ -858,6 +891,11 @@ async function _restoreFileVersion(provider, path, version, options = {}) {
   }
   const expected = String(options.if_match_etag || options.transport_revision?.token || '').trim();
   if (!expected || expected !== data.etag) throw Object.assign(new Error('復元対象が更新されました。再確認してください'), { status: 409 });
+  // 場所だけで結び付いた古い版は、別のファイルの版かもしれない。利用者が中身を確かめて進めた時だけ復元する。
+  if (data.owner_unverified && options.confirm_unverified_owner !== true) {
+    throw Object.assign(new Error('この版は持ち主を確認できていません（別のファイルの版の可能性があります）。現在のファイルは変更していません'),
+      { status: 409, code: 'version_owner_unverified', detail: { code: 'version_owner_unverified' } });
+  }
   _rejectProductionLegacyEntryContent(normalized, data.content || '');
   // 以前の保存で文字として積まれた標準の形式の版は中身が壊れている。書き戻すとファイルが開けなくなるので復元しない。
   if (!data.binary && window.MeldexDocumentPackage?.formatForPath?.(normalized)) {
@@ -880,6 +918,8 @@ async function _restoreFileVersion(provider, path, version, options = {}) {
   try { saved = await provider.uploadBytesConditional(normalized, data.binary
     ? Uint8Array.from(atob(data.content_base64),c=>c.charCodeAt(0)) : new TextEncoder().encode(restoredContent), expected); }
   catch(error) { await rollbackAnnotations(); throw error; }
+  // 利用者が確かめて復元した版は、このファイルの版として識別番号を刻む（以後は確認なしで扱える）
+  if (data.bindOwner) await data.bindOwner();
   const token = String(saved?.rev || saved?.revision || '');
   return { ok: true, etag: token, transport_revision: { transport: 'provider-revision', token } };
 }

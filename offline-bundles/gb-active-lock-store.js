@@ -972,7 +972,7 @@
       });
       const titleOnly = boardTitle ? body?.title_only === true : window.GBPathUtils?.isDisplayTitleRename?.(pathname, body);
       const destination = boardTitle && isFile
-        ? _joinPath(_pathDir(oldPath), newName + internals._splitNameAndExt(_pathBase(oldPath)).ext)
+        ? _joinPath(_pathDir(oldPath), newName + internals._splitNameAndExt(_pathBase(oldPath), body?.type).ext)
         : _renameTarget(oldPath, newName, isFile);
       if (!titleOnly) _addCandidate(candidates, destination, {
         includeDescendants: false,

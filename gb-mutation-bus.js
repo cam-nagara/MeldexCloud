@@ -42,9 +42,65 @@
     ]);
   }
 
-  function deferWhileDragging(callback) {
-    let deferred;
+  // 行のように「中身を作り終えてから画面へ付け、その後は丸ごと付け替えるだけ」の要素を、
+  // 作る側が完成した根として申告する。申告された根の中身が後で変わる時は、変わった子要素自身が
+  // 追加の通知に載るので、根を付け替えただけの通知で中身を調べ直す必要はない。
+  const settledRoots = new WeakSet();
+
+  function markSettledRoot(node) {
+    if (node && node.nodeType === 1) settledRoots.add(node);
+  }
+
+  // 受け手ごとに「画面につながった状態で一度渡した根」を覚え、それを付け替えただけの通知を除く。
+  // 初めて付いた時、画面から外れた時、申告のない要素が混じる通知はそのまま渡す。
+  // 付け替えられただけの要素に何もしなくてよい受け手だけが使う（要素の順序を見る受け手は使わない）。
+  function createSettledRootFilter() {
+    const delivered = new WeakSet();
+    const isMoveOnly = record => {
+      if (record.type !== 'childList') return false;
+      const added = record.addedNodes, removed = record.removedNodes;
+      if (!added.length && !removed.length) return false;
+      for (let i = 0; i < added.length; i += 1) {
+        if (!delivered.has(added[i]) || !added[i].isConnected) return false;
+      }
+      for (let i = 0; i < removed.length; i += 1) {
+        if (!delivered.has(removed[i]) || !removed[i].isConnected) return false;
+      }
+      return true;
+    };
     return records => {
+      let kept = null;
+      for (let r = 0; r < records.length; r += 1) {
+        const skip = isMoveOnly(records[r]);
+        if (skip && !kept) kept = records.slice(0, r);
+        else if (!skip && kept) kept.push(records[r]);
+      }
+      const out = kept || records;
+      // この通知で初めて渡す根を覚え、画面から外れた根は忘れる（次に付いた時は調べ直す）。
+      for (let r = 0; r < out.length; r += 1) {
+        const record = out[r];
+        if (record.type !== 'childList') continue;
+        const added = record.addedNodes, removed = record.removedNodes;
+        for (let i = 0; i < removed.length; i += 1) {
+          if (!removed[i].isConnected) delivered.delete(removed[i]);
+        }
+        for (let i = 0; i < added.length; i += 1) {
+          const node = added[i];
+          if (node.isConnected && settledRoots.has(node)) delivered.add(node);
+        }
+      }
+      return out;
+    };
+  }
+
+  function deferWhileDragging(callback, options) {
+    let deferred;
+    const filter = options?.skipSettledRootMoves === true ? createSettledRootFilter() : null;
+    return records => {
+      if (filter) {
+        records = filter(records);
+        if (!records.length) return;
+      }
       if (typeof MeldexDnD === 'undefined') { callback(records); return; }
       deferred ||= MeldexDnD.deferDragMutations(callback);
       deferred(records);
@@ -108,7 +164,10 @@
     const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     subscribers.forEach((sub) => {
       if (typeof sub.callback !== 'function') return;
-      const relevant = mutations.filter((mutation) => _matches(sub, mutation));
+      // 一度でも対象があれば全体を更新する購読者だけ、最初の一致で探索を止める。
+      const relevant = sub.firstMatchOnly
+        ? [mutations.find(mutation => _matches(sub, mutation))].filter(Boolean)
+        : mutations.filter(mutation => _matches(sub, mutation));
       if (!relevant.length) return;
       const throttle = Math.max(0, Number(sub.throttle) || 0);
       if (!throttle) {
@@ -139,6 +198,7 @@
     const sub = {
       id: key,
       filter: options?.filter || null,
+      firstMatchOnly: options?.firstMatchOnly === true,
       callback: options?.callback,
       throttle: options?.throttle || 0,
       attributes: !!options?.attributes,
@@ -164,6 +224,9 @@
 
   global.GBMutationBus = {
     deferWhileDragging,
+    markSettledRoot,
+    isSettledRoot: node => settledRoots.has(node),
+    createSettledRootFilter,
     subscribe,
     unsubscribe,
     getSubscriberCount: () => subscribers.size,

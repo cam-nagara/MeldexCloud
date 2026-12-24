@@ -1440,7 +1440,7 @@ ${bodyHtml}
       }
       case 'scriptnote': {
         const editor = _activeScriptNoteEditorForPath('');
-        const stem = String(editor?._path || '').split('/').pop().replace(/(\.mel-scenario|\.scriptnote\.json)$/i, '');
+        const stem = String(editor?._path || '').split('/').pop().replace(/(\.mscn|\.mel-scenario|\.scriptnote\.json)$/i, '');
         return String(editor?.doc?.title || stem || 'シナリオ');
       }
       case 'page': {

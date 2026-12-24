@@ -783,7 +783,9 @@
     if (!list) return;
     const token = (this._attendanceRenderSeq || 0) + 1;
     this._attendanceRenderSeq = token;
-    list.innerHTML = '<div class="gb-cal-attendance-empty">読み込み中...</div>';
+    // 更新のたびに一覧を消すと、読み込みの間フォルダの開閉も実績の修正も押せなくなる。
+    // 「読み込み中」は最初の表示の時だけ出し、更新では新しい内容が揃うまで今の一覧を残す。
+    if (!list.querySelector('.gb-cal-attendance-group')) list.innerHTML = '<div class="gb-cal-attendance-empty">読み込み中...</div>';
     const todayStr = this._localDateStr();
     const correctionDay = this._localDateStr(this._date || new Date());
     const previousDayStr = _calAttPreviousDateStr(this, todayStr);
@@ -804,7 +806,8 @@
       const visibleMembers = canManageAttendance
         ? group.members
         : group.members.filter(member => member.name === currentUser);
-      for (const member of visibleMembers) {
+      // メンバーごとの実績は並べて取りに行く（1人ずつ待つと人数に比例して遅くなる）。並びはメンバーの順のまま。
+      rows.push(...await Promise.all(visibleMembers.map(async member => {
         let entries = [];
         let loadFailed = false;
         try {
@@ -814,10 +817,10 @@
             + '&date_to=' + encodeURIComponent(todayStr + 'T23:59:59')
           );
         } catch { loadFailed = true; }
-        rows.push({ member, status: loadFailed
+        return { member, status: loadFailed
           ? { state: 'unknown', label: '確認できません', time: '' }
-          : this._statusFromEntries(entries) });
-      }
+          : this._statusFromEntries(entries) };
+      })));
       if (rows.length) renderedGroups.push({ ...group, rows });
     }
     if (token !== this._attendanceRenderSeq) return;

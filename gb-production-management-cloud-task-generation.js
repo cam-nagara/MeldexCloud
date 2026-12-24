@@ -304,7 +304,8 @@
     const workPath = workEntry
       ? await _pmCloudUpdateEntryAtPath(provider, workEntry.path, workProps, workEntry)
       : await _pmCloudUpsertEntry(provider, internals, '作品リスト', workTitle, workProps, '', '', { reuseName: true, createNew: true });
-    const existingEntries = taskSheet ? await _pmCloudListEntries(provider, internals, taskSheet, { concurrency: 8 }) : [];
+    const listedEntries = taskSheet ? await _pmCloudListEntries(provider, internals, taskSheet, { concurrency: 8 }) : [];
+    const existingEntries = await _pmCloudCleanupIdenticalTaskConflictCopies(provider, listedEntries);
     const referencesCreated = await _pmCloudEnsureTaskReferences(provider, internals, rows, config, selectedTemplateId);
     await _pmCloudEnsureTaskPagePanelOptions(provider, internals, taskSheet, rows, physicalPageCount);
     const existingKeys = new Set(existingEntries.map(entry => _pmCloudPropValue(entry.frontmatter, '作成キー')).filter(Boolean));

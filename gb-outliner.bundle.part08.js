@@ -1,3 +1,216 @@
+  }
+
+  if (isMulti) {
+    addMenuItem(`プロパティ（${selectedCount}件）`, () => {
+      closeTreeContextMenu();
+      return showFolderSelectionProperties(treeSelection.getNodeData(), nodeEl);
+    }, null, 'info');
+    if (window.isAutoTagRuntimeAvailable?.() === true && contextOperationItems.length) {
+      addMenuItem(`自動タグ付け（${selectedCount}件）`, () => {
+        closeTreeContextMenu();
+        fvBulkAutoTag(contextOperationItems);
+      }, null, 'tags');
+    }
+    addSep();
+  }
+
+  // --- 新規作成サブメニュー ---（作成先が押した1項目で決まるため、複数選択時は出さない）
+  if (!isMulti && !(addParent && isItemLocked(addParent))) {
+    const createPanel = _outlinerCreateSubmenu('フォルダツリー新規作成');
+    _outlinerAppendSubmenu(menu, '新規作成', 'plus', createPanel);
+    _cloudPhase1CreateItems([['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList'],['マップ','map','map']]).forEach(([label,type,icon]) => {
+      _outlinerAppendMenuItem(createPanel, {
+        label,
+        icon,
+        action: async () => { closeTreeContextMenu(); await addItemAt(addParent, type); },
+      });
+    });
+  }
+  addSep();
+
+  // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
+  if (!isMulti && nodeData.path && !nodeData._isRoot) {
+    _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, () => window.GBOutlinerActivation?.activateNode(nodeEl));
+    addSep();
+  }
+
+  if (!isMulti && nodeData.path && !nodeData._isRoot
+      && typeof canShowContainedFiles === 'function' && canShowContainedFiles(nodeData)) {
+    addMenuItem('ファイル内のファイルを表示', () => {
+      closeTreeContextMenu();
+      showContainedFiles(nodeData);
+    }, null, 'files');
+    addSep();
+  }
+
+  // --- 編集ロック ---
+  if (!isMulti && window.MeldexFileIcons?.canEdit(nodeData) && !isItemLocked(nodeData.path)) {
+    addMenuItem('アイコンを変更', () => {
+      closeTreeContextMenu();
+      window.MeldexFileIcons.openPicker(nodeData, nodeEl.querySelector('.tree-icon') || nodeEl);
+    }, null, 'smile');
+    addSep();
+  }
+  if (!isMulti && nodeData.path && !isEntity) {
+    const locked = !!_fileLockEntryForPath(nodeData.path);
+    const systemLocked = typeof isSystemLockedItem === 'function' && isSystemLockedItem(nodeData.path);
+    const canEditLock = typeof isFileLockOwner === 'function' && isFileLockOwner();
+    if (systemLocked) {
+      const lockedItem = addMenuItem('システム保護', () => {}, null, 'lock');
+      lockedItem.style.opacity = '0.65';
+      lockedItem.style.cursor = 'default';
+      lockedItem.title = 'システム保護中です';
+      lockedItem.dataset.gbTooltip = lockedItem.title;
+    } else if (!canEditLock) {
+      const lockedItem = addMenuItem(locked ? '編集ロック中' : '編集ロック（管理者のみ）', () => {}, null, 'lock');
+      lockedItem.style.opacity = '0.65';
+      lockedItem.style.cursor = 'default';
+      lockedItem.title = '編集ロックの設定は管理者のみ可能です';
+      lockedItem.dataset.gbTooltip = lockedItem.title;
+    } else {
+      const lockPanel = _outlinerCreateSubmenu('編集ロック');
+      _outlinerAppendSubmenu(menu, '編集ロック', 'lock', lockPanel);
+      [['編集ロックする', true, 'lock'], ['編集ロック解除', false, 'unlock']].forEach(([label, val, icon]) => {
+        _outlinerAppendMenuItem(lockPanel, {
+          html: radioMark(locked === val) + _outlinerMenuIconHtml(icon, 12) + '<span>' + _outlinerEscHtml(label) + '</span>',
+          checked: locked === val,
+          action: async () => {
+          closeTreeContextMenu();
+          const changed = locked !== val ? await toggleItemLock(nodeData.path) : true;
+          if (!changed) return;
+          const lbl = nodeEl.querySelector('.tree-label');
+          if (lbl) lbl.style.fontStyle = isItemLocked(nodeData.path) ? 'italic' : '';
+          showStatus(val ? '編集ロックしました' : '編集ロックを解除しました');
+          },
+        });
+      });
+    }
+  }
+
+  const _locked = nodeData.path ? isItemLocked(nodeData.path) : false;
+
+  // --- メインカレンダーに設定（calendarタイプのみ） ---
+  if (!isMulti && nodeData.type === 'calendar' && nodeData.path) {
+    const mainCalId = localStorage.getItem('main-calendar-id');
+    const mainCalPath = localStorage.getItem('main-calendar-path');
+    const nodeFid = _pathToFileId(nodeData.path);
+    const isMain = (mainCalId && nodeFid && mainCalId === nodeFid) || mainCalPath === nodeData.path;
+    const calPanel = _outlinerCreateSubmenu('メインカレンダー');
+    _outlinerAppendSubmenu(menu, 'メインカレンダー', 'calendar', calPanel);
+    [['設定する', true], ['解除する', false]].forEach(([label, val]) => {
+      _outlinerAppendMenuItem(calPanel, {
+        html: radioMark(isMain === val) + '<span>' + _outlinerEscHtml(label) + '</span>',
+        checked: isMain === val,
+        action: () => {
+        closeTreeContextMenu();
+        const before = _captureMainCalendarSettingsHistory();
+        if (val) {
+          localStorage.setItem('main-calendar-path', nodeData.path);
+          const mcFid = _pathToFileId(nodeData.path);
+          if (mcFid) localStorage.setItem('main-calendar-id', mcFid);
+          showStatus(`「${nodeData.name}」をメインカレンダーに設定しました`);
+          _pushMainCalendarSettingsHistory('カレンダー: メインカレンダー設定', before, nodeData.path);
+        } else {
+          localStorage.removeItem('main-calendar-path');
+          localStorage.removeItem('main-calendar-id');
+          showStatus('メインカレンダー設定を解除しました');
+          _pushMainCalendarSettingsHistory('カレンダー: メインカレンダー解除', before, nodeData.path);
+        }
+        },
+      });
+    });
+  }
+
+  // --- バージョン管理（フォルダのみ） ---
+  if (!isMulti && (isFolder || isDB) && nodeData.path) {
+    addSep();
+    addMenuItem('バージョンを保存', async () => {
+      closeTreeContextMenu();
+      if (typeof saveFolderVersion !== 'function') {
+        showStatus('バージョンを保存できませんでした：この画面ではバージョン管理を使えません', true);
+        return;
+      }
+      await saveFolderVersion(nodeData.path);
+    }, null, 'save');
+    addMenuItem('バージョン管理', () => {
+      closeTreeContextMenu();
+      if (typeof openFolderVersionTab === 'function') openFolderVersionTab(nodeData.path);
+      else if (typeof openVersionTab === 'function') openVersionTab(nodeData.path, 'folder');
+    }, null, 'gitBranch');
+  }
+
+  // --- 画像ツール（フォルダのみ） ---
+  if (!isMulti && (nodeData.type === 'folder' || nodeData._isRoot) && nodeData.path) {
+    addMenuItem('重複ファイルを検出', () => {
+      closeTreeContextMenu();
+      showDuplicateScanModal(nodeData.path);
+    }, null, 'search');
+    addMenuItem('画像インデックスを作成', () => {
+      closeTreeContextMenu();
+      clipIndexFolder(nodeData.path);
+    }, null, 'image');
+  }
+
+  // --- 自動タグ付け（フォルダは深い階層まで再帰処理） ---
+  if (!isMulti && nodeData.path && !isEntity && window.isAutoTagRuntimeAvailable?.() === true) {
+    const recursiveAutoTag = isFolder || !!nodeData._isRoot;
+    addMenuItem(
+      recursiveAutoTag ? 'フォルダ内すべてを自動タグ付け' : '自動タグ付け',
+      () => {
+        closeTreeContextMenu();
+        if (typeof autoTagFolderTarget === 'function') {
+          autoTagFolderTarget(nodeData, { recursive: recursiveAutoTag });
+        } else {
+          showStatus('自動タグ付けを初期化できませんでした', true);
+        }
+      },
+      null,
+      'tags'
+    );
+  }
+
+  // --- ファイルのチャット（ファイル/DB/エントリのみ） ---
+  if (!isMulti && nodeData.path && nodeData.type !== 'folder' && !nodeData._isRoot) {
+    addMenuItem('チャットを開く', () => {
+      closeTreeContextMenu();
+      openFileChat(nodeData.path);
+    }, null, 'messageSquare');
+  }
+
+  // --- 比較（ファイル全般） ---
+  if (!isMulti && nodeData.path && nodeData.type !== 'folder' && !nodeData._isRoot && typeof showCompareModal === 'function') {
+    addMenuItem('比較...', () => {
+      closeTreeContextMenu();
+      showCompareModal(nodeData.path);
+    }, null, 'columns');
+  }
+
+  // --- この階層を閉じる（大量項目向けUI補助導線。§2.3） ---
+  // メニュー構築中に例外が起きても、以降の項目や末尾の_outlinerPlaceContextMenu(menu)を
+  // 必ず実行させる（例外1つでメニュー全体が出なくなる事態を避ける）。
+  try {
+    if (!isMulti && (isFolder || isDB)) {
+      const toggleEl = nodeEl.querySelector(':scope > .tree-node-row .tree-toggle');
+      if (toggleEl && toggleEl.dataset.expanded === 'true') {
+        addMenuItem('この階層を閉じる', () => {
+          closeTreeContextMenu();
+          window.GBOutlinerVirtualPin?.closeBranch(nodeEl);
+        }, null, 'chevronsUp');
+      }
+    }
+  } catch (err) {
+    console.error('[showTreeContextMenu] この階層を閉じるメニューの構築に失敗', err);
+  }
+
+  // --- 移動・リンクファイル・独立コピー（M-024 段階1。フォルダパネルと同じ項目・同じ処理） ---
+  const linkActions = window.MeldexFolderLinkActions;
+  if (linkActions?.moveItemsToPickedFolder && !isEntity && !nodeData._isRoot) {
+    const selected = (isMulti ? treeSelection.getNodeData() : [nodeData])
+      .filter(target => target?.path && !target._isRoot && target.type !== 'entity' && !target.contained_reference);
+    if (selected.length) {
+      addSep();
+      const lockedTarget = target => typeof isItemLocked === 'function' && isItemLocked(target.path);
+      const movable = selected.filter(target => !target.linked && !lockedTarget(target));
       if (movable.length === selected.length) addMenuItem('移動…', () => { closeTreeContextMenu(); return linkActions.moveItemsToPickedFolder(movable, { revealTreeDestination: true }); }, null, 'folderInput');
       const files = selected.filter(target => target.type !== 'folder');
       if (files.length) addMenuItem('リンクファイルを作成…', () => { closeTreeContextMenu(); return linkActions.createLinkFilesInPickedFolder(files, { revealTreeDestination: true }); }, null, 'link');
@@ -673,228 +886,15 @@ function _outlinerCreateParentPath(parentPath, type) {
   const key = path => {
     let value = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
     const vault = String(typeof state !== 'undefined' ? state.vaultPath || '' : '').replace(/\\/g, '/').replace(/\/+$/, '');
-    if (/^(?:[a-z]:\/|\/\/)/i.test(vault) && value && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) value = vault + '/' + value;
+    if (/^(?:[a-z]:\/|\/)/i.test(vault) && value && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) value = vault + '/' + value;
     return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
   };
   const home = key(_homeFolderPath), parent = key(parentPath);
-  return parent === home || parent.startsWith(home + '/') ? parentPath : _homeFolderPath;
-}
-
-// アイテムを指定パス配下に追加（部分更新、チラつき防止）
-async function addItemAt(parentPath, type, options = {}) {
-  if (_isCloudPhase1BlockedCreateType(type)) {
-    _showCloudPhase1BlockedCreate(type);
-    return;
-  }
-  const createParent = _outlinerCreateParentPath(parentPath, type);
-  if (createParent !== parentPath) {
-    parentPath = createParent;
-    options = { ...options, anchorNode: null, preferHome: true };
-  }
-  // 改名で空いた旧名を次の作成が再利用する前に、改名の画面と保存先参照の更新まで終える。
-  // 順序が逆になると、遅れて届いた改名が新しく同じ旧名で作った行・タブまで変更してしまう。
-  const originVault = typeof state !== 'undefined' ? state.vaultPath : '';
-  if (typeof _outlinerPendingRenames !== 'undefined' && _outlinerPendingRenames.size) {
-    await Promise.all([..._outlinerPendingRenames.values()].map(pending => pending.promise));
-    if (originVault !== (typeof state !== 'undefined' ? state.vaultPath : '')) return;
-  }
-  const label = '無題';
-  // メニューを開いた行を固定し、API待機中の選択変更にも影響されないようにする。
-  const anchorNode = options.anchorNode;
-  // 閉じた作成先は、保存と並行して読み込む。行の＋は並び順を先に確かめる従来の経路を保つ。
-  const target = _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: !anchorNode, preferHome: options.preferHome });
-  const virtualTarget = !!window.GBOutlinerVirtualRender?.isVirtualContainer(target.container);
-  const needsReload = !!anchorNode && (target.deferTreeInsert || virtualTarget);
-  let pendingNode = null;
-  let existingNames = null;
-  let siblingNames = null;
-  if (!target.deferTreeInsert && target.container && !needsReload) {
-    existingNames = _outlinerSnapshotChildNames(target.container);
-    siblingNames = [...target.container.querySelectorAll(':scope > .tree-node')]
-      .map(node => node._nodeData?.path).filter(Boolean);
-    pendingNode = _createOutlinerPendingCreateNode(type, label);
-    _insertOutlinerCreateNode(target.container, pendingNode, anchorNode);
-  }
-  const saveCreateOrder = async (node) => {
-    if (!anchorNode || !siblingNames) return;
-    const names = siblingNames.slice();
-    const anchorIndex = anchorNode._nodeData?.path === parentPath
-      ? -1 : names.indexOf(anchorNode._nodeData?.path);
-    names.splice(anchorIndex + 1, 0, node.path);
-    setManualOrder(parentPath || '_root', names);
-    setSortSetting(parentPath || '_root', 'manual', 'asc');
-    if (needsReload) {
-      if (virtualTarget) {
-        const vr = window.GBOutlinerVirtualRender;
-        const inside = anchorNode._nodeData?.path === parentPath;
-        const referencePath = inside ? siblingNames[0] : anchorNode._nodeData?.path;
-        vr.dropInto(target.container, [node]);
-        if (referencePath) vr.reorderAround(target.container, [node.path], referencePath, inside ? 'above' : 'below');
-      }
-      _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true });
-    }
-  };
-  try {
-    if (needsReload) {
-      const sortCfg = getSortForFolder(parentPath);
-      const virtualItems = window.GBOutlinerVirtualRender?.stateChildItemsFor(target.container, parentPath);
-      const items = virtualItems || await _outlinerFetchFolderListingForConfirm(parentPath, anchorNode, {
-        detail: !['manual', 'name'].includes(sortCfg.sort),
-      });
-      if (!Array.isArray(items)) throw new Error('追加先の並び順を取得できませんでした。もう一度お試しください');
-      existingNames = new Set(items.map(item => _outlinerCreateItemIdentity(item.type, item.name)).filter(Boolean));
-      const ordered = virtualItems || (sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, parentPath)
-        : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order)));
-      siblingNames = ordered.map(item => item.path).filter(Boolean);
-    }
-    // 取り消しの記録は、操作を始めた画面の履歴に積む（2026-11-21 ユーザー決定。取り消しは作ったものをゴミ箱へ移す）。
-    // フォルダツリー・フォルダパネル・コマンドパレットからの新規作成は、操作を始めた画面が「共通」の画面なので
-    // 共通の履歴へ積む。以前は、たまたま開いていたエディタ（前に作ったシナリオ等）の履歴に積んでいたため、
-    // 作ったファイルが新しいタブで開いた後は Ctrl+Z が届かず、元のエディタからの Ctrl+Z が別のファイルを
-    // ゴミ箱へ移していた（2026-11-22 M-014 フォルダツリー網羅テスト）。別の画面からの共通履歴への落ち込みは
-    // 履歴の守り（作ったファイル以外を消す記録へは落ちない）が止める。
-    const createHistoryScope = '';
-    const res = await apiPost('/outliner/add', { type, label, parent: parentPath, ...(type === 'form-app' ? { include_form_content: true } : {}) });
-    const formOpenOptions = type === 'form-app' && res.form_content?.path === res.node?.path
-      ? { formCopyOpen: { file: res.form_content } } : undefined;
-    // サーバーはlabelを返すが、createTreeNodeFromBrowseはnameを使う
-    if (!res.node.name) res.node.name = res.node.label;
-    const companions = Array.isArray(res.node.companion_paths) ? res.node.companion_paths.filter(Boolean) : [];
-    if (res.node.path && companions.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
-      // フォームは入力先のシートも一緒に作る。取り消しで両方をゴミ箱へ移す（以前はフォームだけが消え、
-      // シートが残っていた: 2026-11-22 M-014 フォルダツリー網羅テスト）。
-      _pushCreatedOutlinerItemsHistory([
-        { path: res.node.path, type: res.node.type || type, kind: 'file' },
-        ...companions.map(path => ({ path, type: 'database', kind: 'folder' })),
-      ], '新規作成: ' + (res.node.name || label), createHistoryScope,
-      type === 'form-app' ? { companionOwner: res.node.path } : {});
-    } else if (res.node.path && typeof pushCreatedOutlinerItemHistory === 'function') {
-      pushCreatedOutlinerItemHistory({ path: res.node.path, type: res.node.type || type }, '新規作成: ' + (res.node.name || label), {
-        scope: createHistoryScope,
-      });
-    }
-    await saveCreateOrder(res.node);
-    if (needsReload) {
-      // 遅延読込または仮想化モデルで反映し、DOMだけの挿入を避ける。
-      const createdNode = _findTreeNodeByPath(res.node.path);
-      _selectOutlinerCreateNode(createdNode);
-      _openOutlinerCreatedNode(res.node, res.node.name, formOpenOptions);
-      return;
-    }
-
-    let insertTarget = target.deferTreeInsert
-      ? _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true, preferHome: options.preferHome })
-      : target;
-    // API待機中にワークスペースセクション等が再描画され、挿入先コンテナが
-    // DOMから切断されていた場合は挿入先を再解決する
-    if (!insertTarget.deferTreeInsert && !insertTarget.container?.isConnected) {
-      insertTarget = _resolveOutlinerCreateInsertTarget(parentPath, { expandUnloaded: true, preferHome: options.preferHome });
-    }
-    const nd = res.node;
-    const name = nd.name || nd.label || label;
-    // 挿入先が最後まで解決できない場合はルート等へ誤挿入せず全体再読込に委ねる
-    if (!insertTarget.deferTreeInsert && !insertTarget.container) {
-      await _outlinerCreateFallbackToReload(pendingNode, nd, name, formOpenOptions);
-      return;
-    }
-    const virtualInsert = !insertTarget.deferTreeInsert
-      && window.GBOutlinerVirtualRender?.isVirtualContainer(insertTarget.container);
-    if (virtualInsert) {
-      if (pendingNode?.parentNode) pendingNode.remove();
-      window.GBOutlinerVirtualRender.dropInto(insertTarget.container, [res.node]);
-    }
-    const newNode = insertTarget.deferTreeInsert ? null
-      : virtualInsert ? _findTreeNodeByPath(res.node.path) : createTreeNodeFromBrowse(res.node);
-
-    if (!insertTarget.deferTreeInsert && newNode && !virtualInsert) {
-      if (pendingNode && pendingNode.parentNode) pendingNode.replaceWith(newNode);
-      else _insertOutlinerCreateNode(insertTarget.container, newNode, anchorNode);
-      // 挿入直後に切断されている場合の軽い保険
-      if (!newNode.isConnected) loadOutliner();
-    }
-
-    // 選択状態にする
-    if (!insertTarget.deferTreeInsert) _selectOutlinerCreateNode(newNode);
-    if (typeof _folderApplySavedDropResults === 'function') {
-      _folderApplySavedDropResults(parentPath, [{ item: { ...res.node, name } }], []);
-    }
-    // 作成が確定した行を先に描画する。ボード等の初期表示で行の反映まで待たせない。
-    const createVault = typeof state !== 'undefined' ? state.vaultPath : '';
-    if (type !== 'form-app') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
-    if (createVault !== (typeof state !== 'undefined' ? state.vaultPath : '')) return;
-    // コンテンツを開く
-    const opened = _openOutlinerCreatedNode(nd, name, formOpenOptions);
-    if (type === 'form-app') {
-      await opened;
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    }
-    // フォルダパネルが同じフォルダを開いていれば、作ったものをすぐ出す
-    if (typeof _outlinerRefreshFolderPanelFor === 'function') _outlinerRefreshFolderPanelFor([parentPath]);
-    // 一緒に作ったもの（フォームのシート）も、作った場所のフォルダを差分で反映して出す。
-    // ホームフォルダの直下は、ホームの節の読み込みと重なると作ったものが消えることがあった（節の一覧を
-    // 作成の前の内容で描き直す: 2026-11-22 M-014）ので、作成の後にホームの節を読み直す。
-    const createdInHome = typeof _homeFolderPath !== 'undefined' && _homeFolderPath && parentPath === _homeFolderPath;
-    if ((companions.length || createdInHome) && typeof _outlinerSyncFoldersOrReload === 'function') {
-      await _outlinerSyncFoldersOrReload([parentPath]);
-    }
-  } catch (e) {
-    if (e && e.isTimeout) {
-      await _outlinerHandleCreateTimeout(pendingNode, parentPath, type, existingNames, saveCreateOrder);
-    } else {
-      if (pendingNode && pendingNode.parentNode) pendingNode.remove();
-      showStatus((e && e.message) || '追加に失敗しました', true);
-    }
-  }
-}
-
-// シートの中へエントリを追加する（シートに作れるのはエントリだけ）
-async function addSheetEntryAt(sheetPath) {
-  const path = String(sheetPath || '').trim();
-  if (!path) return;
-  const reservation = typeof historyReserve === 'function' ? historyReserve('トピック追加', '') : null;
-  try {
-    // 子一覧は保存と並行して読み込む。確定したエントリは応答から差分で足す。
-    if (typeof _resolveOutlinerCreateInsertTarget === 'function') _resolveOutlinerCreateInsertTarget(path, { expandUnloaded: true });
-    const result = await apiPost('/entity/create', { parent_path: path, name: '無題' });
-    const entryPath = result?.path || result?.entry_path;
-    if (entryPath && typeof pushCreatedOutlinerItemHistory === 'function') {
-      const register = () => pushCreatedOutlinerItemHistory({
-        path: entryPath, type: 'entity', name: result.name || '無題',
-        entry_id: result.entry_id || result.id || '',
-      }, 'トピック追加', { scope: '' });
-      if (reservation) reservation.capture(register); else register();
-    }
-    showStatus('トピックを追加しました');
-    let target = typeof _resolveOutlinerCreateInsertTarget === 'function'
-      ? _resolveOutlinerCreateInsertTarget(path, { expandUnloaded: true }) : null;
-    const directInsert = entryPath && target?.container && !target.deferTreeInsert && typeof _folderInsertDroppedItemsIntoOutliner === 'function';
-    if (directInsert) {
-      _folderInsertDroppedItemsIntoOutliner(path, [{
-        path: entryPath, name: result.name || '無題', type: 'entity', _dbPath: path,
-        entityData: { _entry_path: entryPath, _id: result.entry_id || result.id || '' },
-      }]);
-    } else {
-      // 保存前に始めた読込がまだ続いている場合は、完了後の最新pivotで照合する。
-      for (let wait = 0; target?.deferTreeInsert && wait < 40; wait += 1) {
-        await new Promise(resolve => setTimeout(resolve, 25));
-        target = _resolveOutlinerCreateInsertTarget(path, { expandUnloaded: true });
-      }
-      if (typeof _outlinerSyncFoldersOrReload === 'function') await _outlinerSyncFoldersOrReload([path]);
-      else if (typeof loadOutliner === 'function') await loadOutliner();
-    }
-    // 行を描く前に、開いたシートの追加の読込で画面を混ませない。
-    if (typeof requestAnimationFrame === 'function') await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    // 確定した行を先に描いてから、並びと他のエントリを最新の保存内容へ照合する。
-    if (directInsert && typeof _outlinerSyncFoldersOrReload === 'function') await _outlinerSyncFoldersOrReload([path]);
-    if (typeof navOpen === 'function') navOpen({ type: 'pivot', label: path.split('/').pop() || 'シート', path });
-  } catch (e) {
-    showStatus((e && e.message) || 'トピックの追加に失敗しました', true);
-  } finally {
-    reservation?.cancel();
-  }
-}
-
-// ヘッダーボタンからの追加（選択中アイテムのコンテキストを考慮）
-async function showAddOutlinerItem(type) {
-  // 選択中のアイテムから追加先を決定
-  let parentPath = '';
+  if (parent.split('/').includes('..')) return _homeFolderPath;
+  // Cloudのフォルダパネルは同じ場所をルート別名つきの表記で持つ。文字列の比較だけではホーム配下と
+  // 判定できず、ホーム配下のフォルダで作ったフォームがホーム直下へ作られていた。保存先の実際の位置で比べる。
+  const located = path => {
+    try {
+      const provider = typeof MeldexRuntimeAdapter !== 'undefined' && MeldexRuntimeAdapter.isBrowserDataMode?.() === true
+        && typeof MeldexStorageAdapter !== 'undefined' ? MeldexStorageAdapter.getProvider?.() : null;
+      if (typeof provider?._dropboxLocation !== 'function') return null;

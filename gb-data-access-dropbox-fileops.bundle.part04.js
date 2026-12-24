@@ -1,3 +1,35 @@
+}
+
+async function _retireResolvedConflict(provider, snapshot, action, backupPath) {
+  const markerBytes = new TextEncoder().encode(JSON.stringify({
+    meldex_resolved_conflict: 1,
+    resolved_at: new Date().toISOString(),
+    action: String(action || ''),
+    source_revision: snapshot.revision,
+    source_sha256: snapshot.sha256,
+    backup_path: String(backupPath || ''),
+  }));
+  const markerSha256 = await _conflictSnapshotSha256(markerBytes);
+  const marked = await provider.uploadBytesConditional(snapshot.path, markerBytes, snapshot.revision);
+  const markerRevision = String(marked?.revision || marked?.rev || '').trim();
+  if (!markerRevision) {
+    const error = new Error('競合コピー退役後の世代を確認できません');
+    error.status = 503;
+    error.code = 'strict_cas_unavailable';
+    throw error;
+  }
+
+  const hiddenName = `.${_safeNamePart(_basename(snapshot.path), 'conflict')}.meldex-resolved-${_randomId('r').replace(/[^a-z0-9]/gi, '')}.json`;
+  const hiddenPath = _joinPath(_dirname(snapshot.path), hiddenName);
+  try {
+    await provider.movePath(snapshot.path, hiddenPath);
+    const moved = await _readConflictSnapshot(provider, hiddenPath);
+    if (moved.sha256 !== markerSha256) {
+      let recoveryPath = hiddenPath;
+      try {
+        await provider.movePath(hiddenPath, snapshot.path);
+        recoveryPath = snapshot.path;
+      } catch {}
       const error = new Error('競合コピーが解消処理中に更新されました。新しい世代は上書きしていません');
       error.status = 409;
       error.code = 'conflict_generation_changed';
@@ -34,6 +66,27 @@
  * CAS tombstoneとして保持する。旧パスだけに存在するrecordのみ旧削除経路を使う。
  */
 
+// 同じ画面からの注釈の保存・復元・削除・一覧の読み直しは、前の処理の完了を待ってから1つずつ行う
+// （取り消し・やり直しを続けて押すと、重なった読み書きが 409・410 になり失敗の表示が出ていた）。
+let _annotationStoreTail = null;
+function _annotationStoreInOrder(task) {
+  const waiting = _annotationStoreTail;
+  const run = waiting ? waiting.then(task, task) : Promise.resolve().then(task);
+  const tail = run.then(() => {}, () => {});
+  _annotationStoreTail = tail;
+  tail.then(() => { if (_annotationStoreTail === tail) _annotationStoreTail = null; });
+  return run;
+}
+// 各処理の本体はそのままにして、入口だけを順番待ちに通す。
+function _annotationInOrder(run) {
+  return function (...args) { return _annotationStoreInOrder(() => run.apply(this, args)); };
+}
+_writeAnnotationRecord = _annotationInOrder(_writeAnnotationRecord);
+_restoreAnnotationRecord = _annotationInOrder(_restoreAnnotationRecord);
+_deleteAnnotationRecordFully = _annotationInOrder(_deleteAnnotationRecordFully);
+_listAnnotationRecords = _annotationInOrder(_listAnnotationRecords);
+
+
 const ANNOTATION_DIR = '_events/annotations'; // 旧パス読取フォールバック専用(新規書込では使わない)
 const _annotationMovedPathByProviderId = new Map();
 const _annotationMovedPathByOldPath = new Map();
@@ -62,7 +115,8 @@ window.__MeldexPwaPathMutationHooks.push(event => {
 
 async function _probeAnnotationFileMeta(provider, rawPath) {
   if (!rawPath || !provider) return { supported: false, exists: null, id: '', rev: '' };
-  if (provider._metaCache instanceof Map) {
+  if (typeof provider.statPathFresh !== 'function' && typeof provider.refreshMetadata !== 'function'
+      && provider._metaCache instanceof Map) {
     const cached = provider._metaCache.get(rawPath);
     if (cached && cached['.tag'] !== 'folder' && cached.id) {
       return { supported: true, exists: true, id: String(cached.id), rev: String(cached.rev || '') };
@@ -195,6 +249,8 @@ function _annotationRow(record) {
 function _mergeAnnotationRecord(existing, body, options) {
   const now = options?.now || _nowIso();
   const record = { ...(existing || {}) };
+  const read = existing && _annotationReadVersions.get(existing);
+  if (read) _annotationReadVersions.set(record, read);
   if (!record.id) record.id = options?.id || _randomId('ann');
   if (!record.created) record.created = now;
   if (!record.created_at) record.created_at = record.created;
@@ -281,6 +337,81 @@ async function _findAnnotationRecordsById(provider, docId) {
   return matches;
 }
 
+// Keep the scope and CAS version out of serialized annotations and user input.
+const _annotationReadVersions = new WeakMap();
+function _annotationReadPayload(migrated, adapter) {
+  const payload = migrated.record?.payload;
+  if (!payload || typeof payload !== 'object') return null;
+  _annotationReadVersions.set(payload, { scope: adapter.describe(), revision: migrated.record.revision });
+  return payload;
+}
+
+function _sameAnnotationScope(a, b) {
+  return !!a?.boundary && ['boundary', 'namespace_kind', 'management_root'].every(key => a[key] === b?.[key]);
+}
+
+async function _prepareAnnotationEdit(provider, adapter, saved, record, movedTo, moveProof) {
+  return _annotationTargetResolver().prepareBoundEdit({
+    provider, adapter, saved, record, fileId: _fnvFileId, movedTo, moveProof,
+    async checkScope(locator, relocated) {
+      if (window.isItemDropboxReadOnly?.(locator, provider)) {
+        throw Object.assign(new Error('Dropboxの閲覧専用フォルダです'), { status: 403, code: 'dropbox_read_only' });
+      }
+      if (window.getItemDropboxLockInfo?.(locator, provider)?.dropbox_locked) {
+        throw Object.assign(new Error('Dropboxの対象ファイルはロック中です'), { status: 423, code: 'dropbox_file_locked' });
+      }
+      if (!relocated) return;
+      const target = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, locator);
+      if (!_sameAnnotationScope(adapter.describe(), target?.describe())) {
+        const error = new Error('アノテート対象の管理スコープが変更されました');
+        error.status = 409; error.code = 'annotation_scope_mismatch'; throw error;
+      }
+    },
+  });
+}
+
+// Only for synchronous compatibility moves and explicit journal replay.
+// No collection reads, legacy migration, or path-only fallback on a move.
+async function _resumeBoundAnnotationMove(provider, event) {
+  const { oldPath, newPath, providerId, providerRev } = event;
+  if (event.isFolder || !providerId || !providerRev || !oldPath || !newPath || oldPath === newPath) return;
+  const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
+  const resolver = _annotationTargetResolver();
+  const adapter = await _managementAdapterForProvider(provider, kind, oldPath);
+  const ids = await resolver.indexedMoveIds(adapter, kind, providerId, oldPath);
+  for (const id of ids) {
+    for (let attempt = 0; ; attempt += 1) {
+      const current = await adapter.load(kind, id);
+      const row = current?.payload;
+      if (!row || _annotationDeleted(row)) break;
+      const source = resolver.sourcePath(row.target_path);
+      if (row.id !== id || !row.target_identity || ![oldPath, newPath].includes(source)
+          || (row.target_provider_id || row.target_canonical?.provider_id) !== providerId) {
+        throw Object.assign(new Error('移動後に注釈の対象が変わりました'), { status: 409 });
+      }
+      event.checkWorkspace?.();
+      const next = await _prepareAnnotationEdit(provider, adapter, row, row, newPath, { id: providerId, rev: providerRev });
+      event.checkWorkspace?.();
+      try {
+        if (source !== newPath) {
+          await adapter.save(kind, id, next, { expectedRevision: current.revision });
+        }
+        // A previous attempt may have saved the annotation but not its index.
+        const persisted = await adapter.load(kind, id);
+        if (!persisted?.payload || _annotationDeleted(persisted.payload)) break;
+        if (resolver.sourcePath(persisted.payload.target_path) !== newPath
+            || persisted.payload.target_provider_id !== providerId) {
+          throw Object.assign(new Error('移動後の注釈を検証できません'), { status: 409 });
+        }
+        await resolver.indexUpsert(adapter, kind, persisted.payload);
+        break;
+      } catch (error) {
+        if (error?.name !== 'SystemStorageConflictError' || attempt >= 4) throw error;
+      }
+    }
+  }
+}
+
 async function _readAnnotationRecord(provider, id, targetPathHint) {
   const docId = _safeId(id, 'annotation id');
   const contract = window.MeldexSystemStorage;
@@ -293,14 +424,14 @@ async function _readAnnotationRecord(provider, id, targetPathHint) {
     catch (error) { throw _annotationUnavailable(error, '読込'); }
     if (stored) {
       const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, docId);
-      return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
+      return _annotationReadPayload(migrated, scope.adapter);
     }
     return null;
   }
   const matches = await _findAnnotationRecordsById(provider, docId);
   if (matches.length === 1) {
     const migrated = await _migrateAnnotationStoredRecord(provider, matches[0].scope.adapter, docId);
-    return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
+    return _annotationReadPayload(migrated, matches[0].scope.adapter);
   }
   return null;
 }
@@ -313,10 +444,28 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     record.target_path || record.path || '',
   );
   const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
+  let saveOptions;
+  let verifiedEdit = false;
+  if ('expectedModified' in options || (record.orphan && _annotationReadVersions.has(record))) {
+    const read = _annotationReadVersions.get(record);
+    const current = await adapter.load(kind, docId);
+    if (!current || _annotationDeleted(current.payload)
+        || ('expectedModified' in options && _annotationRow(current.payload || {}).modified !== options.expectedModified)
+        || (read && (read.revision !== current.revision || !_sameAnnotationScope(read.scope, adapter.describe())))) {
+      const error = new Error('他の画面で更新されたためアノテートを変更できません');
+      error.status = 409; throw error;
+    }
+    saveOptions = { expectedRevision: current.revision };
+    const saved = current.payload;
+    if (saved.target_identity || saved.target_provider_id || saved.target_canonical?.provider_id) {
+      record = await _prepareAnnotationEdit(provider, adapter, saved, record);
+      verifiedEdit = true;
+    }
+  }
   // provider id is an optimization only when it was proven at the write
   // boundary.  Never let a caller bind an annotation to a reused path by
   // trusting an arbitrary id/revision pair.
-  if (!record.target_provider_id && (record.target_path || record.path) && typeof _probeAnnotationFileMeta === 'function') {
+  if (!record.target_provider_id && !record.target_identity && !record.target_canonical && (record.target_path || record.path) && typeof _probeAnnotationFileMeta === 'function') {
     const resolver = _annotationTargetResolver();
     const rawPath = typeof resolver?.sourcePath === 'function'
       ? resolver.sourcePath(record.target_path || record.path)
@@ -330,7 +479,7 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
       };
     }
   }
-  if (options.verifyProviderIdentity === true && record.target_provider_id) {
+  if (!verifiedEdit && options.verifyProviderIdentity === true && record.target_provider_id) {
     const verified = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path || record.path || '');
     if (verified.id !== String(record.target_provider_id).trim()
         || (record.target_provider_rev && verified.rev !== String(record.target_provider_rev).trim())) {
@@ -339,15 +488,6 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     }
     record.target_provider_id = verified.id;
     record.target_provider_rev = verified.rev;
-  }
-  let saveOptions;
-  if (options.expectedModified) {
-    const current = await adapter.load(kind, docId);
-    if (!current || _annotationRow(current.payload || {}).modified !== options.expectedModified) {
-      const error = new Error('他の画面で更新されたためアノテートを変更できません');
-      error.status = 409; throw error;
-    }
-    saveOptions = { expectedRevision: current.revision };
   }
   if (!record.target_identity) {
     record = await _annotationTargetResolver().prepareWrite({
@@ -383,12 +523,18 @@ async function _restoreAnnotationRecord(provider, body) {
   if (match && match.scope.adapter.describe().boundary !== adapter.describe().boundary) reject();
   if (body.expected_absent && existing && !_annotationDeleted(existing)) reject();
   if (body.expected_modified && (!existing || _annotationDeleted(existing) || existing.modified !== body.expected_modified)) reject();
-  const record = _mergeAnnotationRecord(existing, body, { id, now: _nowIso() });
+  let record = _mergeAnnotationRecord(existing, body, { id, now: _nowIso() });
   if (body.created) { record.created = body.created; record.created_at = body.created_at || body.created; }
   if (body.modified) { record.modified = body.modified; record.modified_at = body.modified_at || body.modified; }
   delete record.tombstone; delete record.deleted; delete record.deleted_at;
   if (record.state === 'deleted') delete record.state;
   if (record.status === 'tombstoned') delete record.status;
+  if (existing?.target_identity || existing?.target_provider_id || existing?.target_canonical?.provider_id) {
+    record = await _prepareAnnotationEdit(provider, adapter, existing, record);
+  } else if (record.target_provider_id) {
+    const meta = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path);
+    if (record.target_provider_id !== meta.id || (record.target_provider_rev && record.target_provider_rev !== meta.rev)) reject();
+  }
   await adapter.save(kind, id, record, { expectedRevision: current?.revision || null });
   const migrated = await _migrateAnnotationStoredRecord(provider, adapter, id);
   await _annotationTargetResolver().indexUpsert(adapter, kind, migrated.record?.payload || record);
@@ -445,14 +591,31 @@ async function _coverAnnotationIndexBatch(provider, scope, kind) {
     return { cursor: '', revision: generation.revision, complete: true, empty: true };
   }
   if (coverage.complete && coverage.revision === generation) return coverage;
-  const page = await scope.adapter.listDocumentHeaders(kind, { cursor: coverage.cursor, limit: 50 });
+  // Dropboxは保存済みの続き位置を無効にして「最初から取り直し」（reset）を返すことがある。
+  // 同じ位置で再試行し続けるとアノテート一覧が読めないままになるため、その時だけ先頭から取り直す。
+  let page;
+  try {
+    page = await scope.adapter.listDocumentHeaders(kind, { cursor: coverage.cursor, limit: 50 });
+  } catch (error) {
+    const status = Number(error?.httpStatus || error?.status || 0);
+    if (!coverage.cursor || (status && status !== 409) || !/^reset(?:\/|$)/i.test(String(error?.message || ''))) throw error;
+    page = await scope.adapter.listDocumentHeaders(kind, { cursor: '', limit: 50 });
+  }
   const rows = [];
   for (const header of page.entries || []) {
     if (header.documentId === resolver.INDEX_ID) continue;
     const stored = await scope.adapter.load(kind, header.documentId);
     if (!stored?.payload) continue;
     if (_annotationDeleted(stored.payload)) { rows.push(stored.payload); continue; }
-    const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, header.documentId);
+    let migrated;
+    try { migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, header.documentId); }
+    catch (error) {
+      // 読んだ直後に別の画面・端末で削除された注釈は、削除済みとして数える（一覧全体を失敗にしない）。
+      if (error?.status !== 410 || error?.meldexCode !== 'annotation_record_deleted') throw error;
+      const deleted = await scope.adapter.load(kind, header.documentId);
+      if (deleted?.payload) rows.push(deleted.payload);
+      continue;
+    }
     if (migrated.record?.payload) rows.push(migrated.record.payload);
   }
   let complete = page.complete === true;
@@ -491,6 +654,10 @@ async function _ensureAnnotationIndexCoverage(provider, scope, kind) {
   return coverage;
 }
 
+// 同じ画面から出す注釈の読み書き（一覧・作成・更新・復元・削除）は、前の1件が終わってから次を始める。
+// 続けて取り消し・やり直しを押した時や、保存の途中で一覧を読み直した時に、互いの照合（409・410）で
+// 失敗しないようにする。待ちが無い通常の1件は、これまでと同じ通信のまま直ちに実行する。
+
 async function _listAnnotationRecords(provider, query) {
   const contract = window.MeldexSystemStorage;
   const records = [];
@@ -504,7 +671,8 @@ async function _listAnnotationRecords(provider, query) {
     scopes = await _annotationScopes(provider);
   } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   let effectiveQuery = query;
-  let queriedRawTarget = '';
+  let queriedRawTarget = query?.providerId && query.scopeDescriptor?.boundary && query.targetPath
+    ? _annotationTargetResolver().sourcePath(query.targetPath) : '';
   let targetProbe = { supported: false, exists: null, id: '', rev: '' };
   if (query && query.targetPath && !query.providerId && !query.folderPrefix && typeof _probeAnnotationFileMeta === 'function') {
     queriedRawTarget = typeof _normalizeFolderPath === 'function'
@@ -572,12 +740,12 @@ async function _listAnnotationRecords(provider, query) {
     }
     for (const item of stored) {
       let payload = item?.payload;
+      let migrated;
       // This typed record remains authoritative over its old path even if it
       // is deleted between the index read and target resolution below.
       if (payload && typeof payload === 'object' && payload.id) seenIds.add(String(payload.id));
       if (_annotationDeleted(payload)) continue;
       if (payload && typeof payload === 'object' && payload.id) {
-        let migrated;
         try { migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, String(payload.id)); }
         catch (error) {
           if (error?.status === 410 && error?.meldexCode === 'annotation_record_deleted') continue;
@@ -593,6 +761,7 @@ async function _listAnnotationRecords(provider, query) {
           error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
         }
         const recordPid = String(payload.target_provider_id || payload.target_canonical?.provider_id || '').trim();
+        if (recordPid && effectiveQuery?.providerId && effectiveQuery.providerId !== recordPid) continue;
         if (query?.targetPath && !effectiveQuery?.providerId && targetProbe.supported && targetProbe.exists === false
             && recordPid && !_annotationFlag(payload.orphan)) {
           continue;
@@ -617,8 +786,8 @@ async function _listAnnotationRecords(provider, query) {
             : String(payload.target_path).replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
           const byPid = typeof _annotationMovedPathByProviderId !== 'undefined' ? _annotationMovedPathByProviderId : null;
           const byOld = typeof _annotationMovedPathByOldPath !== 'undefined' ? _annotationMovedPathByOldPath : null;
-          let relocatedSource = (recordPid && byPid?.get(recordPid))
-            || byOld?.get(curSource) || '';
+          // A fresh typed resolution supersedes aliases from a previous move.
+          let relocatedSource = migrated.currentPath || (recordPid ? byPid?.get(recordPid) : byOld?.get(curSource)) || '';
           if (!relocatedSource && recordPid && typeof provider?.resolveFileIdentity === 'function' && typeof _probeAnnotationFileMeta === 'function') {
             const checkCur = await _probeAnnotationFileMeta(provider, curSource);
             if (checkCur.supported && (!checkCur.exists || (checkCur.id && checkCur.id !== recordPid))) {
@@ -628,6 +797,9 @@ async function _listAnnotationRecords(provider, query) {
           if (relocatedSource && relocatedSource !== curSource) {
             payload = _projectAnnotationPath(payload, relocatedSource);
           }
+        }
+        if (migrated.record.revision != null) {
+          _annotationReadVersions.set(payload, { scope: scope.adapter.describe(), revision: migrated.record.revision });
         }
         records.push(payload); seenIds.add(id);
       }
@@ -726,175 +898,3 @@ async function _updateAnnotationsForPathMutation(provider, event) {
       ref.targetPath,
       ref.target_path,
     ].filter(Boolean);
-    const matches = recordPaths.some(path => _annotationPathMatches(path, oldPath, isFolder));
-    if (!matches) continue;
-
-    if (action === 'delete') {
-      const saved = await _annotationTargetResolver().markStoredRecordOrphan({
-        adapter: prepared.scope.adapter,
-        kind: window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS,
-        documentId: String(record.id), oldPath: record.target_path,
-      });
-      await _annotationTargetResolver().indexUpsert(
-        prepared.scope.adapter, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, saved.payload,
-      );
-      Object.assign(record, saved.payload);
-      changed = true;
-    } else if (action === 'rename' || action === 'move') {
-      if (record.target_path) {
-        const nextTargetPath = _rewriteAnnotationPath(record.target_path, oldPath, newPath, isFolder);
-        if (nextTargetPath !== _normalizeFolderPath(record.target_path)) {
-          if (record.target_identity) {
-            const resolver = _annotationTargetResolver();
-            const key = JSON.stringify([prepared.boundary, record.target_identity, resolver.sourcePath(record.target_path),
-              resolver.sourcePath(nextTargetPath), prepared.oldProviderIdentity]);
-            if (!rebound.has(key)) {
-              await resolver.rebindClaimAfterMove({
-                provider, adapter: prepared.scope.adapter, boundary: prepared.boundary,
-                targetIdentity: record.target_identity, oldPath: record.target_path,
-                newPath: nextTargetPath, oldProviderIdentity: prepared.oldProviderIdentity,
-              });
-              rebound.add(key);
-            }
-          }
-          const saved = await _annotationTargetResolver().rewriteStoredRecordAfterMove({
-            adapter: prepared.scope.adapter,
-            kind: window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS,
-            documentId: String(record.id), oldPath: record.target_path, newPath: nextTargetPath,
-            targetId: nextTargetPath ? _fnvFileId(nextTargetPath) : '',
-            operationId: `annotation-${action}:${record.id}:${oldPath}`,
-          });
-          await _annotationTargetResolver().indexUpsert(
-            prepared.scope.adapter, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, saved.payload,
-          );
-          Object.assign(record, saved.payload);
-          changed = true;
-        }
-      }
-      ['file', 'path', 'targetPath', 'target_path'].forEach((key) => {
-        if (!ref[key]) return;
-        const rewritten = _rewriteAnnotationPath(ref[key], oldPath, newPath, isFolder);
-        if (rewritten !== _normalizeFolderPath(ref[key])) {
-          ref[key] = rewritten;
-          changed = true;
-        }
-      });
-      if (changed) record.target_ref = ref;
-    }
-    if (!changed) continue;
-    record.modified = now;
-    record.modified_at = now;
-    updated += 1;
-  }
-  return { ok: true, updated };
-}
-
-async function _prepareAnnotationsForPathMutation(provider, event) {
-  const oldPath = _normalizeFolderPath(event?.oldPath || event?.path || '');
-  const newPath = _normalizeFolderPath(event?.newPath || '');
-  const action = String(event?.action || 'move');
-  const isFolder = !!event?.isFolder;
-  if (!oldPath) return [];
-  const records = await _listAnnotationRecords(provider, {
-    targetPath: oldPath, folderPrefix: isFolder, includePdfPages: true, allMatches: true,
-  });
-  const plan = [];
-  const scopesBySource = new Map(), proofsBySource = new Map();
-  for (const record of records) {
-    if (!_annotationPathMatches(record.target_path, oldPath, isFolder)) continue;
-    const resolver = _annotationTargetResolver();
-    const source = resolver.sourcePath(record.target_path);
-    let scope;
-    try {
-      scope = scopesBySource.get(source);
-      if (!scope) {
-        scope = await window.MeldexDropboxManagementRootResolver.resolveManagementScopeForPath(provider, source);
-        scopesBySource.set(source, scope);
-      }
-    } catch (error) { throw _annotationUnavailable(error, '移動scope解決'); }
-    const boundary = scope.adapter?.describe?.().boundary;
-    if (!boundary) throw _annotationUnavailable(new Error('adapter boundary missing'), '移動scope解決');
-    const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
-    let stored = await scope.adapter.load(kind, String(record.id));
-    if (!stored) {
-      if (!newPath || !new Set(['rename', 'move', 'delete']).has(action)) {
-        throw Object.assign(new Error('legacyアノテートを安全に移行できません'), { status: 409 });
-      }
-      const nextTargetPath = _rewriteAnnotationPath(record.target_path, oldPath, newPath, isFolder);
-      stored = await _annotationTargetResolver().prepareLegacyRecordForMove({
-        provider, adapter: scope.adapter, boundary, kind, record,
-        oldPath: record.target_path, newPath: nextTargetPath,
-        operationId: `annotation-${action}:${record.id}:${record.target_path}:${nextTargetPath}`,
-      });
-      await _annotationTargetResolver().indexUpsert(scope.adapter, kind, stored.payload);
-      Object.assign(record, stored.payload);
-    }
-    if (!proofsBySource.has(source)) {
-      proofsBySource.set(source, await resolver.freshProviderIdentity(provider, source));
-    }
-    const oldProviderIdentity = proofsBySource.get(source);
-    plan.push({ record, scope, boundary, oldProviderIdentity });
-  }
-  return plan;
-}
-/* gb-data-access-dropbox-fileops-edit-history.js: versions.js から分けた共有編集履歴（操作者・復元点・編集記録の署名と確定）。
- * 分割: 2026-12-01（ソース1ファイル1000行の上限のため。動作は変えない）。
- * core.js の続きの継続ファイル（IIFEは開かない・閉じない）。版の保存・一覧・復元は直後の versions.js が担当する。
- */
-
-const SHARED_EDIT_SIGNATURE_SCOPE = 'shared-edit-history';
-
-function _versionActor(url, body) {
-  const query = url?.searchParams;
-  const snapshot = window.MeldexProfileIdentity?.getActorSnapshot?.() || {};
-  return {
-    actor_id: String(query?.get('_actor_id') || body?._actor_id || snapshot.actorId || '').trim(),
-    user: String(query?.get('_user') || body?._user || snapshot.displayName || 'anonymous').trim() || 'anonymous',
-    actor_kind: String(query?.get('_actor_kind') || body?._actor_kind || snapshot.kind || 'human'),
-    actor_model: String(query?.get('_actor_model') || body?._actor_model || ''),
-    actor_provider: String(query?.get('_actor_provider') || body?._actor_provider || ''),
-    chat_session_id: String(query?.get('_chat_session_id') || body?._chat_session_id || ''),
-    tool_name: String(query?.get('_tool_name') || body?._tool_name || 'cloud_file'),
-  };
-}
-
-function _actorMetadata(actor, prefix) {
-  return {
-    [`${prefix}_id`]: String(actor?.actor_id || ''),
-    [`${prefix}_display_name`]: String(actor?.user || 'anonymous'),
-    [`${prefix}_kind`]: String(actor?.actor_kind || 'human'),
-    [`${prefix}_model`]: String(actor?.actor_model || ''),
-    [`${prefix}_provider`]: String(actor?.actor_provider || ''),
-    [`${prefix}_session_id`]: String(actor?.chat_session_id || ''),
-    [`${prefix}_tool`]: String(actor?.tool_name || ''),
-  };
-}
-
-function _snapshotActorMetadata(previous, creator, reason, eventId, nextEditor, sourceRevision) {
-  return {
-    metadata_schema_version: 2,
-    restore_point_kind: _restorePointKind(reason, true),
-    snapshot_reason: String(reason || ''),
-    source_revision: String(sourceRevision || ''),
-    event_id: String(eventId || ''),
-    ..._actorMetadata(previous, 'content_last_editor'),
-    ..._actorMetadata(creator, 'snapshot_created_by'),
-    ...(nextEditor ? _actorMetadata(nextEditor, 'next_editor') : {}),
-  };
-}
-
-function _restorePointKind(labelOrReason, auto, metadata) {
-  const explicit = String(metadata?.restore_point_kind || '');
-  const allowed = new Set([
-    'manual', 'periodic', 'before_restore', 'before_llm', 'before_editor_transition',
-    'before_migration', 'before_bulk_operation', 'before_external_sync',
-    'before_permanent_delete', 'before_conflict_resolution', 'disaster_recovery', 'legacy',
-  ]);
-  if (allowed.has(explicit)) return explicit;
-  const text = `${labelOrReason || ''} ${metadata?.snapshot_reason || ''}`.toLowerCase();
-  const rules = [
-    ['before_editor_transition', ['before_editor_transition', '編集者交代']],
-    ['before_restore', ['before_restore', 'pre_restore', '復元前', '復元直前']],
-    ['before_llm', ['before_llm', 'llm', 'ai編集']],
-    ['before_migration', ['before_migration', '移行前', '変換前', '取り込み前']],
-    ['before_bulk_operation', ['before_bulk', '一括', 'bulk', 'replace']],

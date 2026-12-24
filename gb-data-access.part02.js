@@ -1392,12 +1392,18 @@
     if (!sheet) return '';
     if (!_pmSegmentsMatch(root, _PM_ROOT_NAME)) return '';
     if (!_pmSegmentsMatch(sheetsDir, _PM_SHEETS_DIR)) return '';
-    return _pmSegmentsMatch(note, `${sheet}.md`) ? sheet : '';
+    // 列定義の実体は現行の定義ファイル（_meldex_sheet.json）。旧形式の同名ノート（<シート名>.md）も守る
+    // （デスクトップ版 production_sheet_folder_note_name と同じ2つ）。
+    return (_pmSegmentsMatch(note, '_meldex_sheet.json') || _pmSegmentsMatch(note, `${sheet}.md`)) ? sheet : '';
   }
 
   function _pmIsManagedSheetFolderNotePath(path) {
     return !!_pmManagedSheetFolderNoteName(path);
   }
+  // 制作管理シートの列定義ファイルかどうかの判定はここ1か所だけに置く。汎用の保存・版の復元・フォルダの版の復元・
+  // 取り込み・競合の解決（gb-data-access-dropbox-fileops-*）、構造の変更（gb-data-access-dropbox-expanded）、
+  // 解凍（この下）が同じ関数を使う。
+  window.__MeldexPwaDataAccessInternals._isProductionSheetSchemaFilePath = _pmIsManagedSheetFolderNotePath;
 
   async function _archiveExtract(provider, body) {
     const engine = _requireArchiveEngine();
@@ -1719,6 +1725,7 @@
     for (const handler of window.__MeldexPwaDataAccessExtensions || []) {
       const result = await handler({
         method, body, url, pathname, headers: opts?.headers, signal: opts?.signal,
+        onBacklinkProgress: pathname === '/backlinks/query' ? opts?.onBacklinkProgress : undefined,
         onBrowsePreview: pathname === '/browse' && method === 'GET' ? opts?.onBrowsePreview : undefined,
       });
       if (result !== NOT_HANDLED) {

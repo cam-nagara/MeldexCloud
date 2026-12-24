@@ -1,3 +1,35 @@
+      note?.remove();
+    } catch (error) {
+      _saReportSaveFailure(error, '付箋を削除できませんでした');
+    }
+  }
+
+  function _saElementHit(el, x, y, tolerance = 10) {
+    return _coreAnnotationElementHit(el, x, y, tolerance);
+  }
+
+  function _renderStroke(type, points, pressures, color, opacity, annId) {
+    const normalizedOpacity = _saNormalizeOpacity(opacity, 1);
+    let el;
+    if (type === 'lasso') {
+      el = document.createElementNS(_svgNS, 'polygon');
+      el.setAttribute('points', points.map(p => p.join(',')).join(' '));
+      el.setAttribute('fill', color); el.setAttribute('fill-opacity', normalizedOpacity * 0.4);
+      el.setAttribute('stroke', color); el.setAttribute('stroke-width', '1');
+    } else {
+      el = document.createElementNS(_svgNS, 'path');
+      el.setAttribute('d', _pathD(points));
+      el.setAttribute('fill', 'none'); el.setAttribute('stroke', color);
+      const isPen = type === 'stroke';
+      if (isPen && pressures.length > 0) {
+
+/* === meldex-core.part03.js === */
+/* meldex-core.part03.js */
+        const avgP = pressures.reduce((a, b) => a + b, 0) / pressures.length;
+        el.setAttribute('stroke-width', Math.max(1, avgP * 8));
+      } else {
+        el.setAttribute('stroke-width', isPen ? '3' : '12');
+      }
       el.setAttribute('stroke-opacity', type === 'marker' ? String(normalizedOpacity * 0.5) : String(normalizedOpacity));
       el.setAttribute('stroke-linecap', 'round'); el.setAttribute('stroke-linejoin', 'round');
     }
@@ -866,35 +898,3 @@ function showConfirmDialog(message, onOk, onCancel) {
     closeOnOverlay: true,
     onClose: () => {
       if (confirmed) onOk?.();
-      else onCancel?.();
-    },
-  });
-  const { overlay, modal } = modalApi;
-  overlay.classList.add('modal-overlay');
-  overlay.dataset.e2eId = 'show-confirm-dialog-overlay';
-  overlay.dataset.confirmDialog = '1';
-  overlay._showConfirmDialogApi = modalApi;
-  modal.dataset.e2eId = 'show-confirm-dialog';
-  modal.setAttribute('role', 'alertdialog');
-  modal.setAttribute('aria-label', '確認');
-  modal.setAttribute('aria-describedby', dialogId + '-body');
-  okBtn.addEventListener('click', () => {
-    confirmed = true;
-    modalApi.close('submit');
-  });
-  cancelBtn.addEventListener('click', () => modalApi.close('cancel'));
-  modalApi.open();
-  return overlay;
-}
-
-// ============================================================
-// contentEditable外クリック時の即時blur（2回クリック問題の回避）
-// ============================================================
-// WebView2/Chromiumでは、contentEditable要素にフォーカスがある状態で
-// その外をクリックすると、最初のクリックがフォーカス解除に消費され、
-// ターゲットのクリックハンドラが動作しない。
-// capture phaseでblurを先に実行することで、1回のクリックで操作可能にする。
-function _focusedContentEditableHost(active = document.activeElement) {
-  if (!active || active === document.body || active === document.documentElement) return null;
-  if (active.contentEditable === 'true' || active.contentEditable === 'plaintext-only' || active.isContentEditable) {
-    return active.closest?.('[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable]:not([contenteditable="false"])') || active;

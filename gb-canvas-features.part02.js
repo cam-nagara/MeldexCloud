@@ -331,7 +331,6 @@ async function bdExportImage() {
     if (referenceIds) _bdExportReplaceResolvedNodes(stage, world, await referenceIds);
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const html2canvas = await _bdLoadHtml2CanvasForExport();
-    const stageRect = stage.getBoundingClientRect();
     // html2canvasが複雑な内容で極端に時間がかかる／返ってこないことがあるため、
     // 単独版など無期限に固まって見えるのを避ける上限時間を設ける
     // （gb-export-image.js の同種フォールバックと同じ考え方）。
@@ -341,8 +340,10 @@ async function bdExportImage() {
         scale: window.devicePixelRatio || 1,
         useCORS: true,
         logging: false,
-        x: -stageRect.left,
-        y: -stageRect.top,
+        // stage は body 直下。スタイルと SVG 定義を残し、他の画面は複製しない。
+        // x/y は要素からの相対値なので、画面外への退避量を足さず要素の左上から描く。
+        ignoreElements: el => el.parentElement === document.body && el !== stage
+          && !el.matches('style, link[rel~="stylesheet"], svg'),
         width: bounds.width,
         height: bounds.height,
         windowWidth: bounds.width,

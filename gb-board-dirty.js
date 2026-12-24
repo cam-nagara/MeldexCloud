@@ -56,11 +56,10 @@ function bdApplySelectionDomClass() {
     const el = document.getElementById(`bdn-${id}`);
     if (el) el.classList.remove('bd-selected');
   });
-  // 2) DOM へ付けるべきもの（新規選択）
+  // 即時取り消しでは、選択履歴と一致してもDOM側だけ解除されている場合がある。
   next.forEach(id => {
-    if (_bdAppliedSelection.has(id)) return;
     const el = document.getElementById(`bdn-${id}`);
-    if (el) el.classList.add('bd-selected');
+    if (el && !el.classList.contains?.('bd-selected')) el.classList.add('bd-selected');
   });
   _bdAppliedSelection.clear();
   next.forEach(id => _bdAppliedSelection.add(id));
@@ -102,11 +101,14 @@ function bdPrepareDirtyScope() {
   _bdDirtyState.scopeKey = scopeKey;
 }
 
-function bdMarkNodeDirty(nodeId, reason) {
+function bdMarkNodeDirty(nodeId, reason, appendResult) {
   if (!nodeId) return;
   bdPrepareDirtyScope();
   if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
-  _bdDirtyState.dirtyNodeIds.add(nodeId);
+  // 追加直後の再生成だけを省く。別の変更が待機中なら全描画の判定も含めて維持する。
+  if (appendResult?.rendered !== true || _bdDirtyState.dirtyNodeIds.size) {
+    _bdDirtyState.dirtyNodeIds.add(nodeId);
+  }
   _bdDirtyState.dirtySelectionIds.add(nodeId);
   _bdDirtyState.dirtyCommentNodeIds.add(nodeId);
   bdMarkFramesDirtyByNodes([nodeId]);
@@ -233,7 +235,7 @@ function bdRunFullRender(reason) {
   if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
   bdInvalidateConnectionRuntimeIndex();
   const started = typeof bdPerfStart === 'function' ? bdPerfStart('bdRunFullRender:' + why) : 0;
-  if (typeof bdRender === 'function') bdRender();
+  if (typeof bdRender === 'function') bdRender({ boardOpen: why === 'board-open' });
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdRunFullRender:' + why, started);
 }
 
@@ -284,8 +286,8 @@ function bdFlushBoardUpdates() {
     }
     if (typeof bdScheduleMassiveCanvasDraw === 'function') bdScheduleMassiveCanvasDraw();
   }
-  bdFlushDirtySelection(state, rendered);
-  bdFlushDirtyConnections(state);
+  const measurements = bdFlushDirtySelection(state, rendered);
+  bdFlushDirtyConnections(state, measurements);
   bdFlushDirtyFrames(state);
   bdFlushDirtyComments(state);
   bdFlushDirtyMinimap(state);
@@ -362,33 +364,37 @@ function bdFlushDirtyMovedNodes(state, rendered) {
   });
 }
 
-function bdFlushDirtySelection(state, rendered) {
+function bdFlushDirtySelection(state, rendered, historyMeasurements) {
   const ids = new Set([...state.dirtySelectionIds, ...rendered]);
   if (state.dirtySelection && bd?.selected) bd.selected.forEach(id => ids.add(id));
   if (!ids.size && !state.dirtySelection) return;
   bdApplySelectionDomClass();
   if (typeof bdRemoveSelectionUiForMissingNodes === 'function') bdRemoveSelectionUiForMissingNodes();
+  // 移動確定だけの同期更新では、選択枠の配置に使った寸法を線とグループにも渡す。
+  const measurements = state.reasons?.size === 1 && state.reasons.has('drag-end') && state.dirtyMovedNodeIds?.size
+    && (state.dirtyConnIds?.size || bd.selected?.size > 1) ? new Map() : historyMeasurements;
   ids.forEach(id => {
-    if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
+    if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id, undefined, undefined, measurements);
     else if (typeof bdSyncSelectionRectForNode === 'function') bdSyncSelectionRectForNode(id);
   });
   const layer = document.getElementById('bd-resize-layer');
-  if (layer && typeof _bdSyncGroupAnchors === 'function') _bdSyncGroupAnchors(layer);
+  if (layer && typeof _bdSyncGroupAnchors === 'function') _bdSyncGroupAnchors(layer, undefined, measurements);
+  return measurements;
 }
 
-function bdFlushDirtyConnections(state) {
+function bdFlushDirtyConnections(state, measurements) {
   const connCount = (typeof bd !== 'undefined' && bd?.connections) ? bd.connections.length : 0;
   const connIds = new Set(state.dirtyConnIds);
   if (connIds.size && connCount && connIds.size >= Math.max(1, Math.ceil(connCount * BD_DIRTY_FULL_DRAW_CONN_RATIO))) {
-    if (typeof bdDrawConns === 'function') bdDrawConns({ reason: 'dirty-conn-threshold' });
+    if (typeof bdDrawConns === 'function') bdDrawConns({ reason: 'dirty-conn-threshold', measurements });
     return;
   }
   if (connIds.size && typeof bdDrawConns === 'function') {
-    bdDrawConns({ connIds: [...connIds], reason: 'dirty' });
+    bdDrawConns({ connIds: [...connIds], reason: 'dirty', measurements });
     return;
   }
   if (state.dirtyConnNodeIds.size && typeof bdDrawConns === 'function') {
-    bdDrawConns({ nodeIds: [...state.dirtyConnNodeIds], reason: 'dirty-nodes' });
+    bdDrawConns({ nodeIds: [...state.dirtyConnNodeIds], reason: 'dirty-nodes', measurements });
   }
 }
 
@@ -436,4 +442,188 @@ function bdFlushDirtyBoardUi(state) {
 function bdDirtyMeta(state) {
   const reasons = [...state.reasons].slice(0, 5).join(',');
   return `nodes=${state.dirtyNodeIds.size} moved=${state.dirtyMovedNodeIds.size} conns=${state.dirtyConnIds.size} frames=${state.dirtyFrameIds.size} selection=${state.dirtySelectionIds.size} reasons=${reasons}`;
+}
+
+// 履歴の差分は同期で完結させる。設定・表示範囲・階層の変化や不明な形は全描画へ戻す。
+function bdPlanHistoryRender(s) {
+  if (typeof document === 'undefined' || !bd.path || s.historyPath !== bd.path
+      || !Array.isArray(s.selectedNodeIds) || !Array.isArray(s.selectedConnIds)
+      || bd.editing || bd._mixedSheetViewHost || bd.topicViewDocument?.activeViewRef?.surface === 'sheet'
+      || bd.topicViewDocument?.sheetViews?.length || bd._numbering || bd._findQuery || bd.statusFilter
+      || bd.displayFilters?.highlightParentChildGroups || bd.hiddenTopicRefs?.length
+      || (typeof _bdDrillRoot !== 'undefined' && _bdDrillRoot)
+      || (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive())
+      || bd.groups?.length || s.groups?.length || _bdDirtyState.needsFullRender
+      || typeof bdShouldDeferBoardExtras !== 'function' || bdShouldDeferBoardExtras()
+      || typeof bdReplaceNodeElement !== 'function' || typeof bdFlushDirtySelection !== 'function'
+      || typeof bdDrawConns !== 'function' || typeof bdSyncBoardUi !== 'function') return null;
+  if ([bd, s].some(b => !Array.isArray(b.nodes) || !Array.isArray(b.connections)
+      || b.nodes.length + b.connections.length >= 200)) return null;
+  const container = document.getElementById('bd-nodes');
+  if (!container?.isConnected || !document.getElementById('bd-svg')
+      || document.getElementById('bd-canvas')?.hidden
+      || typeof bdGetRenderableNodesContainer !== 'function' || bdGetRenderableNodesContainer() !== container) return null;
+  const current = _bdBuildSnapshotObject(false);
+  const settings = ({ nodes, connections, selectedNodeIds, selectedConnIds, ...rest }) => JSON.stringify(rest);
+  // パンは world の平行移動だけで復元できる。倍率・回転などが違えば全描画する。
+  const pan = s.camera && (current.camera.panX !== s.camera.panX || current.camera.panY !== s.camera.panY);
+  if (pan) {
+    if (typeof bdTransform !== 'function' || !Number.isFinite(s.camera.panX) || !Number.isFinite(s.camera.panY)) return null;
+    current.camera.panX = s.camera.panX;
+    current.camera.panY = s.camera.panY;
+  }
+  if (settings(current) !== settings(s)) return null;
+
+  // 同じIDでも内容が変化した要素は交換する。残すDOMのイベントが参照する実体は差し替えない。
+  const planList = (before, after) => {
+    const valid = item => typeof item?.id === 'string' && !!item.id;
+    if (!before.every(valid) || !after.every(valid)) return null;
+    const old = new Map(before.map(item => [item.id, item]));
+    const next = new Map(after.map(item => [item.id, item]));
+    if (old.size !== before.length || next.size !== after.length) return null;
+    const shared = before.filter(item => next.has(item.id));
+    let index = 0;
+    for (const item of after) {
+      if (old.has(item.id) && shared[index++].id !== item.id) return null;
+    }
+    const removed = before.filter(item => !next.has(item.id)).map(item => item.id);
+    const changed = new Set(removed);
+    const items = after.map(item => {
+      const live = old.get(item.id);
+      if (live && JSON.stringify(live) === JSON.stringify(item)) return live;
+      changed.add(item.id);
+      return item;
+    });
+    return { old, next, items, removed, changed };
+  };
+  const cards = planList(bd.nodes, s.nodes), lines = planList(bd.connections, s.connections);
+  if (!cards || !lines || cards.changed.size + lines.changed.size > 6) return null;
+  // 自動スタイルの階層は変えない。親変更・子を持つカードの増減や内包の編集は全描画。
+  if (bd.nodes.some(n => n.collapsed) || s.nodes.some(n => n.collapsed)) return null;
+  const nested = n => n?.container || n?.contained;
+  const touchesContainer = id => nested(cards.old.get(id)) || nested(cards.next.get(id));
+  const parents = new Set(), moved = new Map();
+  // 1枚の独立トピックを枠に入れる／戻す場合。枠の中のDOMは親が生成する。
+  // 多段の内包や既存のツリーの組み替えは全描画のままにする。
+  const reparented = new Set(), containers = new Set();
+  const leaf = id => !bd.nodes.some(n => n.parent === id) && !s.nodes.some(n => n.parent === id);
+  for (const id of cards.changed) {
+    const old = cards.old.get(id), next = cards.next.get(id);
+    if (!old || !next || !!old.contained === !!next.contained) continue;
+    const outer = old.contained ? next : old, inner = old.contained ? old : next;
+    const root = inner.parent, before = cards.old.get(root), after = cards.next.get(root);
+    if (reparented.size || outer.parent || outer.container || inner.container || !leaf(id)
+        || !before || !after || before.contained || after.contained || before.parent || after.parent
+        || !(old.contained ? before : after).container
+        || [...bd.nodes, ...s.nodes].some(n => n.parent === root && n.id !== id)
+        || ![outer.x, outer.y, inner.x, inner.y].every(Number.isFinite)) return null;
+    const body = ({ x, y, parent, contained, ...rest }) => JSON.stringify(rest);
+    const frame = ({ container, _rw, _rh, ...rest }) => JSON.stringify(rest);
+    if (body(old) !== body(next) || frame(before) !== frame(after)) return null;
+    reparented.add(id);
+    containers.add(root);
+    parents.add(root);
+  }
+  for (const id of cards.changed) {
+    const old = cards.old.get(id), next = cards.next.get(id);
+    if (reparented.has(id) || containers.has(id)) continue;
+    if (touchesContainer(id)) return null;
+    if (!old || !next) {
+      if (bd.nodes.some(n => n.parent === id) || s.nodes.some(n => n.parent === id)) return null;
+      const parent = (old || next).parent;
+      if (parent) parents.add(parent);
+      continue;
+    }
+    if (old.parent !== next.parent) return null;
+    // 最初の子を追加した時の既定の展開方向も、親と新しい子だけに影響する。
+    if (!old.parent && old.structure !== next.structure && (!old.structure || !next.structure)
+        && ['mindmap', 'flowchart'].includes(old.structure || next.structure)
+        && !bd.nodes.some(n => n.parent === id && cards.next.has(n.id))
+        && !s.nodes.some(n => n.parent === id && cards.old.has(n.id))) {
+      const withoutStructure = ({ structure, ...rest }) => JSON.stringify(rest);
+      if (withoutStructure(old) === withoutStructure(next)) continue;
+    }
+    if (JSON.stringify({ ...old, x: next.x, y: next.y }) === JSON.stringify(next)) moved.set(id, next);
+    else if (JSON.stringify({ ...old, text: next.text, _rw: next._rw, _rh: next._rh }) !== JSON.stringify(next)) return null;
+  }
+  const unsupported = id => touchesContainer(id) && !reparented.has(id) && !containers.has(id);
+  for (const id of parents) if (!cards.old.has(id) || !cards.next.has(id) || unsupported(id)) return null;
+  for (const id of [...current.selectedNodeIds, ...s.selectedNodeIds,
+    ..._bdDirtyState.dirtyNodeIds, ..._bdDirtyState.dirtyMovedNodeIds]) if (unsupported(id)) return null;
+  for (const node of bd.nodes) {
+    if (cards.changed.has(node.id)) continue;
+    const parent = document.getElementById('bdn-' + node.id)?.parentNode;
+    if (node.contained) {
+      if (!cards.old.get(node.parent)?.container || !parent?.classList.contains('bd-inner-nodes')
+          || parent.parentNode !== document.getElementById('bdn-' + node.parent)) return null;
+    } else if (parent !== container) return null;
+  }
+  const connIds = new Set([...lines.changed, ...current.selectedConnIds, ...s.selectedConnIds]);
+  const previousEndpointPairs = [];
+  for (const c of bd.connections) {
+    if (lines.changed.has(c.id)) previousEndpointPairs.push({
+      fromKey: bdConnectionEndpointKey(c, 'from'), toKey: bdConnectionEndpointKey(c, 'to'),
+    });
+  }
+  for (const c of lines.items) {
+    // 自由線は描画側と同じく、カード指定がない端だけ座標を使う。
+    // IDがある端は、古い座標が残っていても参照切れを見逃さない。
+    if (c.from ? !cards.next.has(c.from) : !bdConnectionHasEndpoint(c, 'from')) return null;
+    if (c.to ? !cards.next.has(c.to) : !bdConnectionHasEndpoint(c, 'to')) return null;
+    if (cards.changed.has(c.from) || cards.changed.has(c.to) || parents.has(c.from) || parents.has(c.to)) connIds.add(c.id);
+  }
+  for (const id of connIds) {
+    for (const c of [lines.old.get(id), lines.next.get(id)]) {
+      if (c && (unsupported(c.from) || unsupported(c.to))) return null;
+    }
+  }
+  return { cards, lines, parents, reparented, moved, connIds, previousEndpointPairs, selected: current.selectedNodeIds, pan: pan ? current.camera : null };
+}
+
+// 追加・移動の直後に取り消したカードを、予約済みの描画が再度探して全描画へ戻らないようにする。
+function bdPruneMissingHistoryUpdates() {
+  if (_bdDirtyState.scopeKey !== bdCurrentDirtyScopeKey()) return;
+  const { dirtyNodeIds, dirtyMovedNodeIds } = _bdDirtyState;
+  if (!dirtyNodeIds.size && !dirtyMovedNodeIds.size) return;
+  const existing = new Set(bd.nodes.map(n => n.id));
+  for (const ids of [dirtyNodeIds, dirtyMovedNodeIds]) {
+    for (const id of ids) if (!existing.has(id)) ids.delete(id);
+  }
+}
+
+function bdRenderHistoryChanges(plan) {
+  const { cards, parents, moved, connIds, previousEndpointPairs, selected } = plan;
+  bdInvalidateConnectionRuntimeIndex();
+  bdPrepareDirtyScope();
+  if (plan.pan) {
+    bd.panX = plan.pan.panX;
+    bd.panY = plan.pan.panY;
+    bdTransform();
+  }
+  for (const id of cards.removed) bdRemoveNodeRender(id);
+  for (const id of plan.reparented) bdRemoveNodeRender(id);
+  const replaced = new Set(parents);
+  for (const id of cards.changed) {
+    if (!cards.next.has(id) || (plan.reparented.has(id) && cards.next.get(id).contained)) continue;
+    if (moved.has(id)) {
+      if (!bdUpdateNodePosition(cards.old.get(id))) return false;
+    } else replaced.add(id);
+  }
+  const ctx = replaced.size ? bdCreateRenderContext() : null;
+  for (const id of replaced) {
+    if (!bdReplaceNodeElement(id, { renderContext: ctx })) return false;
+  }
+  // 移動だけを戻す場合もドラッグ確定と同様、枠と線で同じ実体の寸法を共有する。
+  const measurements = moved.size && moved.size === cards.changed.size && connIds.size ? new Map() : undefined;
+  bdFlushDirtySelection({ dirtySelection: true, dirtySelectionIds: new Set([...selected, ...cards.changed]) }, replaced, measurements);
+  if (connIds.size) bdDrawConns({ connIds, previousEndpointPairs, reason: 'history', measurements });
+  if (replaced.size) bdFlushDirtyComments({ dirtyCommentNodeIds: replaced });
+  if (typeof bdInvalidateMinimapCache === 'function') bdInvalidateMinimapCache();
+  if (typeof bdUpdateMinimap === 'function') bdUpdateMinimap();
+  // 選択なし・同一カードの履歴操作にも、再選択時と同じ実体・表示内容の照合を通す。
+  const repeat = selected.length === bd.selected.size && (selected.length === 0
+    || (selected.length === 1 && bd.selected.has(selected[0])))
+    && !bd.selectedConnId && !bd.selectedConnIds?.size;
+  bdSyncBoardUi(undefined, repeat);
+  return true;
 }

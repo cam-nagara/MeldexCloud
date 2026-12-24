@@ -647,6 +647,27 @@
     updateFolderToolbarActions();
   }
 
+  // 作成直後の未編集の名前欄だけは、文字の履歴がないので直前の作成を戻せる。
+  // 一度でも入力したら、空に戻ってもブラウザの文字編集履歴を優先する。
+  function _folderBindCreateUndo(grid, path, entry) {
+    const input = document.activeElement;
+    if (!entry || !path || input?.tagName !== 'INPUT' || !grid?.contains(input)
+        || input.closest('.fv-item')?.dataset.path !== path) return;
+    const initial = input.value;
+    const onKey = event => {
+      if (event.defaultPrevented || event.isComposing || event.repeat || event.altKey || event.shiftKey
+          || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'z'
+          || input.value !== initial || typeof _historyGlobal === 'undefined'
+          || _historyGlobal.undo.at(-1) !== entry || typeof historyUndo !== 'function'
+          || (typeof _historyBusy !== 'undefined' && _historyBusy)) return;
+      event.preventDefault();
+      grid.focus({ preventScroll: true });
+      void historyUndo('');
+    };
+    input.addEventListener('keydown', onKey);
+    input.addEventListener('input', () => input.removeEventListener('keydown', onKey), { once: true });
+  }
+
   async function _folderToolbarCreate(type, requestedParent = _folderToolbarCurrentPath()) {
     const parent = typeof _outlinerCreateParentPath === 'function' ? _outlinerCreateParentPath(requestedParent, type) : requestedParent;
     const grid = _folderGridEl();
@@ -698,7 +719,7 @@
       };
       try {
         const renameStarted = sameSurface() && _folderOnSurface(surface, startRename);
-        if (sameSurface() && !renameStarted && parent !== requestedParent) {
+        if (sameSurface() && !renameStarted && (parent !== requestedParent || type === 'form-app')) {
           const label = parent.split(/[\\/]/).pop() || parent;
           if (surface) await window.GBSubPanel?.open({ type: 'folder', path: parent, label, state: { renamePath: node.path } });
           else await openFolder(label, parent, { renamePath: node.path });
@@ -706,7 +727,8 @@
         void _folderToolbarSyncTree([parent]).catch(error => console.warn('[Meldex] 作成後のツリー更新に失敗しました', error));
       } finally {
         // 一覧更新に失敗しても、実際に作れた項目を取り消せるようにする。
-        if (reservation) reservation.capture(pushHistory); else pushHistory();
+        const entry = reservation ? reservation.capture(pushHistory) : pushHistory();
+        _folderBindCreateUndo(grid, node.path, entry);
       }
       showStatus((node.type === 'folder' ? 'フォルダ' : 'ファイル') + 'を作成しました: ' + name);
     } catch (e) {
@@ -1091,6 +1113,7 @@
       return;
     }
     const topLevelTargets = _folderToolbarTopLevelItems(targets);
+    if (typeof _folderCancelPendingSelection === 'function') _folderCancelPendingSelection(topLevelTargets);
     const sourcePath = _folderToolbarCurrentPath();
     const sourceGrid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
     const selectedPaths = typeof _folderSelectedItems !== 'undefined'
@@ -1101,7 +1124,15 @@
       && global.MeldexStorageAdapter?.getProvider?.() === provider;
     const refresh = async () => {
       if (!sameStorage()) return false;
-      if (_folderToolbarCurrentPath() === sourcePath) return _folderToolbarRefresh();
+      if (_folderToolbarCurrentPath() === sourcePath) {
+        // 削除とその取り消しは、影響する親フォルダの子だけを一覧と並行して更新する。
+        const parents = new Set([sourcePath]);
+        for (const target of topLevelTargets) {
+          const path = _folderToolbarNormalizePath(target.path);
+          if (path.includes('/')) parents.add(path.slice(0, path.lastIndexOf('/')));
+        }
+        return _folderToolbarRefresh([], { treeFolders: [...parents] });
+      }
       if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged([sourcePath]);
       return false;
     };
@@ -1282,8 +1313,10 @@
     const trigger = folderToolbarElement('folder-layout-menu-btn');
     const label = trigger?.querySelector('.folder-layout-label');
     if (label && select) {
-      label.textContent = select.selectedOptions[0]?.textContent || '表示形式';
-      trigger.setAttribute('aria-label', '表示形式: ' + label.textContent);
+      // 同じ内容で書き直さない（書き直すたびに、表示の監視が一覧全体の取り直しとツールバーの測り直しを始める）。
+      const text = select.selectedOptions[0]?.textContent || '表示形式';
+      if (label.textContent !== text) label.textContent = text;
+      if (trigger.getAttribute('aria-label') !== '表示形式: ' + text) trigger.setAttribute('aria-label', '表示形式: ' + text);
     }
   }
 

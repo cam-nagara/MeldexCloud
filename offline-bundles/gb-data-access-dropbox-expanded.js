@@ -1336,8 +1336,7 @@
     if (parts.length === 1 && parts[0] === '制作管理') return true;
     if (parts.length === 2 && parts[0] === '制作管理' && parts[1] === 'シート') return true;
     if (parts.length === 3 && parts[0] === '制作管理' && parts[1] === 'シート' && parts[2]) return true;
-    return parts.length === 4 && parts[0] === '制作管理' && parts[1] === 'シート'
-      && parts[2] && (parts[3] === '_meldex_sheet.json' || parts[3] === `${parts[2]}.md`);
+    return !!internals._isProductionSheetSchemaFilePath(path);
   }
 
   function _rejectProductionStructureMutation(path, action = '変更') {
@@ -1904,6 +1903,15 @@
   // reject_non_entry_into_sheet と同じ規則をクラウド版へ配線するため、
   // fileopsハンドラ側（別IIFE）から internals 経由で呼べるように公開する。
   internals._databaseKind = _databaseKind;
+  // 旧形式のシート（定義ファイルを持たず、フォルダと同じ名前のノートの type で種類を示す）の種類を読む。
+  // ファイル操作側の「シートの中へ入れてよいか」の判定だけが使う（トピック以外を入れようとした時だけ読む）。
+  internals._legacyFolderNoteType = async (provider, folderPath) => {
+    const folder = _normalizeFolderPath(folderPath);
+    const name = _basename(folder);
+    if (!name) return '';
+    const parsed = await _readFrontmatterFile(provider, _joinPath(folder, name + '.md'), { optionalFile: true });
+    return String(parsed?.frontmatter?.type || '');
+  };
 
   // A folder's kind found from the listing is kept with the revisions of its
   // own files, so the next lookup reads only folders whose files changed.
@@ -3718,6 +3726,19 @@
     return _QUICK_MEMO_TARGET_CACHE_PREFIX + (hash >>> 0).toString(16);
   }
 
+  // クイックメモ用シートの定義を読む。本体は今の形式ではシート定義（_meldex_sheet.json）に目印を書くので
+  // そちらを先に見る。旧い形式（「シート名.md」の先頭の設定欄）の保存先も引き続き読む。
+  // 一覧（entries）は呼び出し側が既に取ったものを使い、定義ファイル1つだけを読む（無ければ null）。
+  async function _quickMemoSheetDefinition(provider, folder, noteName, entries) {
+    const has = name => entries.some(entry => entry.kind === 'file' && entry.name === name);
+    if (has(SHEET_SCHEMA_FILE)) {
+      const path = _joinPath(folder, SHEET_SCHEMA_FILE);
+      return _parseFrontmatter(await provider.readText(path), path).frontmatter;
+    }
+    if (has(noteName)) return _parseFrontmatter(await provider.readText(_joinPath(folder, noteName))).frontmatter;
+    return null;
+  }
+
   async function _validateQuickMemoTarget(provider, roots, cached) {
     const path = String(cached?.quick_memo_folder || '');
     const root = _quickMemoRootForPath(path, roots);
@@ -3725,9 +3746,8 @@
     try {
       const noteName = _quickMemoFolderName(path, roots) + '.md';
       const entries = await provider.listEntries(path);
-      if (!entries.some(entry => entry.kind === 'file' && entry.name === noteName)) return null;
-      const fm = _parseFrontmatter(await provider.readText(_joinPath(path, noteName))).frontmatter;
-      if (fm.type !== 'settings-db' || fm.meldex_registry !== 'quick-memo-v1') return null;
+      const fm = await _quickMemoSheetDefinition(provider, path, noteName, entries);
+      if (!fm || fm.type !== 'settings-db' || fm.meldex_registry !== 'quick-memo-v1') return null;
       return { quick_memo_folder: path, display_path: _quickMemoDisplayPath(path, root) };
     } catch (error) {
       // "Missing" is the only reason to try a different sheet. Permissions,
@@ -3784,10 +3804,9 @@
       // 読取失敗を「存在しない」に置き換えると、別の保存先を選んでしまう。
       const entries = await provider.listEntries(folder);
       const noteName = _quickMemoFolderName(folder, roots) + '.md';
-      const note = entries.find(entry => entry.name === noteName && entry.kind === 'file');
       let isSheet = false;
-      if (note) {
-        const fm = _parseFrontmatter(await provider.readText(_joinPath(folder, noteName))).frontmatter;
+      const fm = await _quickMemoSheetDefinition(provider, folder, noteName, entries);
+      if (fm) {
         isSheet = fm.type === 'settings-db';
         if (isSheet && fm.meldex_registry === 'quick-memo-v1') marked.push(folder);
         else if (isSheet && _quickMemoFolderName(folder, roots) === 'クイックメモ') legacy.push(folder);
@@ -3873,8 +3892,15 @@
     if (file && (!/\.md$/i.test(path) || _basename(path) === name + '.md' || /^[._]/.test(_basename(path)))) {
       throw Object.assign(new Error('クイックメモの保存先が不正です'), { status: 400 });
     }
-    const note = _joinPath(folder, name + '.md');
-    const fm = _parseFrontmatter(await provider.readText(note)).frontmatter;
+    // 今の形式のシート定義を先に読み、無い時だけ旧い「シート名.md」を読む（「無い」以外の失敗はそのまま返す）。
+    const schemaPath = _joinPath(folder, SHEET_SCHEMA_FILE);
+    let fm = null;
+    try { fm = _parseFrontmatter(await provider.readText(schemaPath), schemaPath).frontmatter; }
+    catch (error) {
+      if (!(error?.status === 404 || error?.name === 'NotFoundError'
+          || /^(?:not_found|path\/not_found)(?:\/|$)/.test(String(error?.code || error?.message || '')))) throw error;
+      fm = _parseFrontmatter(await provider.readText(_joinPath(folder, name + '.md'))).frontmatter;
+    }
     if (fm.type !== 'settings-db') throw new Error('保存先のシートを確認できません');
     return { path, folder, name, frontmatter: fm };
   }
@@ -8414,12 +8440,94 @@
       reverted.code = 'replace_batch_reverted';
       throw reverted;
     }
+    const restoreId = _cloudStashReplaceBatchRestore(committed.map(entry => ({
+      path: entry.plan.path, before: entry.plan.originalBytes, after: entry.plan.nextBytes, revision: entry.committedRevision,
+    })));
     return {
       ok: true,
       count: changed.reduce((sum, plan) => sum + plan.count, 0),
       file_count: changed.length,
       reverted: false,
+      // 取り消し・やり直し用。控えが大きすぎて持てない時は空。
+      restore_id: restoreId,
+      files: committed.map(entry => ({ path: entry.plan.path })),
     };
+  }
+
+  // 一括置換の取り消し・やり直し用の控え（置換前後の内容と、書いた直後の世代）。画面の履歴と同じく
+  // この画面を開いている間だけ持つ。件数と合計サイズに上限を置き、古いものから捨てる。
+  const _cloudReplaceBatchRestoreStash = new Map();
+  function _cloudStashReplaceBatchRestore(files) {
+    const sizeOf = bytes => Number(bytes?.byteLength ?? bytes?.length ?? 0);
+    const size = files.reduce((sum, item) => sum + sizeOf(item.before) + sizeOf(item.after), 0);
+    if (!files.length || size > 64 * 1024 * 1024) return '';
+    const id = (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2)).replace(/-/g, '');
+    _cloudReplaceBatchRestoreStash.set(id, { files, state: 'applied', size });
+    let total = 0;
+    _cloudReplaceBatchRestoreStash.forEach(entry => { total += entry.size; });
+    while (_cloudReplaceBatchRestoreStash.size > 8 || total > 64 * 1024 * 1024) {
+      const oldest = _cloudReplaceBatchRestoreStash.keys().next().value;
+      total -= _cloudReplaceBatchRestoreStash.get(oldest).size;
+      _cloudReplaceBatchRestoreStash.delete(oldest);
+    }
+    return id;
+  }
+
+  // 置換が書いた直後の世代のままのファイルだけを条件付きで書き戻す。他で更新されていれば、その書き込みは
+  // 断られるので、書き戻した分を元へ戻して全体を失敗にする（一部だけ戻した状態を成功として返さない）。
+  async function _cloudReplaceBatchRestore(provider, body) {
+    const restoreId = String(body?.restore_id || '').trim();
+    const direction = String(body?.direction || 'undo').trim();
+    if (direction !== 'undo' && direction !== 'redo') throw Object.assign(new Error('direction は undo か redo です'), { status: 400 });
+    const entry = _cloudReplaceBatchRestoreStash.get(restoreId);
+    if (!entry) {
+      throw Object.assign(new Error('一括置換の取り消し用の控えが残っていません。各ファイルの版の履歴から戻してください'),
+        { status: 410, code: 'replace_batch_restore_expired' });
+    }
+    if (entry.state !== (direction === 'undo' ? 'applied' : 'undone')) {
+      throw Object.assign(new Error('一括置換は既に' + (direction === 'undo' ? '取り消し済みです' : 'やり直し済みです')), { status: 409 });
+    }
+    const sourceKey = direction === 'undo' ? 'after' : 'before';
+    const targetKey = direction === 'undo' ? 'before' : 'after';
+    const committed = [];
+    try {
+      for (const item of entry.files) {
+        const saved = await provider.uploadBytesConditional(item.path, item[targetKey], item.revision);
+        const revision = String(saved?.revision || saved?.rev || '').trim();
+        if (!revision) throw Object.assign(new Error('書き戻し後の世代を確認できません'), { status: 503, code: 'strict_cas_unavailable' });
+        committed.push({ item, revision });
+      }
+    } catch (error) {
+      const compensationFailures = [];
+      for (const done of [...committed].reverse()) {
+        try {
+          const back = await provider.uploadBytesConditional(done.item.path, done.item[sourceKey], done.revision);
+          const backRevision = String(back?.revision || back?.rev || '').trim();
+          if (!backRevision) throw new Error('元へ戻した後の世代を確認できません');
+          done.item.revision = backRevision;
+        } catch (rollbackError) {
+          compensationFailures.push({ path: done.item.path, error: String(rollbackError?.message || rollbackError) });
+        }
+      }
+      if (compensationFailures.length) {
+        _cloudReplaceBatchRestoreStash.delete(restoreId);
+        const failed = new Error('一括置換の書き戻しを元へ戻せませんでした。対象ファイルを再読込してください');
+        failed.status = 500;
+        failed.code = 'replace_batch_compensation_failed';
+        failed.failures = compensationFailures;
+        throw failed;
+      }
+      const conflict = Number(error?.status || 0) === 409 || Number(error?.status || 0) === 412;
+      const reverted = new Error(conflict
+        ? '置換の後に更新されたファイルがあるため、一括では戻せません（変更は元に戻しました）'
+        : '一括置換の書き戻しは完了できなかったため、変更済みファイルを元に戻しました');
+      reverted.status = Number(error?.status || 500);
+      reverted.code = conflict ? 'replace_batch_restore_conflict' : 'replace_batch_reverted';
+      throw reverted;
+    }
+    committed.forEach(done => { done.item.revision = done.revision; });
+    entry.state = direction === 'undo' ? 'undone' : 'applied';
+    return { ok: true, file_count: entry.files.length, direction, files: entry.files.map(item => ({ path: item.path })) };
   }
 
   // ふりがな列の対象。rubyBaseProp があれば、その列の値の読み（無ければトピック名の読み）。
@@ -9059,6 +9167,7 @@
     if (pathname === '/search' && method === 'GET') return _cloudSearch(await _requirePwaProvider('read'), url);
     if (pathname === '/replace' && method === 'PUT') return _cloudReplace(await _requirePwaProvider('readwrite'), body || {});
     if (pathname === '/replace-batch' && method === 'PUT') return _cloudReplaceBatch(await _requirePwaProvider('readwrite'), body || {});
+    if (pathname === '/replace-batch/restore' && method === 'PUT') return _cloudReplaceBatchRestore(await _requirePwaProvider('readwrite'), body || {});
     if (pathname === '/link-dict' && method === 'GET') return _cloudLinkDict(await _requirePwaProvider('read'), url);
     // ルビの読み取得。デスクトップ版の /api/ruby と同じく、リンク辞書が集めた
     // 「ふりがな」系プロパティから引く（外部の日本語解析は使わない）。

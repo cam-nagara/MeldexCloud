@@ -251,6 +251,7 @@
       opts.initialSnapshot = reusableFirstPage(path, [query.sort, query.order, query.q, query.kinds].join('\n'), probe);
     }
     if (context.resetScroll) opts.resetScrollTop = true;
+    if (context.restoreScrollTop > 0) opts.restoreScrollTop = context.restoreScrollTop;
     if (Array.isArray(context.selectedPaths)) opts.preserveSelectedPaths = context.selectedPaths;
     render(opts);
     await whenWindowLoaded();
@@ -915,7 +916,13 @@
     bind(container);
     publishItems(st);
     layout(st);
-    if (options.resetScrollTop || queryChanged) container.scrollTop = 0;
+    // 子フォルダから戻った時は、離れた時の位置へ戻す（開き直しなので、絞り込みはそのフォルダの設定のまま）
+    if (options.restoreScrollTop > 0) {
+      sizeSpacers(st); container.scrollTop = options.restoreScrollTop;
+      // 件数がまだ分からず届かなかった時は、件数が分かった最初の描画で戻す
+      st.pendingScrollTop = container.scrollTop < options.restoreScrollTop - 1 ? options.restoreScrollTop : 0;
+    }
+    else if (options.resetScrollTop || queryChanged) container.scrollTop = 0;
     else if (previousMode !== st.mode && anchorIndex > 0) { sizeSpacers(st); scrollToIndex(st, anchorIndex, 'start'); }
     else { sizeSpacers(st); container.scrollTop = previousScroll; }
     updateCount(st);
@@ -955,10 +962,12 @@
         const st = stateByContainer.get(container);
         if (!live(st) || !active()) return;
         const width = container.clientWidth, height = container.clientHeight;
+        // タブの退避中は幅が0になる。直前の表示幅を保ち、同じ幅へ戻る時に
+        // 全カードを作り直したり、行の途中のスクロールを行頭へ寄せたりしない。
+        if (width <= 0) return;
         if (width === lastWidth && height === lastHeight) return;
         const widthChanged = width !== lastWidth;
         lastWidth = width; lastHeight = height;
-        if (width <= 0) return;
         if (widthChanged) relayout();
         else { st.m.viewH = height; queueSync(st); }
       }).observe(container);
@@ -1041,6 +1050,12 @@
     const container = st.container;
     const total = count(st);
     const overscan = st.mode === 'list' ? 12 : 3;
+    if (st.pendingScrollTop > 0 && total > 0) {
+      // 見える範囲を決める前に全体の高さを確保して位置を戻す（先頭の行を一度描いてから飛ばない）
+      setSpacer(st.bottom, Math.ceil(total / m.cols), m);
+      container.scrollTop = st.pendingScrollTop;
+      st.pendingScrollTop = 0;
+    }
     const y = Math.max(0, container.scrollTop - m.padTop);
     const firstRow = Math.max(0, Math.floor(y / m.pitch) - overscan);
     const lastRow = Math.ceil((y + (container.clientHeight || m.viewH)) / m.pitch) + overscan;

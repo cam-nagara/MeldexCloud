@@ -444,7 +444,7 @@
     await Promise.all([run(this._loadShifts), run(this._loadEvents), run(this._loadCalendars)]);
     this._shiftMutationStateUnknown = false;
     if (options.renderCalendarList !== false) this._renderCalendarList?.();
-    this._render?.();
+    if (options.render !== false) this._render?.();
   };
 
   CalendarComponent.prototype._reconcileShiftMutationAfterError = async function(id, operation, expected = {}) {

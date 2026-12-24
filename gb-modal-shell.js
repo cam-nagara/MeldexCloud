@@ -30,6 +30,8 @@
       // 進捗はダイアログ外でも確認・中止できる最前面の予約レイヤー。
       // これを基準にすると新しいダイアログが進捗を覆い、z-indexも上限へ張り付く。
       if (node.closest('.meldex-operation-tray')) continue;
+      // エラー通知も同じ予約レイヤー。基準にするとダイアログが通知を覆い、通知のボタンを押せなくなる。
+      if (node.closest('#meldex-error-support-notice')) continue;
       const rect = node.getBoundingClientRect();
       const style = getComputedStyle(node);
       if (!rect.width || !rect.height || style.display === 'none' || style.visibility === 'hidden') continue;

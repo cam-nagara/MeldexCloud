@@ -19,10 +19,11 @@ function _bdCanUseBoardDetailTabs() {
     && typeof switchDetailTab === 'function';
 }
 
-function _bdEnsureBoardFileStyleTab() {
+function _bdEnsureBoardFileStyleTab(leaving = false) {
   if (typeof showFileStyleTab === 'function') showFileStyleTab(true);
   const el = typeof document !== 'undefined' ? document.getElementById?.('detail-tab-file-style') : null;
-  if (el?.hidden) {
+  // 選択でこれから隠すテーマ欄は、次に開くときに最新のボードから組み立てる。
+  if (el && (el.hidden || leaving)) {
     el.dataset.fileStyleContext = 'board';
     el._bdBoardFileStyleRefreshPending = true;
     return;
@@ -64,7 +65,8 @@ function _bdSetNodeDetailTabs(node, cardHtml, options = {}) {
   if (typeof showDbTabs === 'function') showDbTabs(false);
   if (typeof showBoardTabs === 'function') showBoardTabs({ card: true, line: false, cardStyle: true, lineStyle: true, depthStyle: true, groupStyle: true });
   window.MeldexBoardInfoPanel?.render?.(node);
-  _bdEnsureBoardFileStyleTab();
+  _bdEnsureBoardFileStyleTab(options.activate === true && !_bdSuppressDetailTabForceActivate
+    && typeof switchDetailTab === 'function');
   _bdEnsureBoardStyleManagerTabs();
   // 選択操作時は必ず「カード」タブへ移動する。スタイル編集などの内部再描画では
   // ユーザーが開いている file-style / backlinks / board-note / スタイル管理タブを維持する。
@@ -88,7 +90,8 @@ function _bdSetConnDetailTab(connHtml, options = {}) {
   if (typeof showDbTabs === 'function') showDbTabs(false);
   if (typeof showBoardTabs === 'function') showBoardTabs({ card: false, line: true, cardStyle: true, lineStyle: true, depthStyle: true, groupStyle: true });
   window.MeldexBoardInfoPanel?.render?.(null);
-  _bdEnsureBoardFileStyleTab();
+  _bdEnsureBoardFileStyleTab(options.activate === true && !_bdSuppressDetailTabForceActivate
+    && typeof switchDetailTab === 'function');
   _bdEnsureBoardStyleManagerTabs();
   const nextTab = (options.activate === true && !_bdSuppressDetailTabForceActivate)
     ? 'board-line'
@@ -168,7 +171,10 @@ if (typeof document !== 'undefined' && !window.__bdGroupTabRefreshBound) {
       if (!el?._bdBoardFileStyleRefreshPending || el.hidden || el.dataset?.fileStyleContext !== 'board'
           || typeof renderFileStyleTab !== 'function') return;
       if (typeof _bdHasActiveBoardCanvas === 'function' && !_bdHasActiveBoardCanvas()) return;
-      renderFileStyleTab('board');
+      // 選択解除で戻るときだけ、前回のテーマ欄と表示条件が同一なら実体を保つ。
+      const unchanged = typeof _bdHasSameSelectionView === 'function' && !bd.selected.size
+        && !bd.selectedConnId && !bd.selectedConnIds?.size && _bdHasSameSelectionView(null, true);
+      if (!unchanged) renderFileStyleTab('board');
       el._bdBoardFileStyleRefreshPending = false;
       return;
     }
@@ -439,9 +445,14 @@ function _bdBindSelectionDetailPanel() {
 function _bdUpdateNodeFromField(node, field, value) {
   switch (field) {
     case 'text': {
-      const beforeText = node.text;
+      const beforeText = node.text, beforeFormat = node.textFormat;
       node.text = value || '';
-      void bdPersistEditedNodeText(node, beforeText);
+      if (beforeFormat) {
+        const format = bdRebaseTextFormat(beforeFormat, beforeText, node.text);
+        if (format) node.textFormat = format;
+        else delete node.textFormat;
+      }
+      void bdPersistEditedNodeText(node, beforeText, undefined, beforeFormat);
       break;
     }
     case 'link':
@@ -795,6 +806,7 @@ function _bdBindNodeDetailPanel(nodeId) {
           // 既存カード選択時は「標準幅」(新規カードの初期幅) は無関係なので非表示
           hideDefaultWidth: true,
           hideFontFamily: true,
+          deferFormatPopup: true,
         });
       }
     }

@@ -67,8 +67,11 @@
     if (window.GBSubPanel?.flush) {
       if (await window.GBSubPanel.flush() === false) return false;
     } else if (await window.GBEditorHost?.flushSurface?.('subpanel') === false) return false;
+    const previous = GBLayout.activePane;
     GBLayout.setNodeCollapsed(dock.id, true);
-    window.GBEditorHost?.returnToMain?.();
+    // 折り畳み中にメインへ同期切替済みなら、同じシートの表示同期を繰り返さない。
+    const activatedPaneId = previous !== GBLayout.activePane ? GBLayout.activePane : null;
+    window.GBEditorHost?.returnToMain?.({ activatedPaneId });
     return true;
   }
   window.GBIndependentSubpanel = { ensure, open, close, isOpen: () => !!current() && !current().collapsed,

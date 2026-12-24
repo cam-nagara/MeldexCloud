@@ -33,8 +33,8 @@ function _buildRelationMapEntry(data) {
   const entities = data?.entities || {};
   const idToName = {};
   const nameToId = {};
-  for (const [name, props] of Object.entries(entities)) {
-    const id = props._id || name;
+  for (const name of Object.keys(entities)) {
+    const id = entities[name]._id || name;
     idToName[id] = name;
     nameToId[name] = id;
   }
@@ -43,7 +43,11 @@ function _buildRelationMapEntry(data) {
 
 function _setRelationMapCache(relationDbPath, data) {
   if (!relationDbPath || !data) return null;
-  if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(relationDbPath, data);
+  // 開いた直後のシート自身は、呼び出し側が経路を付け終えた印（1回限り）を付けている。
+  // 3万行で同じ全件の走査をもう一度しない。
+  const stamped = data._dbPathsStampedFor === relationDbPath;
+  if (stamped) delete data._dbPathsStampedFor;
+  if (!stamped && typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(relationDbPath, data);
   const entry = _buildRelationMapEntry(data);
   _relationCache[relationDbPath] = entry;
   return entry;
@@ -162,7 +166,10 @@ async function _resolveRelationName(idOrName, relationDbPath) {
 
 async function _preloadRelationMapsForDb(dbPath, pivotData, ctx) {
   if (!dbPath) return;
-  if (pivotData?.entities) _setRelationMapCache(dbPath, pivotData);
+  // 大きなシートを開く処理は、このシート自身の関連マップを先に作り終えている（1回限りの印）。作り直さない。
+  const primed = pivotData?._dbRelationMapPrimedFor === dbPath && !!_getCachedRelationMap(dbPath);
+  if (pivotData?._dbRelationMapPrimedFor) delete pivotData._dbRelationMapPrimedFor;
+  if (pivotData?.entities && !primed) _setRelationMapCache(dbPath, pivotData);
   const propTypes = getPropertyTypes(dbPath, ctx);
   // M-026: 参照先シートの番号（relationDbId）を先に引く（覚えていれば照会しない）。移動後も今の場所を先読みする。
   if (typeof _dbPrimeRelationTargetIds === 'function') {

@@ -172,7 +172,23 @@ function _bdNormalizePathType(value, fallback) {
 const BD_STYLE_FONTMAP_ID = 'bd-style-fontmap';
 let _bdStyleFontMapRaf = 0;
 
+// ボードは非表示タブも先に組み立てる。保存済みの書体はその場で表示し、
+// OS の一覧はスタイルタブを開いた時に取得する。失敗時はフォーカスでも再試行。
+document.addEventListener('meldex:detail-tab-switched', event => {
+  const tab = event.detail?.tab;
+  if (!['board-card-style', 'board-line-style', 'board-depth-style'].includes(tab)) return;
+  if (document.getElementById('detail-tab-' + tab)?.querySelector('select.bd-font-family-select')) {
+    window.MeldexFontCatalog?.ensureLoaded?.();
+  }
+});
+document.addEventListener('focusin', event => {
+  if (event.target?.matches?.('select.bd-font-family-select')) window.MeldexFontCatalog?.ensureLoaded?.();
+});
+
 function _bdFontFamilyOptions(currentValue) {
+  if (window.MeldexFontCatalog?.getCachedFontFamilyOptionItems) {
+    return window.MeldexFontCatalog.getCachedFontFamilyOptionItems(currentValue);
+  }
   if (typeof getFontFamilyOptionItems === 'function') return getFontFamilyOptionItems(currentValue);
   return [{ v: '', l: '共通フォント', style: 'font-family:inherit;' }];
 }
@@ -933,38 +949,38 @@ function _bdBuildStyleFields(container, kind, style, onChange, options) {
   }
 
   if (kind === 'card') {
-    // --- Row 1: 色 + 書式 + サイズ ---
-    // 並び順: 背景色 → 背景不透明度 → 枠線色 → 枠線不透明度 → 文字色 → 文字フチ色。
-    // 文字色・文字フチ色スウォッチは背景を bgColor に揃え、実際の見え方をプレビュー。
-    const row1 = fmt.makeRow({ wrap: true });
-    row1.appendChild(tag('bgColor')(fmt.makeSwatchBg({ title: '背景色', color: _bdColorWithOpacity(style.bgColor || '', style.bgOpacity), onPick: (c) => setField('bgColor', c) })));
-    row1.appendChild(tag('borderColor')(fmt.makeSwatchBg({ title: '枠線色', color: _bdColorWithOpacity(style.borderColor || '', style.borderOpacity), onPick: (c) => setField('borderColor', c) })));
-    row1.appendChild(tag('textColor')(fmt.makeSwatchText({ title: '文字色', color: style.textColor || '', iconName: 'type', bgColor: style.bgColor || '', onPick: (c) => setField('textColor', c) })));
-    row1.appendChild(tag('textStrokeColor')(fmt.makeSwatchText({ title: '文字フチ色', color: style.textStrokeColor || '', iconName: 'typeOutline', bgColor: style.bgColor || '', onPick: (c) => setField('textStrokeColor', c) })));
-    row1.appendChild(tag('fontBold')(fmt.makeToggle({ html: '<b>B</b>', title: '太字', active: !!style.fontBold, onToggle: (on) => setField('fontBold', on) })));
-    row1.appendChild(tag('fontItalic')(fmt.makeToggle({ html: '<i>I</i>', title: '斜体', active: !!style.fontItalic, onToggle: (on) => setField('fontItalic', on) })));
-    const fontSizeInp = fmt.makeNumInput({ title: '文字サイズ', value: style.fontSize, min: 8, max: 72, onChange: (v) => setField('fontSize', v == null ? '' : v) });
-    tag('fontSize')(fontSizeInp);
-    row1.appendChild(fmt.makeGroup([fmt.makeLabel('文字'), fontSizeInp, fmt.makeLabel('px')]));
-    if (showFontFamily) {
-      const fontFamilySel = fmt.makeSelect({ opts: _bdFontFamilyOptions(style.fontFamily), value: _bdNormalizeFontFamily(style.fontFamily), onChange: (v) => setField('fontFamily', v) });
-      fontFamilySel.classList.add('bd-font-family-select');
-      tag('fontFamily')(fontFamilySel);
-      row1.appendChild(fmt.makeGroup([fmt.makeLabel('フォント'), fontFamilySel]));
-    }
-    container.appendChild(row1);
-
-    // --- Row 2: カード固有 (フチ幅 / 枠線 / [標準幅] / 形状 / [角丸]) ---
-    //   - 標準幅: 新規カード作成時の初期幅に使われる。選択済みの既存カードには無意味なので
-    //     hideDefaultWidth=true のとき非表示 (既存カード選択時の詳細パネル用途)。
-    //   - 角丸: 矩形 (rect) のとき以外は形状が独自に輪郭を決めるため無意味。rect のときだけ表示。
+    // 個別トピックの非表示欄は、書式を初めて開く時に同じ操作部と編集先で組み立てる。
+    const deferFormat = options?.deferFormatPopup === true && typeof openFormatPopup === 'function';
+    const addFormatFields = (row1, row2) => {
+      row1.appendChild(tag('bgColor')(fmt.makeSwatchBg({ title: '背景色', color: _bdColorWithOpacity(style.bgColor || '', style.bgOpacity), onPick: (c) => setField('bgColor', c) })));
+      row1.appendChild(tag('borderColor')(fmt.makeSwatchBg({ title: '枠線色', color: _bdColorWithOpacity(style.borderColor || '', style.borderOpacity), onPick: (c) => setField('borderColor', c) })));
+      row1.appendChild(tag('textColor')(fmt.makeSwatchText({ title: '文字色', color: style.textColor || '', iconName: 'type', bgColor: style.bgColor || '', onPick: (c) => setField('textColor', c) })));
+      row1.appendChild(tag('textStrokeColor')(fmt.makeSwatchText({ title: '文字フチ色', color: style.textStrokeColor || '', iconName: 'typeOutline', bgColor: style.bgColor || '', onPick: (c) => setField('textStrokeColor', c) })));
+      row1.appendChild(tag('fontBold')(fmt.makeToggle({ html: '<b>B</b>', title: '太字', active: !!style.fontBold, onToggle: (on) => setField('fontBold', on) })));
+      row1.appendChild(tag('fontItalic')(fmt.makeToggle({ html: '<i>I</i>', title: '斜体', active: !!style.fontItalic, onToggle: (on) => setField('fontItalic', on) })));
+      const fontSizeInp = fmt.makeNumInput({ title: '文字サイズ', value: style.fontSize, min: 8, max: 72, onChange: (v) => setField('fontSize', v == null ? '' : v) });
+      tag('fontSize')(fontSizeInp);
+      row1.appendChild(fmt.makeGroup([fmt.makeLabel('文字'), fontSizeInp, fmt.makeLabel('px')]));
+      if (showFontFamily) {
+        const fontFamilySel = fmt.makeSelect({ opts: _bdFontFamilyOptions(style.fontFamily), value: _bdNormalizeFontFamily(style.fontFamily), onChange: (v) => setField('fontFamily', v) });
+        fontFamilySel.classList.add('bd-font-family-select');
+        tag('fontFamily')(fontFamilySel);
+        row1.appendChild(fmt.makeGroup([fmt.makeLabel('フォント'), fontFamilySel]));
+      }
+      const tswInp = fmt.makeNumInput({ title: '文字フチ幅', value: style.textStrokeWidth || 0, min: 0, max: 12, onChange: (v) => setField('textStrokeWidth', v == null ? 0 : v) });
+      tag('textStrokeWidth')(tswInp);
+      row2.appendChild(fmt.makeGroup([fmt.makeLabel('フチ幅'), tswInp, fmt.makeLabel('px')]));
+      const bwInp = fmt.makeNumInput({ title: '枠線太さ', value: style.borderWidth, min: 0, max: 20, onChange: (v) => setField('borderWidth', v == null ? 0 : v) });
+      tag('borderWidth')(bwInp);
+      row2.appendChild(fmt.makeGroup([fmt.makeLabel('枠線'), bwInp, fmt.makeLabel('px')]));
+    };
     const row2 = fmt.makeRow({ wrap: true });
-    const tswInp = fmt.makeNumInput({ title: '文字フチ幅', value: style.textStrokeWidth || 0, min: 0, max: 12, onChange: (v) => setField('textStrokeWidth', v == null ? 0 : v) });
-    tag('textStrokeWidth')(tswInp);
-    row2.appendChild(fmt.makeGroup([fmt.makeLabel('フチ幅'), tswInp, fmt.makeLabel('px')]));
-    const bwInp = fmt.makeNumInput({ title: '枠線太さ', value: style.borderWidth, min: 0, max: 20, onChange: (v) => setField('borderWidth', v == null ? 0 : v) });
-    tag('borderWidth')(bwInp);
-    row2.appendChild(fmt.makeGroup([fmt.makeLabel('枠線'), bwInp, fmt.makeLabel('px')]));
+    if (!deferFormat) {
+      const row1 = fmt.makeRow({ wrap: true });
+      addFormatFields(row1, row2);
+      container.appendChild(row1);
+    }
+    // 標準幅は新規作成用のみ。形状と角丸（矩形用）は常時表示する。
     if (!(options && options.hideDefaultWidth)) {
       const wInp = fmt.makeNumInput({ title: '標準幅', value: style.width || 160, min: 40, max: 600, onChange: (v) => setField('width', v == null ? 160 : v), width: 76 });
       tag('width')(wInp);

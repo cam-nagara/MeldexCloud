@@ -228,11 +228,40 @@ function _sn2LegacySnapshotText(editor) {
   return JSON.stringify(data);
 }
 
+// 新規タイプ・キャラの初期書式は既存の行や管理表には表示しない。
+// 行の控えをそのまま比較し、残りも初期書式と保存印以外が一致した場合だけ差し替える。
+function _sn2RestoreStyleDefaults(doc, current, target) {
+  if (!(current instanceof _Sn2HistorySnapshot) || !(target instanceof _Sn2HistorySnapshot)
+      || (current.prefix === target.prefix && current.suffix === target.suffix)
+      || current.rows.length !== target.rows.length || current.rows.length !== doc.rows.length) return false;
+  for (let i = 0; i < current.rows.length; i++) {
+    if (current.rows[i] !== target.rows[i]) return false;
+  }
+  const head = snap => JSON.parse(snap.prefix + '[]' + snap.suffix);
+  const before = head(current);
+  const after = head(target);
+  const keys = ['defaultType', 'defaultCharacterStyle'];
+  const changed = keys.filter(key => JSON.stringify(before.editor[key]) !== JSON.stringify(after.editor[key]));
+  if (!changed.length) return false;
+  const apply = editor => {
+    for (const key of changed) {
+      if (Object.hasOwn(after.editor, key)) editor[key] = after.editor[key];
+      else delete editor[key];
+    }
+  };
+  apply(before.editor);
+  for (const data of [before, after]) {
+    if (data.meldex) delete data.meldex.save_stamp;
+  }
+  if (_sn2HistoryValueKey(before) !== _sn2HistoryValueKey(after)) return false;
+  apply(doc.editor);
+  return true;
+}
+
 // 行だけが違う控えへ戻す時は、変わった行だけを作り直す（全文の解析と全行の比較をしない）。
 // 行以外（タイプ・キャラ・表示設定など）が1文字でも違う時は null を返し、従来の全体復元へ任せる。
-function _sn2RowsOnlyRestoreData(editor, target) {
+function _sn2RowsOnlyRestoreData(editor, target, current) {
   if (!(target instanceof _Sn2HistorySnapshot) || typeof createScriptNoteDoc !== 'function') return null;
-  const current = _sn2TakeHistorySnapshot(editor);
   if (!(current instanceof _Sn2HistorySnapshot)
       || current.prefix !== target.prefix || current.suffix !== target.suffix) return null;
   const liveRows = editor.doc.rows;
@@ -335,8 +364,17 @@ Object.assign(ScriptNoteEditor.prototype, {
       // 復元後も残すと、切断済みオブジェクトへの変更が保存されずに消える。
       if (typeof closeAllPalettePopups === 'function') closeAllPalettePopups();
       if (typeof closeAllFormatPopups === 'function') closeAllFormatPopups();
-      // 行だけが違う控えは、変わった行だけを作り直して戻す。それ以外は全文から作り直す。
-      const rowsOnlyData = _sn2RowsOnlyRestoreData(this, snap);
+      // 現在の控えを初期書式だけの復元と、行だけの復元の判定で共用する。
+      const current = snap instanceof _Sn2HistorySnapshot ? _sn2TakeHistorySnapshot(this) : null;
+      if (_sn2RestoreStyleDefaults(this.doc, current, snap)) {
+        // 入力中のセル、選択範囲、スクロール位置も DOM ごと保持する。
+        this._dirty = true;
+        this._scheduleSave();
+        this._lastPushedSnap = _sn2TakeHistorySnapshot(this);
+        window.dispatchEvent(new CustomEvent('meldex:scriptnote-history-restored', { detail: { editor: this } }));
+        return true;
+      }
+      const rowsOnlyData = _sn2RowsOnlyRestoreData(this, snap, current);
       const data = rowsOnlyData || createScriptNoteDoc(JSON.parse(snap));
       const rowsOnly = !!rowsOnlyData || _sn2HistoryLayoutKey(this.doc) === _sn2HistoryLayoutKey(data);
       const withoutIcons = !rowsOnly ? _sn2HistoryWithoutColumnIconsKey(this.doc) : null;

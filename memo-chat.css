@@ -256,6 +256,7 @@ button { font: inherit; color: inherit; }
 
 /* 入力欄 */
 .mc-composer {
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
@@ -263,6 +264,27 @@ button { font: inherit; color: inherit; }
   padding: 6px 8px max(8px, env(safe-area-inset-bottom));
   background: var(--mc-panel);
   border-top: 1px solid var(--mc-border);
+}
+.meldex-drop-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 2147483646;
+  pointer-events: none;
+  contain: layout style paint;
+  will-change: transform;
+  box-sizing: border-box;
+  max-width: min(240px, calc(100vw - 8px));
+  padding: 4px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.35;
+  background: var(--mc-accent);
+  color: var(--ui-accent-contrast, white);
+  opacity: .88;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 .mc-composer.is-drop-target { outline: 2px dashed var(--mc-accent); outline-offset: -4px; }
 .mc-composer-tags { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -314,6 +336,33 @@ button { font: inherit; color: inherit; }
   background: var(--mc-bg);
   touch-action: none;
 }
+/* 手書きのカーソルを描画面に重ね、表示時に入力欄や会話を押し上げない。 */
+.qm-brush-cursor {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  border: 1px solid rgb(255 255 255 / 90%);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 65%), inset 0 0 0 1px rgb(0 0 0 / 35%);
+  pointer-events: none;
+  will-change: transform;
+}
+.qm-brush-cursor[hidden] { display: none; }
+.qm-brush-cursor::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 2px;
+  margin: -1px 0 0 -1px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 90%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 65%);
+}
+.qm-brush-cursor[data-tool="eraser"] { border-style: dashed; }
+.qm-brush-cursor[data-tool="resize"] { border-color: var(--mc-accent); }
 .mc-voice { display: flex; align-items: center; gap: 8px; color: var(--mc-muted); }
 .mc-voice-timer { font-variant-numeric: tabular-nums; }
 .mc-input-row { display: flex; align-items: flex-end; gap: 6px; }
@@ -374,7 +423,7 @@ button { font: inherit; color: inherit; }
 /* Cloud版: Dropboxへの接続の案内 */
 .mc-connect { display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .mc-connect-code { display: flex; gap: 6px; }
-.mc-connect-code input { width: min(220px, 60vw); height: 30px; }
+.mc-connect-code input { width: min(220px, 60vw); height: var(--ui-h-md, 32px); }
 [data-mc-loading="1"] { opacity: .45; }
 
 /* 指で操作する端末: ボタンを押しやすい大きさにし、入力欄の文字でブラウザが拡大しないようにする */

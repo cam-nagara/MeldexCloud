@@ -293,6 +293,19 @@ const GBPaneBridge = (() => {
 
   function init() {
     if (_initialized) return;
+    // 復元した長文に対して起動色の再適用と同期レイアウトを行わない。
+    // 保存先の起動準備が済み、まだパネルを作っていない時点で一度だけ適用する。
+    if (_isDesktopStartupRestore() && document.readyState === 'loading'
+        && window.parent === window && window.MeldexThemeManager?.restoreStartupTheme
+        && typeof _restoreStartupColors === 'function') {
+      try {
+        window.MeldexThemeManager.restoreStartupTheme();
+        _restoreStartupColors();
+        document.removeEventListener('DOMContentLoaded', _restoreStartupColors);
+      } catch (error) {
+        console.warn('起動時の配色を画面の読込後に再試行します', error);
+      }
+    }
     _patchDomLookupForSnapshots();
     _rememberAppToolbarTemplate();
 
@@ -465,7 +478,7 @@ const GBPaneBridge = (() => {
   const _viewScrollSelectors = {
     page: ['#page-content'],
     entity: ['#entity-view'],
-    folder: ['#folder-grid'],
+    folder: ['#folder-grid', '[data-main-folder-surface]'],
     media: ['#media-view'],
     pivot: ['#pivot-view'],
     tree: ['#tree-view'],
@@ -682,14 +695,48 @@ const GBPaneBridge = (() => {
     _legacySnapshotTimers.delete(tabId);
   }
 
+  const _legacySnapshotAfterDrag = new Set();
   function _scheduleLegacySnapshot(tab, viewName, viewEl) {
     if (!tab || !viewEl) return;
     if (_legacySnapshotTimers.has(tab.id)) return;
     const timer = setTimeout(() => {
       _legacySnapshotTimers.delete(tab.id);
+      // ドラッグ中は、枠や印の付け外しのたびに表示全体（大きなフォルダでは数千項目）を複製しない。
+      // 終了後に1回だけ取り直す。その間に表示先が別のタブへ替わっていたら、切替時の取得に任せる。
+      if (document.documentElement.dataset.meldexDragging === '1'
+          && typeof MeldexDnD !== 'undefined' && typeof MeldexDnD.afterDrag === 'function') {
+        if (_legacySnapshotAfterDrag.has(tab.id)) return;
+        _legacySnapshotAfterDrag.add(tab.id);
+        MeldexDnD.afterDrag(() => {
+          _legacySnapshotAfterDrag.delete(tab.id);
+          for (const binding of _legacyLiveBindings.values()) {
+            if (binding.tabId === tab.id) { _scheduleLegacySnapshot(tab, viewName, viewEl); return; }
+          }
+        });
+        return;
+      }
       _captureLegacySnapshotForTab(tab, viewName, viewEl);
     }, 80);
     _legacySnapshotTimers.set(tab.id, timer);
+  }
+
+  // フォルダパネルが、見えている範囲の外のカードへ付け外しする印（fv-parked）だけの変化か。中身は変わっていない。
+  // これで複製し直すと、項目の多いフォルダをスクロールするたびに表示全体（数万要素）を複製することになる。
+  function _isOffscreenCardMarkMutation(record) {
+    if (record.type !== 'attributes' || record.attributeName !== 'class') return false;
+    const strip = value => String(value || '').split(/\s+/).filter(name => name && name !== 'fv-parked').sort().join(' ');
+    return strip(record.oldValue) === strip(record.target.getAttribute('class'));
+  }
+
+  // ドロップ先の枠・印・ドラッグ中の見た目だけの変化と、同じ値のままの属性の書き直しでは、
+  // 表示全体を複製し直さない（中身は変わっていない）。
+  function _scheduleLegacySnapshotForMutations(records, tab, viewName, viewEl) {
+    const feedback = typeof MeldexDnD !== 'undefined' && typeof MeldexDnD.isDragFeedbackMutation === 'function'
+      ? MeldexDnD.isDragFeedbackMutation : null;
+    if (records.every(record => (record.type === 'attributes'
+        && record.oldValue === record.target.getAttribute(record.attributeName)) || (feedback && feedback(record))
+        || _isOffscreenCardMarkMutation(record))) return;
+    _scheduleLegacySnapshot(tab, viewName, viewEl);
   }
 
   function _teardownLiveBinding(containerId, captureSnapshot) {
@@ -716,24 +763,29 @@ const GBPaneBridge = (() => {
         if (liveTab) _setLegacyUiState(liveTab, _captureLegacyDomState('folder', viewEl));
       }, true);
     }
-    const shouldTrackSnapshot = _needsLegacySnapshot(containerId, tab.id);
+    // 表のコンテナを別文書のタブと共有するだけなら、選択・スクロールごとの複製は不要。
+    // 切替・レイアウト退避時の控えは必ず従来の境界で取り、同一文書の鏡像は更新する。
+    const needsSnapshot = _needsLegacySnapshot(containerId, tab.id);
+    const shouldTrackSnapshot = needsSnapshot && (containerId !== 'db-view-container'
+      || !['database', 'pivot'].includes(tab.type)
+      || _allLayoutTabs().some(other => other.id !== tab.id && _legacySnapshotKey(other) === _legacySnapshotKey(tab)));
     const binding = _legacyLiveBindings.get(containerId);
     if (binding && binding.tabId === tab.id && binding.paneId === paneId) {
       if (binding.observer && !shouldTrackSnapshot) {
         binding.observer.disconnect();
         binding.observer = null;
       } else if (!binding.observer && shouldTrackSnapshot) {
-        binding.observer = new MutationObserver(() => _scheduleLegacySnapshot(tab, viewName, viewEl));
-        binding.observer.observe(viewEl, { childList: true, subtree: true, attributes: true, characterData: true });
+        binding.observer = new MutationObserver(records => _scheduleLegacySnapshotForMutations(records, tab, viewName, viewEl));
+        binding.observer.observe(viewEl, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true });
       }
       if (shouldTrackSnapshot) _scheduleLegacySnapshot(tab, viewName, viewEl);
       return;
     }
-    _teardownLiveBinding(containerId, shouldTrackSnapshot);
+    _teardownLiveBinding(containerId, needsSnapshot);
     let observer = null;
     if (shouldTrackSnapshot) {
-      observer = new MutationObserver(() => _scheduleLegacySnapshot(tab, viewName, viewEl));
-      observer.observe(viewEl, { childList: true, subtree: true, attributes: true, characterData: true });
+      observer = new MutationObserver(records => _scheduleLegacySnapshotForMutations(records, tab, viewName, viewEl));
+      observer.observe(viewEl, { childList: true, subtree: true, attributes: true, attributeOldValue: true, characterData: true });
     }
     _legacyLiveBindings.set(containerId, { containerId, paneId, tabId: tab.id, viewName, observer });
     if (shouldTrackSnapshot) _scheduleLegacySnapshot(tab, viewName, viewEl);
@@ -853,6 +905,24 @@ const GBPaneBridge = (() => {
     host.addEventListener('contextmenu', (ev) => _stopSnapshotInteraction(ev, true), true);
   }
 
+  // シート同士を並べた時は操作中の面だけが実体を持ち、もう一方は表示用の複製になる。
+  // 履歴を復元する間も複製を現在のタブに限定し、実体やフォーカスは移さない。
+  function _sheetHistorySnapshot(paneId, dbPath) {
+    const tab = _detailPaneActiveTab(paneId);
+    const host = tab && _legacySnapshotHosts.get(tab.id);
+    const view = host?.firstElementChild;
+    if (!view?.querySelector('#pivot-table') || !host.isConnected) return null;
+    const ctx = new PaneContext(paneId);
+    ctx.containerEl = host;
+    ctx.dbPath = dbPath;
+    const current = () => host.isConnected && _legacySnapshotHosts.get(tab.id) === host
+      && host.firstElementChild === view && _detailPaneActiveTab(paneId) === tab
+      && _normalizeLegacyLivePath(tab.path) === _normalizeLegacyLivePath(dbPath);
+    return { ctx, current, save() {
+      if (current()) _legacySnapshots.set(tab.id, view.cloneNode(true));
+    } };
+  }
+
   function _showLegacySnapshotInPane(paneId, contentEl, tab, viewName) {
     const host = document.createElement('div');
     host.className = 'gb-legacy-snapshot-host';
@@ -898,6 +968,11 @@ const GBPaneBridge = (() => {
       }
       return;
     }
+    const gridPosition = () => {
+      const grid = document.getElementById(containerId)?.querySelector('#folder-grid');
+      return grid && { grid, left:grid.scrollLeft, top:grid.scrollTop };
+    };
+    let lastGrid = viewName === 'folder' ? gridPosition() : null;
     const restoresDetail = viewName === 'detail' || viewName === 'scriptnote';
     let detailSeq = typeof _detailSyncSeq !== 'undefined' ? _detailSyncSeq : null;
     [0, 80, 220].forEach(delay => {
@@ -908,7 +983,17 @@ const GBPaneBridge = (() => {
         if (restoresDetail && detailSeq !== null && detailSeq !== _detailSyncSeq) return;
         const root = document.getElementById(containerId);
         if (root) {
+          // 同じ一覧で予約後に位置が動いたら、古いタブの復元予約を失効させる。
+          if (viewName === 'folder') {
+            const current = gridPosition();
+            if (current && lastGrid?.grid === current.grid &&
+                (lastGrid.top !== current.top || lastGrid.left !== current.left)) {
+              binding.restoreToken = null;
+              return;
+            }
+          }
           _applyLegacyDomState(viewName, root, savedState, { live: true });
+          if (viewName === 'folder') lastGrid = gridPosition();
           if (restoresDetail && detailSeq !== null) detailSeq = _detailSyncSeq;
         }
       }, delay);
@@ -999,6 +1084,13 @@ const GBPaneBridge = (() => {
         ? 'timeline'
         : requestedViewMode;
     }
+    // タブの初期表示と再表示では、原本に予定表の表示設定を書き戻さない。
+    if (tab.state?.calendarFile) scopedBridgeOpts.skipViewPersistence = true;
+    if (tab.state?.calendarFile && pane?.id && GBLayout.paneMap?.[pane.id]?.surface === 'subpanel') {
+      // 共有シートと同じ仮想ペインへ読込む。無指定だとメインのフォルダが
+      // 操作対象のままの時に、表示中の予定表の応答まで失効する。
+      scopedBridgeOpts.paneContext = paneRenderCtx;
+    }
     if (viewName === 'folder' && tab.state?.selectedPath) {
       scopedBridgeOpts.selectedPath = tab.state.selectedPath;
     }
@@ -1046,7 +1138,7 @@ const GBPaneBridge = (() => {
         // サブパネルで別のCSVを開いても、このコンテナの内容が一致していれば読み直さない
         // （このコンテナ自身の対象が変わった時だけ needsLiveReload で読み直す）。
         else if (viewName === 'csv' && typeof openCsvFile === 'function' && needsLiveReload) await openCsvFile(label, path, scopedBridgeOpts);
-        else if (viewName === 'timeline' && tab.state?.calendarFile && typeof openCalendarFile === 'function' && (needsLiveReload || state.currentDbPath !== path || prevView !== 'timeline')) openCalendarFile(label, path, scopedBridgeOpts);
+        else if (viewName === 'timeline' && tab.state?.calendarFile && typeof openCalendarFile === 'function' && (needsLiveReload || state.currentDbPath !== path || prevView !== 'timeline')) await openCalendarFile(label, path, scopedBridgeOpts);
         // A linked editor also changes the shared view/path. Returning to this
         // already rendered sheet must preserve the first click and its input.
         else if (['database', 'pivot', 'tree', 'gallery', 'blog', 'kanban', 'timeline', 'gantt', 'chart', 'graph', 'form'].includes(viewName) && typeof selectDatabase === 'function' && needsLiveReload) await selectDatabase(path, paneRenderCtx || null, scopedBridgeOpts);

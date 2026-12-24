@@ -912,15 +912,51 @@ function _captureTreeClickSelection() {
   return { paths: [...paths], anchor: treeSelection._lastClickedPath };
 }
 
+// 選択の記録（取り消し・やり直し用）は、記録した時のパスを持つ。その後に名前が変わった項目も同じ項目として
+// 選び直せるよう、名前の変更の前後のパスを対で覚える（最近の200件）。覚えていないと、選択の変更を取り消した時に
+// 直前に選んでいた項目が改名済みだと、何も選ばれていない状態になっていた。
+const _treeSelectionRenamePairs = [];
+function _noteTreeSelectionRename(oldPath, newPath) {
+  if (!oldPath || !newPath || oldPath === newPath) return;
+  _treeSelectionRenamePairs.push([oldPath, newPath]);
+  if (_treeSelectionRenamePairs.length > 200) _treeSelectionRenamePairs.shift();
+}
+function _treeSelectionRenamedPaths(path) {
+  const seen = new Set([path]);
+  const queue = [path];
+  while (queue.length) {
+    const current = queue.pop();
+    for (const [from, to] of _treeSelectionRenamePairs) {
+      const other = from === current ? to : to === current ? from : null;
+      if (other && !seen.has(other)) { seen.add(other); queue.push(other); }
+    }
+  }
+  seen.delete(path);
+  return seen;
+}
+
 function _restoreTreeClickSelection(snapshot) {
   clearTreeVisibleSelection();
   const pending = new Set(snapshot.paths);
   let anchor = null;
+  const nodes = _treeSelectionRenamePairs.length ? new Map() : null;
   document.querySelectorAll('.tree-node').forEach(node => {
     const path = node._nodeData?.path;
+    if (nodes && path && !nodes.has(path)) nodes.set(path, node);
     if (pending.delete(path)) treeSelection.add(node);
     if (path === snapshot.anchor) anchor = node;
   });
+  if (nodes) {
+    const renamedNode = path => {
+      for (const other of _treeSelectionRenamedPaths(path)) if (nodes.has(other)) return nodes.get(other);
+      return null;
+    };
+    for (const path of [...pending]) {
+      const node = renamedNode(path);
+      if (node) { pending.delete(path); treeSelection.add(node); }
+    }
+    if (!anchor && snapshot.anchor) anchor = renamedNode(snapshot.anchor);
+  }
   const virtual = window.GBOutlinerVirtualRender;
   for (const path of pending) virtual?.containerForPath(path)?._virtualState?.selectedIds.add(path);
   treeSelection.lastClicked = anchor;
@@ -1160,7 +1196,9 @@ function _outlinerMarkDropRow(row, position) {
 }
 function _outlinerClearDropRow(row) {
   if (_outlinerDropRowMark && (!row || _outlinerDropRowMark.element === row)) _outlinerDropRowMark.clear();
-  row?.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+  if (row?.matches('.drag-over-above,.drag-over-below,.drag-over-inside')) {
+    row.classList.remove('drag-over-above', 'drag-over-below', 'drag-over-inside');
+  }
 }
 
 // ドロップ位置の判定（UI共通ルール §19 ツリーD&D）:
@@ -1286,8 +1324,11 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
   try { targetPath = await _outlinerAwaitPendingRenameForTarget(targetPath); }
   catch (error) { showStatus(String(error?.message || '移動先の名前の変更を確認できません'), true); return 0; }
   const placement = { position: 'inside', ...targetItem, path: targetPath };
+  const copying = items.every(source => source.sourceSurface === 'sheet-image');
+  const action = copying ? 'コピー' : '移動';
   const moveReservation = typeof historyReserve === 'function'
-    ? historyReserve(`フォルダツリー: ${items.length} 件を移動`, '') : null;
+    ? historyReserve(`フォルダツリー: ${items.length} 件を${action}`, '', null, { preserveRedoOnCancel: true })
+    : null;
   try {
   let siblings = [];
   if (placement.position !== 'inside') {
@@ -1299,7 +1340,7 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     }
   }
   const progress = window.MeldexImportProgress;
-  const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
+  const progressToken = progress?.beginOperation?.(`ファイルを${action}中`, items.length, { delayMs: 0, kind: copying ? 'file-copy' : 'file-move' });
   let processed = 0;
   let succeeded = 0;
   const failures = [];
@@ -1346,8 +1387,11 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
           dest_folder: dest,
         }) : mover.post(source, dest));
         const res = sameParent && !copySource ? { new_path: source.path, new_name: source.name } : await post(targetPath);
+        if (copySource && (!res?.new_path || _folderDropPathsEqual(res.new_path, source.path))) {
+          throw new Error('コピー先を確認できません');
+        }
         movedItems.push({ ...source, oldPath: copySource ? '' : source.path, path: res.new_path || source.path,
-          name: res.new_name || source.name, provider_id: copySource ? res.provider_id : res.provider_id || source.provider_id });
+          name: res.new_name || source.name, file_id: copySource ? res.file_id : source.file_id, provider_id: copySource ? res.provider_id : res.provider_id || source.provider_id });
         succeeded += 1;
         if (!copySource && typeof _folderApplyCommittedMoves === 'function') {
           _folderPendingMovePaths.delete(_folderMembershipKey(sourcePath));
@@ -1377,7 +1421,7 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
             renderFolderGrid({ preserveSelectedPaths: selectedPaths });
           }
         }
-        if (!error?.userSkippedMoveConflict) failures.push({ source, error });
+        if (!error?.userSkippedMoveConflict) failures.push({ path: source.path || source.name, error });
       }
       processed += 1;
       progress?.updateOperation?.(processed, null, progressToken);
@@ -1393,7 +1437,8 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     if (unappliedMoves.length && typeof _folderApplyCommittedMoves === 'function') { const moves = unappliedMoves; unappliedMoves = []; _folderApplyCommittedMoves(moves); }
   } finally {
     pendingPaths.forEach(path => _folderPendingMovePaths.delete(path));
-    progress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${succeeded}件移動・${failures.length}件失敗`, details: failures });
+    if (!movedItems.length) moveReservation?.cancel();
+    progress?.finishOperation?.(progressToken, { failed: failures.length, summary: `${succeeded}件${action}・${failures.length}件失敗`, details: failures });
   }
   let refreshError = null;
   try {
@@ -1427,14 +1472,26 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
     viewRefreshFailed = true;
   }
   if (refreshError) {
-    showStatus(`${succeeded}件は移動しましたが、挿入位置を保存できませんでした: ${refreshError.message}`, true);
+    showStatus(`${succeeded}件は${action}しましたが、挿入位置を保存できませんでした: ${refreshError.message}`, true);
   } else if (failures.length) {
     const reason = String(failures[0].error?.userMessage || failures[0].error?.message || '');
-    showStatus(`${succeeded}件を移動、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
+    showStatus(`${succeeded}件を${action}、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
   } else if (viewRefreshFailed) {
-    showStatus(`${succeeded}件を移動しました。一覧を再読み込みしてください`, true);
+    showStatus(`${succeeded}件を${action}しました。一覧を再読み込みしてください`, true);
   } else {
-    showStatus(`${succeeded}件を「${targetItem.name || targetPath}」へ移動しました`);
+    showStatus(`${succeeded}件を「${targetItem.name || targetPath}」へ${action}しました`);
+  }
+  if (!movedItems.length) return succeeded;
+  // 添付の原本は動いていない。成功した複製だけを作成履歴で取り消す。
+  const copies = movedItems.filter(item => !item.oldPath && item.sourceSurface === 'sheet-image');
+  if (copies.length) {
+    const registerCopies = () => _pushCreatedOutlinerItemsHistory(
+      copies.map(item => ({ path: item.path, type: item.type, kind: 'file' })), 'フォルダツリー: 添付をコピー', '');
+    if (copies.length === movedItems.length) {
+      if (moveReservation) moveReservation.capture(registerCopies); else registerCopies();
+      return succeeded;
+    }
+    registerCopies();
   }
   const registerMove = () => window.MeldexFileMoveHistory?.register?.(
     movedItems.map(item => ({
@@ -1447,7 +1504,7 @@ async function _moveExternalItemsIntoOutlinerFolder(items, targetItem) {
       providerId: item.provider_id,
     })),
     {
-      label: `フォルダツリー: ${succeeded} 件を移動`,
+      label: `フォルダツリー: ${succeeded} 件を${action}`,
       detail: `→ ${targetPath}`,
       refreshMoveFolders: true,
       refresh: () => refreshOutliner({ force: true, reason: 'outliner-move-history' }),

@@ -299,7 +299,10 @@ async function _refreshChatDebugAvailability() {
   }
 }
 
+let _chatSourceVisibilityObserver = null;
 async function _initChatSourceFolderSelector() {
+  _chatSourceVisibilityObserver?.disconnect();
+  _chatSourceVisibilityObserver = null;
   const select = document.getElementById('chat-source-folder');
   try { _chatVaultInfo = await apiFetch('/vault', { silentError: true }); } catch { _chatVaultInfo = { path: '', name: '' }; }
   try {
@@ -426,7 +429,23 @@ async function _setChatSourceFolder(sourceFolder, options = {}) {
     // デスクトップ付箋の小窓にはチャットが無い。対象フォルダ候補の収集を走らせない。
     if ((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost()) || (typeof _isTrayAnnotationBarHost === 'function' && _isTrayAnnotationBarHost())) return;
     if (document.documentElement?.dataset?.standaloneApp === 'chat') return;
-    _initChatSourceFolderSelector();
+    // 共有型の単独画面では、チャットを開くまで候補の取得を保留する。
+    if (!window.__meldexSurfaceShell) {
+      const panel = document.getElementById('rp-chat');
+      // 閉じたチャットのためだけに保管庫・ルート・作業場所を列挙しない。
+      // 明示的な読込が先に走った場合も、初回表示の監視をその時点で解除する。
+      if (panel && window.GBChatSidebar && !window.GBChatSidebar.isOpen() && typeof IntersectionObserver === 'function') {
+        const observer = new IntersectionObserver(entries => {
+          if (_chatSourceVisibilityObserver === observer && entries.some(entry => entry.isIntersecting)) {
+            _initChatSourceFolderSelector();
+          }
+        });
+        _chatSourceVisibilityObserver = observer;
+        observer.observe(panel);
+      } else {
+        _initChatSourceFolderSelector();
+      }
+    }
     const select = document.getElementById('chat-source-folder');
     if (!select || select._chatSourceFolderBound) return;
     select._chatSourceFolderBound = true;

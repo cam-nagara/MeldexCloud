@@ -297,11 +297,14 @@ function buildToolMenuItems(toolType, component) {
       || document.body?.dataset?.mobileUiLocal === '1';
     const duplicateLabels = isMobileMenu ? new Set() : ({
       page: new Set(['ノートテンプレート...', '検索・置換', 'オプションを表示']),
-      scriptnote: new Set(['テンプレート...', '現在のシナリオからテンプレートを作成...', '検索・置換']),
-      database: new Set(['シートテンプレート...', '現在のシートからテンプレートを作成...', '新規トピックのノートテンプレート...', '検索・置換', '列の表示と順序']),
+      // シナリオのツールバーは一覧と適用だけ。現在の書式を登録する入口はメニューに残す。
+      scriptnote: new Set(['テンプレート...', '検索・置換']),
+      // シートのツールバーで開くのは一覧だけ。現在のシートからの作成はこのメニューに残す。
+      database: new Set(['シートテンプレート...', '新規トピックのノートテンプレート...', '検索・置換', '列の表示と順序']),
       csv: new Set(['行を追加', '列を追加', 'CSVをシートに変換...']),
       folder: new Set(['検索・置換', 'スライドショー', '表示設定', 'オプションを表示']),
-      board: new Set(['検索・置換', 'テンプレート...', '現在のボードからテンプレートを作成...']),
+      // ボードのツールバーは一覧と適用のみ。現在のボードから作成する入口はここに残す。
+      board: new Set(['検索・置換', 'テンプレート...']),
     }[tool] || new Set());
     const groups = {
       page: [['テンプレート', label => label.includes('テンプレート')], ['公開', label => label.startsWith('公開')]],

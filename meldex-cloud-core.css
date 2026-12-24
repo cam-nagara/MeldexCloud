@@ -1816,6 +1816,11 @@ html:not([data-single-window="1"]) .gb-toolbar-option-panel-btn { display: none 
   pointer-events: none !important;
   flex: 0 0 1px !important;
 }
+/* Ctrl+Home で先頭行に戻るときも入力欄の内側の余白を保つ。 */
+.chat-rich-input,
+#team-input {
+  scroll-padding-block: var(--ui-space-4, 8px);
+}
 .chat-rich-input {
   position: relative;
   flex: 1 1 auto;
@@ -11024,6 +11029,9 @@ td.active-cell .cell-value > .cell-value-more {
   transform: none !important;
   height: var(--sheet-cell-more-size);
 }
+/* 複数選択は札の列全体が編集ボタンなので、長い値でもメニューと重ねない。 */
+#pivot-table td .cell-value[data-chip-type="multi-select"],
+.pivot-table td .cell-value[data-chip-type="multi-select"],
 #pivot-table td .cell-value[data-more-place="reserve"],
 .pivot-table td .cell-value[data-more-place="reserve"] {
   padding-right: var(--sheet-cell-more-reserve) !important;
@@ -11036,6 +11044,8 @@ td.active-cell .cell-value > .cell-value-more {
 @media (pointer: coarse), (max-width: 640px) {
   body #pivot-table td .cell-value,
   body .pivot-table td .cell-value,
+  body #pivot-table td .cell-value[data-chip-type="multi-select"],
+  body .pivot-table td .cell-value[data-chip-type="multi-select"],
   body #pivot-table td .cell-value[data-more-place="reserve"],
   body .pivot-table td .cell-value[data-more-place="reserve"] {
     padding-right: 0 !important;
@@ -11121,6 +11131,8 @@ td.active-cell .cell-value > .cell-value-more {
   background: transparent !important;
   pointer-events: none;
 }
+/* 離れた位置へ移った直後、行が出そろうまでの数フレームは見せない（高さは確保する）。 */
+#pivot-table tbody tr.db-virtual-row-pending, .pivot-table tbody tr.db-virtual-row-pending { opacity: 0; }
 #pivot-table .db-virtual-spacer-row td, .pivot-table .db-virtual-spacer-row td {
   padding: 0 !important;
   border: 0 !important;
@@ -11807,6 +11819,12 @@ html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important
 }
 /* グリッドモード */
 .grid-layout .fv-item { padding: 3px; text-align: center; width: var(--fv-card-w, 120px); }
+/* 項目の多いグリッド: 見えている範囲の外のカードは、中身の描画をブラウザーに省かせる。
+   グリッドは全行の高さを揃えてある（--fv-grid-row-height）ので、省いてもカードの位置と全体の高さは変わらない。 */
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout.fv-many-items > .fv-item {
+  content-visibility: auto;
+  contain-intrinsic-size: var(--fv-card-w, 120px) var(--fv-grid-row-height, 164px);
+}
 .grid-layout .fv-thumb {
   width: 100%; display: flex; align-items: center; justify-content: center;
   overflow: hidden; border-radius: 4px; margin-bottom: 2px; background: var(--fv-panel-bg, var(--content-bg, var(--bg)));
@@ -11857,6 +11875,16 @@ html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important
   /* 再配置中にtop/left/幅を補間すると、文字が下のカードを横切る。色だけを変化させる。 */
   transition-property: color, background-color, border-color, box-shadow;
 }
+/* 大きな一覧で後から置く文書カードは、列位置が決まるまで画面外に置く。
+   実寸は表示時に記憶し、ResizeObserverで列の高さを更新する。 */
+.waterfall-layout .fv-item.fv-staged-document {
+  top: 200vh;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto calc(var(--fv-card-w, 120px) + 44px);
+}
+/* 項目の多い一覧で、見えている範囲の外のカード。要素は残し、描画の対象からだけ外す。 */
+/* 別のパネルに出す静止した控え（複製）では外さない（控えはスクロールしてもカードを戻す処理が動かないため）。 */
+.waterfall-layout .fv-item.fv-parked:not(.gb-legacy-snapshot-host .fv-item) { display: none; }
 .waterfall-layout .fv-thumb > .fv-icon {
   display: grid;
   place-items: center;
@@ -13213,6 +13241,8 @@ body.ann-toolbar-active .ann-note-resize-handle { pointer-events: auto; }
 .entity-props-grid-container .entry-prop-card .cell-value-more[hidden] { display: none !important; }
 @media (max-width: 700px), (pointer: coarse) {
   .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) { min-height: 44px; }
+  /* フォームでは短い数値も候補メニューの長押し対象になる。 */
+  .gb-form-app .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) { min-width: 44px; }
   .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) > .cell-value-more:not([hidden]),
   .entity-props-grid-container .entry-prop-card .cell-value[data-more-place="corner"] > .cell-value-more {
     display: none !important;
@@ -14293,9 +14323,6 @@ body[data-mobile-ui-local="1"] .gb-mobile-dialog-sheet .gb-input {
 }
 .shell-verb-settings-visibility { flex: 1 1 auto; min-width: 0; }
 .shell-verb-settings-pin { flex: 0 0 auto; color: var(--ui-fg-muted); font-size: var(--ui-font-11); }
-/* 「input:disabled + *」の形は、どこかで要素を1つ追加・削除するたびに後続の全要素の見た目を
-   計算し直させる（ノート1,000段落で改行1回に約30ms）ので、親側から指定する。 */
-.shell-verb-settings-pin:has(> input:disabled) > :not(input) { opacity: 0.55; }
 .shell-verb-settings-actions button {
   min-width: 72px;
 }
@@ -16552,6 +16579,7 @@ a[href]:not([aria-disabled="true"]) { cursor: pointer; }
 .gb-toolbar-cal .tb-title { color: var(--cal-toolbar-fg, var(--ui-toolbar-fg)); }
 .gb-toolbar-cal .tb-icon-btn:hover,
 .gb-toolbar-cal .tb-text-btn:hover { background: var(--cal-cell-hover-bg, var(--ui-hover-bg)); color: var(--cal-cell-hover-fg, var(--ui-hover-fg)); border-color: var(--cal-control-border, var(--ui-border)); }
+.gb-toolbar-cal [data-cal-action="reload"][aria-busy="true"] { cursor: progress; opacity: .65; }
 .gb-toolbar-cal .tb-icon-btn.active,
 .gb-toolbar-cal .tb-icon-btn[aria-pressed="true"],
 .gb-toolbar-cal .tb-text-btn.active,
@@ -25098,8 +25126,9 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
 }
 
 /* ツールバー内子要素のデフォルトスタイル (Phase 4-c: legacy 互換)
-   v0.5.131: ツールバー統一の .tb-* クラスは独自スタイルを持つため除外 */
-.gb-toolbar button:not(.tb-icon-btn):not(.tb-text-btn):not(.tb-app-icon):not(.sa-icon-btn):not(.sa-text-btn):not(.qm-icon):not(.gb-toolbar-overflow-button),
+   v0.5.131: ツールバー統一の .tb-* クラスは独自スタイルを持つため除外。
+   単独アプリのメニュー行はツールバーの中にあっても standalone-shell.css の背景と余白を使う。 */
+.gb-toolbar button:not(.tb-icon-btn):not(.tb-text-btn):not(.tb-app-icon):not(.sa-icon-btn):not(.sa-text-btn):not(.qm-icon):not(.gb-toolbar-overflow-button):not(:where(.sa-menu button)),
 .gb-toolbar select:not(.tb-select),
 .gb-toolbar label {
   font-family: var(--ui-toolbar-font, var(--ui-font, inherit));
@@ -27162,6 +27191,28 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   font-size: 12px;
   line-height: 1.35;
   white-space: nowrap;
+  overflow: hidden;
+}
+/* OS・別窓からのドラッグでは保護中のファイル名を使わず種類と件数を出す。 */
+.meldex-drop-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 2147483646;
+  pointer-events: none;
+  contain: layout style paint;
+  will-change: transform;
+  box-sizing: border-box;
+  max-width: min(240px, calc(100vw - 8px));
+  padding: 4px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  line-height: 1.35;
+  background: var(--ui-accent, var(--accent, #3566ad));
+  color: var(--ui-accent-contrast, white);
+  opacity: .88;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   overflow: hidden;
 }
 .meldex-drag-ghost-thumb { flex: 0 0 auto; width: 48px; height: 48px; object-fit: cover; border-radius: 4px; }
@@ -30462,7 +30513,7 @@ input[type="number"]:focus-visible::-webkit-inner-spin-button {
   min-width: 0 !important;
   box-sizing: border-box;
 }
-.settings-modal .gb-field-row:has(input[data-gb-path-input]) > :is(button, .gb-btn) {
+.settings-modal .gb-field-row:has(input[data-gb-path-input]) > .gb-btn {
   flex: 0 0 auto;
 }
 :is(.settings-folder-path-modal, .settings-source-folder-path-modal)
@@ -33263,6 +33314,13 @@ body[data-csv-sheet-mode="1"] .csv-workbench-bar {
   pointer-events: auto;
 }
 
+/* 固定表示中の端は開く対象が無い。スマホでは上端ツールバーが高さ0になり、残った透明の感知帯が
+   直下のビュータブ行（ビュー名の入力欄を含む）へのタップを奪うため、固定中は感知帯ごと外す。 */
+.bd-immersive-root.bd-chrome-top-pinned > .bd-edge-sensor[data-edge="top"],
+.bd-immersive-root.bd-chrome-bottom-pinned > .bd-edge-sensor[data-edge="bottom"] {
+  display: none;
+}
+
 .bd-edge-sensor[data-edge="top"] {
   inset: 0 18px auto 18px;
   height: var(--bd-edge-sensor-size);
@@ -35577,6 +35635,8 @@ img.meldex-image-load-error {
   transform: translate(-50%, -50%);
 }
 
+/* .meldex-operation-tray-warm: 起動後の手すきに一度だけ置く、見えない下描き（下の説明を参照）。 */
+.meldex-operation-tray-warm,
 .meldex-operation-tray {
   position: fixed;
   display: flex;
@@ -35609,6 +35669,12 @@ img.meldex-image-load-error {
 }
 
 .meldex-operation-tray[hidden] { display: none; }
+
+/* 進行中の処理の箱を初めて出す時だけ、背景ぼかし・輪の模様・アニメーションの描き方の準備で
+   絵が約0.25秒出なくなる環境がある（Windows のソフトウェア描画で実測。2026-12-23）。
+   起動後の手すきに、同じ場所・同じ描き方の箱を、見えない濃さで一度だけ描いておく。
+   操作できず、読み上げにも出さない（JS 側で aria-hidden と inert）。約0.5秒で取り除く。 */
+.meldex-operation-tray-warm { opacity: .004; pointer-events: none; }
 
 .meldex-operation-tray-header {
   display: flex;
@@ -39229,9 +39295,10 @@ html body[data-mobile-notion-ui="1"] #sidebar-backdrop.open {
   z-index: -1 !important;
 }
 
-/* Suppress desktop hover tooltips that linger on touch devices */
-html body[data-mobile-notion-ui="1"] .gb-tooltip,
-html body[data-mobile-notion-ui="1"] #gb-tooltip {
+/* Suppress desktop hover tooltips that linger on touch devices.
+   丸い「?」をタップして求めた説明（data-explicit-help）は隠さない。 */
+html body[data-mobile-notion-ui="1"] .gb-tooltip:not([data-explicit-help="1"]),
+html body[data-mobile-notion-ui="1"] #gb-tooltip:not([data-explicit-help="1"]) {
   display: none !important;
 }
 
@@ -40198,12 +40265,12 @@ html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #mai
   display: none !important;
 }
 
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-btn-slideshow,
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar [data-e2e-id="folder-reload-current"],
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="検索と置換"],
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="オプションを開く"],
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions,
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-add {
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-btn-slideshow:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar [data-e2e-id="folder-reload-current"]:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="検索と置換"]:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="オプションを開く"]:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-add:not(.gb-tbo-hidden) {
   display: inline-flex !important;
   align-items: center !important;
   flex-shrink: 0 !important;
@@ -41045,6 +41112,10 @@ html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop > .mn-sheet[role="dialog
   padding: 8px 12px;
 }
 
+.mn-sheet .mn-page-tab-row { display: flex; align-items: center; }
+.mn-sheet .mn-page-tab-row .mn-list-row { flex: 1; min-width: 0; min-height: 44px; }
+.mn-sheet .mn-page-tab-row .mn-icon-btn { flex: 0 0 44px; min-height: var(--ui-h-touch, 44px); }
+
 .mn-sheet .mn-list-row-title {
   font-size: 14px;
 }
@@ -41274,7 +41345,7 @@ html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app
 
 html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] .db-toolbar-display-actions,
 html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] .db-toolbar-actions-right,
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions {
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions:not(.gb-tbo-hidden) {
   display: inline-flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
@@ -42186,8 +42257,8 @@ body[data-mobile-notion-ui="1"] #mn-chat-controls-popup .mn-tb-scroll-btn {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer > div:has(> #chat-input) > div,
-body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div:has(> #team-input) > div {
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer > div > #chat-input ~ div,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div > #team-input ~ div {
   flex-direction: row !important;
   align-items: center !important;
   align-self: center !important;
@@ -42282,6 +42353,20 @@ html body[data-mobile-notion-ui="1"] .bd-view-tabs-row :is(.bd-topic-view-contro
   min-height: var(--ui-h-sm) !important;
   max-height: 28px !important;
   box-sizing: border-box !important;
+}
+
+/* ビュー名の入力中だけ、行を指で打てる入力欄の高さ（44px）へ広げる。28pxのままでは触れにくく、
+   行からはみ出した下半分がキャンバスに隠れる。確定・取消で入力欄が消えると34pxの行へ戻る。 */
+html body[data-mobile-notion-ui="1"] .bd-view-tabs-row:has(.bd-topic-view-rename-input) {
+  height: auto !important;
+  min-height: calc(var(--ui-h-touch, 44px) + 6px) !important;
+  max-height: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] .bd-view-tabs-row:has(.bd-topic-view-rename-input) :is(.bd-topic-view-controls, .bd-common-view-tab:has(> .bd-topic-view-rename-input), .bd-topic-view-rename-input) {
+  height: var(--ui-h-touch, 44px) !important;
+  min-height: var(--ui-h-touch, 44px) !important;
+  max-height: none !important;
 }
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-sheet-backdrop .mn-sheet {
@@ -42389,7 +42474,7 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right
   border-right: 1px solid var(--mn-border) !important;
 }
 
-body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #mn-subpanel-stage.open {
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #mn-subpanel-stage {
   left: var(--mn-fold-right-x) !important;
   right: 0 !important;
   width: var(--mn-fold-right-w) !important;
@@ -43538,7 +43623,11 @@ svg.leaflet-image-layer.leaflet-interactive path {
 .gb-map-brush{display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap}
 .gb-map-color-button{color:var(--map-color)!important}
 .gb-map-app .gb-map-sidebar{position:absolute;inset:8px auto 8px 8px;width:260px;max-width:calc(100% - 16px);z-index:801;padding:0;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius-md,4px);background:var(--ui-popup-bg,var(--bg));box-shadow:var(--ui-shadow-lg);display:flex;flex-direction:column;overflow:hidden}
-.gb-map-sidebar .gb-tabbar{flex-shrink:0;display:flex;align-items:center}.gb-map-sidebar .gb-tabbar>.tb-icon-btn{margin-left:auto}
+.gb-map-navigator-header{display:flex;flex-shrink:0;align-items:center}
+.gb-map-navigator-header>.gb-tabbar{display:flex;align-items:center;min-width:0;flex:1}
+.gb-map-navigator-header>.gb-mobile-tab-dropdown{min-width:0;flex:1}
+.gb-map-navigator-header>.tb-icon-btn{margin-left:auto;flex:none}
+@media(max-width:640px){.gb-map-navigator-header>.tb-icon-btn{min-width:44px;min-height:var(--ui-h-touch, 44px)}}
 .gb-map-navigator-page{min-height:0;overflow:auto;padding:12px}.gb-map-navigator-page>input,.gb-map-navigator-page>select{width:100%;box-sizing:border-box;margin-bottom:8px}
 .gb-map-options{color:var(--ui-fg,var(--fg));font-size:13px;padding:12px;box-sizing:border-box;min-width:0}
 .gb-map-options [hidden]{display:none!important}.gb-map-options h3{font-size:13px;margin:0 0 12px}.gb-map-options h4{font-size:12px;margin:16px 0 8px}
@@ -43580,6 +43669,9 @@ body:is([data-cloud-mode="dropbox"],[data-mobile-ui-local="1"])[data-cloud-mobil
 
 .gb-form-app { display:flex; flex-direction:column; width:100%; height:100%; min-height:0; overflow:hidden; background:var(--bg); color:var(--text); }
 .gb-form-app-toolbar { flex-shrink:0; box-sizing:border-box; }
+/* Heading labels inside fixed-size icon buttons used to cover the link button. */
+.gb-form-app .meldex-entity-detail-toolbar .tb-icon-btn .entity-create-action-label { display:none; }
+.gb-form-app .meldex-entity-detail-toolbar .tb-icon-btn.meldex-entity-detail-action { padding-inline:0; }
 /* フォームには代替のモバイル編集バーがないため、共通の操作と退避メニューを残す。 */
 body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile-editing-ui="1"] #main-views .gb-form-app > .gb-toolbar:not([hidden]) { display:flex !important; }
 .gb-form-app-toolbar label { display:flex; flex-wrap:nowrap; align-items:center; gap:8px; }
@@ -43610,3 +43702,12 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
 .gb-form-pending-response { min-width:0; padding:var(--ui-space-3,12px); }
 .gb-form-pending-response > h3 { margin:0 0 var(--ui-space-2,8px); }
 .gb-form-pending-value { display:block; height:auto; min-height:var(--ui-h-sm,28px); white-space:pre-wrap; overflow-wrap:anywhere; }
+
+/* Keep the keyboard formatting controls accessible in a phone answer editor. */
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"]:has(.gb-form-app .meldex-entity-detail-editor:focus) #cloud-mobile-editbar:not([hidden]) {
+  pointer-events: auto !important;
+  opacity: 1 !important;
+  position: fixed !important;
+  z-index: 10110 !important;
+  display: block !important;
+}

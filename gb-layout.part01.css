@@ -842,6 +842,11 @@ html:not([data-single-window="1"]) .gb-toolbar-option-panel-btn { display: none 
   pointer-events: none !important;
   flex: 0 0 1px !important;
 }
+/* Ctrl+Home で先頭行に戻るときも入力欄の内側の余白を保つ。 */
+.chat-rich-input,
+#team-input {
+  scroll-padding-block: var(--ui-space-4, 8px);
+}
 .chat-rich-input {
   position: relative;
   flex: 1 1 auto;

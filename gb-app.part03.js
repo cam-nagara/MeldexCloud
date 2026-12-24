@@ -103,9 +103,18 @@ function _syncViewerCurrentFileFromMessage(msg) {
   const path = typeof msg?.path === 'string' ? msg.path : '';
   if (!path) return false;
   const previous = window._meldexEmbeddedViewerFilePath || '';
+  // 画像を開いた後でツリーの別の行を選んだ場合、最初の画像の読み込み通知が
+  // 後から届く。表示中のファイルが変わっていない時だけ選択を優先する。
+  const keepTreeSelection = window.GBOutlinerActivation?.selectionShowsInMain?.() === false
+    && typeof treeSelection !== 'undefined' && treeSelection.lastClicked?.isConnected
+    && treeSelection.has(treeSelection.lastClicked)
+    && (path === state.currentPagePath || (typeof _outlinerHighlightPathMatches === 'function'
+      && _outlinerHighlightPathMatches(state.currentPagePath, path)));
   window._meldexEmbeddedViewerFilePath = path;
   state.currentPagePath = path;
-  if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(path);
+  if (!keepTreeSelection) {
+    if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(path);
+  }
   if (typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
   // フォルダから埋込みPDFを開く場合、タブの論理pathはフォルダのままでも
   // アノテート対象はビューワーが現在表示しているPDFを優先する。同一PDFの
@@ -1202,7 +1211,7 @@ function _hideLoadingUi() {
   _loadingVisible = false;
 }
 
-function _loadingPaintDelay() {
+function _loadingPaintDelay(afterPaintTask = false) {
   return new Promise(resolve => {
     let done = false;
     const finish = () => {
@@ -1211,7 +1220,10 @@ function _loadingPaintDelay() {
       resolve();
     };
     if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-      requestAnimationFrame(() => requestAnimationFrame(finish));
+      // シートは進捗の描画後に別タスクで表を組み立てる。次の rAF の中で
+      // 同期的に配置すると、そのフレームの境界操作まで完了を待たせてしまう。
+      if (afterPaintTask) requestAnimationFrame(() => { if (!done) setTimeout(finish, 0); });
+      else requestAnimationFrame(() => requestAnimationFrame(finish));
       setTimeout(finish, 80);
     } else {
       setTimeout(finish, 0);
@@ -1235,7 +1247,19 @@ async function showLoadingBeforeHeavyWork(sizeOrText, msg, opts) {
     _loadingMessage = _loadingText(msg);
     current.update({ label: _loadingMessage });
     current.showNow();
-    await _loadingPaintDelay();
+    const sheet = typeof current.group?.key === 'string' && current.group.key.startsWith('sheet:');
+    await _loadingPaintDelay(sheet);
+    // 境界の移動が次のフレームに残っていれば先に反映する。押し続けていても
+    // 反映済みならその幅で本文を出す。以降の寸法変更は表示窓の再測定で追う。
+    // 解除通知の欠落や連続リサイズでも読込を止め続けない。呼出元は再開時に
+    // 読込世代を照合し、切替済みのシートには描画しない。
+    if (sheet && typeof GBLayout !== 'undefined') {
+      const started = performance.now();
+      while (current.active && document.visibilityState !== 'hidden'
+          && GBLayout.isViewportResizePending?.({ pendingMoveOnly: true }) && performance.now() - started < 1000) {
+        await _loadingPaintDelay(true);
+      }
+    }
     return;
   }
   if (_loadingCount <= 0 && !_loadingVisible) return;

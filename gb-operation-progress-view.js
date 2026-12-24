@@ -47,6 +47,17 @@
     '.gb-confirm-actions',
     '.annotation-fab',
   ].join(', ');
+  // スマホ幅だけ追加で避ける相手。幅が狭く横へ逃がせないので、押すべき「再試行」と
+  // 画面ごとの下端の保存の帯も覆わない。パソコン幅の位置は変えない。
+  const TRAY_AVOID_PHONE_SELECTOR = [
+    '[data-chat-save-retry]',
+    '[data-chat-draft-save-retry]',
+    '[data-team-draft-save-retry]',
+    '.gb-form-app-save',
+    '#meldex-error-support-notice',
+    '[data-meldex-operation-avoid-phone]',
+  ].join(', ');
+  function _trayPhoneWidth() { return !!window.matchMedia?.('(max-width: 768px)').matches; }
 
   function _text(value) { return String(value == null ? '' : value); }
 
@@ -184,16 +195,17 @@
     const rects = [];
     const visited = new Set();
     const rootClip = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    const phone = _trayPhoneWidth();
 
     function visit(doc, transform, clip) {
       if (!doc || visited.has(doc)) return;
       visited.add(doc);
-      for (const surface of doc.querySelectorAll(TRAY_AVOID_SELECTOR)) {
-        if (doc === document && (surface === tray || tray.contains(surface))) continue;
+      const consider = surface => {
+        if (doc === document && (surface === tray || tray.contains(surface))) return;
         // 設定ダイアログはトレイより前面かつ移動可能。設定内のツールバーや
         // フッターを避けてトレイ自体を動かすと「ダイアログ内に表示された」ように
         // 見えるため、通常の右下位置を優先する。
-        if (doc === document && surface.closest('.gb-modal-overlay[data-settings-modal="1"], .modal-overlay[data-settings-modal="1"]')) continue;
+        if (doc === document && surface.closest('.gb-modal-overlay[data-settings-modal="1"], .modal-overlay[data-settings-modal="1"]')) return;
         const local = surface.getBoundingClientRect();
         const mapped = _clipTrayRect({
           left: transform.left + local.left * transform.scaleX,
@@ -202,7 +214,9 @@
           bottom: transform.top + local.bottom * transform.scaleY,
         }, clip);
         if (mapped.width && mapped.height) rects.push(mapped);
-      }
+      };
+      for (const surface of doc.querySelectorAll(TRAY_AVOID_SELECTOR)) consider(surface);
+      if (phone) for (const surface of doc.querySelectorAll(TRAY_AVOID_PHONE_SELECTOR)) consider(surface);
 
       for (const frame of doc.querySelectorAll('iframe')) {
         _wireTrayFrame(frame);
@@ -235,12 +249,31 @@
     }
 
     visit(document, { left: 0, top: 0, scaleX: 1, scaleY: 1 }, rootClip);
+    if (phone) {
+      // 入力中の欄（文字を打っている最中の欄）も覆わない。
+      const active = document.activeElement;
+      if (active?.matches?.('textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), [contenteditable="true"]')
+          && !tray.contains(active)) {
+        const mapped = _clipTrayRect(active.getBoundingClientRect(), rootClip);
+        if (mapped.width && mapped.height) rects.push(mapped);
+      }
+    }
     return rects;
   }
 
   function _trayZoom() {
     return typeof _getZoom === 'function' ? _getZoom()
       : (parseFloat(getComputedStyle(document.documentElement).zoom) || 1);
+  }
+
+  let traySafeProbe = null;
+  function _traySafeTop() {
+    traySafeProbe ||= Object.assign(document.createElement('div'), { hidden: false });
+    if (!traySafeProbe.isConnected) {
+      traySafeProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:env(safe-area-inset-top,0px);visibility:hidden;pointer-events:none';
+      document.body.appendChild(traySafeProbe);
+    }
+    return traySafeProbe.offsetHeight || 0;
   }
 
   function _trayDragDisabled() {
@@ -436,10 +469,23 @@
           && action.top < box.bottom && action.bottom > box.top) actionTop = Math.min(actionTop, action.top);
     }
     let placed = box;
-    if (actionTop > 112 && actionTop < window.innerHeight) {
+    const phone = _trayPhoneWidth();
+    // 上端の安全域（iPhone の切り欠き）と見出し1行ぶんは必ず残す。
+    const topLimit = phone ? Math.max(112, _traySafeTop() + 60) : 112;
+    for (let pass = 0; pass < (phone ? 4 : 1); pass += 1) {
+      if (!(actionTop > topLimit && actionTop < window.innerHeight)) break;
       tray.style.bottom = ((window.innerHeight - actionTop + 8) / zoom) + 'px';
-      tray.style.setProperty('--meldex-operation-available-height', ((actionTop - 16) / zoom) + 'px');
+      tray.style.setProperty('--meldex-operation-available-height', ((actionTop - 16 - (phone ? _traySafeTop() : 0)) / zoom) + 'px');
       placed = tray.getBoundingClientRect();
+      if (!phone) break;
+      // スマホ幅は横へ逃がせないので、上へずらした先でまだ何かを覆うなら、さらにその上へ。
+      let nextTop = actionTop;
+      for (const action of obstacles) {
+        if (action.width && action.height && action.left < placed.right && action.right > placed.left
+            && action.top < placed.bottom && action.bottom > placed.top) nextTop = Math.min(nextTop, action.top);
+      }
+      if (nextTop >= actionTop) break;
+      actionTop = nextTop;
     }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.
@@ -471,7 +517,7 @@
     });
   }
 
-  const TRAY_POSITION_SELECTOR = 'iframe, .gb-dock-fixed-right, .gb-dock-bar-right, ' + TRAY_AVOID_SELECTOR;
+  const TRAY_POSITION_SELECTOR = 'iframe, .gb-dock-fixed-right, .gb-dock-bar-right, ' + TRAY_AVOID_SELECTOR + ', ' + TRAY_AVOID_PHONE_SELECTOR;
   function _nodeAffectsTrayPosition(node) {
     return node?.nodeType === 1 && (node.matches(TRAY_POSITION_SELECTOR) || !!node.querySelector(TRAY_POSITION_SELECTOR));
   }
@@ -767,6 +813,7 @@
       el.replaceChildren(header);
       _applyReportSize();
       el.hidden = false;
+      trayPaintWarmed = true;
       _watchTrayLayout();
       _scheduleTrayPosition();
       if (toggleFocused) toggle.focus({ preventScroll: true });
@@ -791,6 +838,7 @@
     el.replaceChildren(header, report);
     _applyReportSize();
     el.hidden = false;
+    trayPaintWarmed = true;
     _watchTrayLayout();
     _scheduleTrayPosition();
     if (previousScroll) list.scrollTop = previousScroll;
@@ -854,6 +902,45 @@
     }
   }
 
+  // 箱を初めて出す時だけの描き方の準備（CSS の .meldex-operation-tray-warm の説明を参照）を、
+  // 起動後の手すきに済ませる。処理としては登録しないので、件数・履歴・読み上げには出ない。
+  let trayPaintWarmed = false;
+  function _warmTrayPaint() {
+    if (trayPaintWarmed || !document.body) return;
+    if (document.visibilityState !== 'visible') {
+      // 見えていない間は描かれないので、見えるようになってからやり直す。
+      document.addEventListener('visibilitychange', _scheduleTrayPaintWarm, { once: true });
+      return;
+    }
+    trayPaintWarmed = true;
+    const box = document.createElement('div');
+    box.className = 'meldex-operation-tray-warm';
+    box.setAttribute('aria-hidden', 'true');
+    box.inert = true;
+    const header = document.createElement('div');
+    header.className = 'meldex-operation-tray-header';
+    const ring = document.createElement('span');
+    ring.className = 'meldex-segmented-ring meldex-segmented-ring--small';
+    header.appendChild(ring);
+    const track = document.createElement('span');
+    track.className = 'meldex-operation-bar-track is-indeterminate';
+    const fill = document.createElement('span');
+    fill.className = 'meldex-operation-bar-fill is-indeterminate';
+    track.appendChild(fill);
+    box.append(header, track);
+    document.body.appendChild(box);
+    setTimeout(function () { box.remove(); }, 500);
+  }
+
+  function _scheduleTrayPaintWarm() {
+    if (trayPaintWarmed) return;
+    // 起動の直後は避け、落ち着いてから手すきの時に行う。
+    setTimeout(function () {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(_warmTrayPaint, { timeout: 4000 });
+      else _warmTrayPaint();
+    }, 2500);
+  }
+
   function _init() {
     if (!window.MeldexOperationProgress || !document.body) return;
     document.querySelectorAll('iframe').forEach(_wireTrayFrame);
@@ -862,14 +949,23 @@
         if (record.target.tagName === 'DIALOG') _syncTrayHost(record.target);
       }
     }).observe(document.body, { attributes: true, attributeFilter: ['open'], subtree: true });
-    new MutationObserver(function () {
+    new MutationObserver(function (records) {
+      // ドラッグの枠・案内・ゴーストだけの出入りでは、トレイの移動先を探し直さない。
+      if (typeof MeldexDnD !== 'undefined' && MeldexDnD.isDragFeedbackMutation
+          && records.every(MeldexDnD.isDragFeedbackMutation)) return;
       _syncTrayHost();
       _scheduleTrayPosition();
     }).observe(document.body, { childList: true });
     window.addEventListener('resize', _scheduleTrayPosition);
     window.addEventListener('meldex-context-menu-layout', _scheduleTrayPosition);
     window.addEventListener('gb:layout-viewport-resize', _scheduleTrayPosition);
+    // スマホ幅で入力欄へ移った時・離れた時は、表示が入力欄を覆わない位置へ測り直す（表示中だけ）。
+    const onFocusMove = function () { if (tray && !tray.hidden && _trayPhoneWidth()) _scheduleTrayPosition(); };
+    document.addEventListener('focusin', onFocusMove);
+    document.addEventListener('focusout', onFocusMove);
     window.MeldexOperationProgress.subscribe(_render);
+    if (document.readyState === 'complete') _scheduleTrayPaintWarm();
+    else window.addEventListener('load', _scheduleTrayPaintWarm, { once: true });
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _init, { once: true });

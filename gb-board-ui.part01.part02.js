@@ -207,17 +207,39 @@ function bdOpenStylePicker(kind, anchorEl, options) {
 }
 
 function bdRefreshBoardToolbar(root) {
+  // 初回の既定値適用・旧形式の移行では、補完された値を従来どおり再確認する。
+  // ラインの色が未設定ならID補正後に既定色の再検索が必要になる場合がある。
+  if (typeof bdWithNormalizedBoardUiState === 'function' && bd._globalStyleDefaultsApplied
+      && !bd._migrating && bd._stylePresetSeedVersion === BD_STYLE_PRESET_VERSION
+      && Array.isArray(bd.cardStyles) && bd.cardStyles.length
+      && Array.isArray(bd.lineStyles) && bd.lineStyles.length
+      && bd.lineStyles.every(style => style?.color)) {
+    return bdWithNormalizedBoardUiState(() => _bdRefreshBoardToolbarContents(root));
+  }
+  return _bdRefreshBoardToolbarContents(root);
+}
+
+function _bdRefreshBoardToolbarContents(root) {
   bdEnsureBoardUiState();
   const toolbarRoot = root || _bdToolbarRoot();
   const cardStyle = bdGetCardStyleById(bd.activeCardStyle);
   const lineStyle = bdGetLineStyleById(bd.activeLineStyle);
 
+  // ライン見本は描画のたびに新しい SVG ID を作る。選択だけの変更では
+  // 同じ書式の見本を残し、ツールバーの再配置と子要素の交換を避ける。
+  const updatePreview = (host, style, render) => {
+    if (!host) return;
+    const key = JSON.stringify(style);
+    if (host._bdPreview?.key === key && host.firstElementChild && host._bdPreview.element === host.firstElementChild) return;
+    host.innerHTML = render(style);
+    host._bdPreview = { key, element: host.firstElementChild };
+  };
   const cardPreview = _bdToolbarControl(toolbarRoot, 'card-style-preview', 'bd-card-style-preview');
-  if (cardPreview) cardPreview.innerHTML = _bdCardStylePreviewHtml(cardStyle);
+  updatePreview(cardPreview, cardStyle, _bdCardStylePreviewHtml);
   const cardStyleBtn = _bdToolbarControl(toolbarRoot, 'card-style-select', 'bd-card-style-select');
   if (cardStyleBtn) cardStyleBtn.title = `トピックスタイル: ${cardStyle?.name || ''}`.trim();
   const linePreview = _bdToolbarControl(toolbarRoot, 'line-style-preview', 'bd-line-style-preview');
-  if (linePreview) linePreview.innerHTML = _bdLineStylePreviewHtml(lineStyle);
+  updatePreview(linePreview, lineStyle, _bdLineStylePreviewHtml);
   const lineStyleBtn = _bdToolbarControl(toolbarRoot, 'line-style-select', 'bd-line-style-select');
   if (lineStyleBtn) lineStyleBtn.title = `ラインスタイル: ${lineStyle?.name || ''}`.trim();
 
@@ -233,14 +255,15 @@ function bdRefreshBoardToolbar(root) {
   const badge = _bdToolbarControl(toolbarRoot, 'filter-badge', 'bd-filter-badge');
   if (badge) {
     badge.style.display = hiddenCount ? '' : 'none';
-    badge.textContent = hiddenCount ? String(hiddenCount) : '';
+    const label = hiddenCount ? String(hiddenCount) : '';
+    if (badge.textContent !== label) badge.textContent = label;
   }
 
   const canvas = (typeof bdGetBoardElement === 'function')
     ? bdGetBoardElement('canvas', toolbarRoot)
     : document.getElementById('bd-canvas');
   if (canvas) {
-    canvas.dataset.bdTool = bd.tool || 'select';
+    if (canvas.dataset.bdTool !== (bd.tool || 'select')) canvas.dataset.bdTool = bd.tool || 'select';
     canvas.classList.toggle('bd-tool-add-card', bd.tool === 'add-card');
     canvas.classList.toggle('bd-tool-add-line', bd.tool === 'add-line');
     canvas.classList.toggle('bd-tool-erase', bd.tool === 'erase');
@@ -374,7 +397,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
   const nextName = String(newName || '').trim();
   if (!oldPath || !nextName) return false;
   const oldTitle = previousTitle || bd.label || _bdToolbarControl(_bdToolbarRoot(), 'title', 'bd-title')?.textContent?.trim()
-    || oldPath.split('/').pop().replace(/\.(?:mel-board|md)$/i, '');
+    || oldPath.split('/').pop().replace(/\.(?:mbrd|mel-board|board\.md|md)$/i, '');
   const common = typeof _bdHasCommonHistory === 'function' && _bdHasCommonHistory();
   const scope = common ? _bdHistoryScope() : '';
   // 改名後も、この編集面が持っていた本文の履歴と同じ枠を使う。タブの保存状態にも含まれる。
@@ -422,7 +445,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
   };
   try {
     await renameTo(nextName, nextName);
-    const oldStem = oldPath.split('/').pop().replace(/\.(?:mel-board|md)$/i, '');
+    const oldStem = oldPath.split('/').pop().replace(/\.(?:mbrd|mel-board|board\.md|md)$/i, '');
     const undo = () => renameTo(oldStem, oldTitle);
     const redo = () => renameTo(nextName, nextName);
     if (reservation) reservation.fill(undo, redo);
@@ -446,7 +469,7 @@ async function _bdRenameBoardFile(newName, previousTitle) {
 function _bdStartInlineBoardTitleEdit(titleEl) {
   if (!titleEl || titleEl.dataset.bdEditing === '1') return;
   if (bd._titleMutation) { showStatus('ボード名の変更を保存中です'); return; }
-  const currentText = titleEl.textContent.trim() || (bd.path ? bd.path.split('/').pop().replace(/\.(?:mel-board|md)$/i, '') : '無題');
+  const currentText = titleEl.textContent.trim() || (bd.path ? bd.path.split('/').pop().replace(/\.(?:mbrd|mel-board|board\.md|md)$/i, '') : '無題');
   titleEl.dataset.bdEditing = '1';
   const input = document.createElement('input');
   input.type = 'text';

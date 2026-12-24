@@ -79,9 +79,9 @@
     try {
       const result = await apiPost('/references/delete-impact', { items, operation }, { silentError: true, ...(signal ? { signal } : {}) });
       if (result && result.ok) return { impact: result, failed: false };
-      return { impact: null, failed: true, reason: String(result?.error || result?.message || '') };
+      return { impact: null, failed: true, status: Number(result?.status), reason: String(result?.error || result?.message || '') };
     } catch (error) {
-      return { impact: null, failed: true, reason: String(error?.userMessage || error?.message || error || '') };
+      return { impact: null, failed: true, status: Number(error?.status ?? error?.response?.status), reason: String(error?.userMessage || error?.message || error || '') };
     }
   }
 
@@ -291,8 +291,9 @@
     const opts = Object.assign({}, options || {});
     if (!items.length) return { confirmed: true, operation: 'trash' };
     _noteDeleteRequest(items);
-    let { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
-    if ((failed || !impact) && !opts.signal?.aborted) {
+    let { impact, failed, reason, status } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    // 明示的な権限拒否を一時障害として再送しない。再実行は利用者の操作から始める。
+    if ((failed || !impact) && status !== 401 && status !== 403 && !opts.signal?.aborted) {
       // 保存先の一覧の作り直しなどと重なった一時的な失敗は、1回だけ取り直す。
       await new Promise(resolve => setTimeout(resolve, 300));
       ({ impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null));

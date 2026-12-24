@@ -70,6 +70,7 @@
         },
       };
       _runtime()?.setWorkspaceState?.(nextState);
+      if (!options.keepCaches && securityScopeId) window.MeldexFileLockStore?.warmDropboxWorkspace?.(this);
       return {
         ok: true,
         mounted: true,

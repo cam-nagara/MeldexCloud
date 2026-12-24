@@ -54,6 +54,13 @@
   pointer-events: auto;
 }
 
+/* 固定表示中の端は開く対象が無い。スマホでは上端ツールバーが高さ0になり、残った透明の感知帯が
+   直下のビュータブ行（ビュー名の入力欄を含む）へのタップを奪うため、固定中は感知帯ごと外す。 */
+.bd-immersive-root.bd-chrome-top-pinned > .bd-edge-sensor[data-edge="top"],
+.bd-immersive-root.bd-chrome-bottom-pinned > .bd-edge-sensor[data-edge="bottom"] {
+  display: none;
+}
+
 .bd-edge-sensor[data-edge="top"] {
   inset: 0 18px auto 18px;
   height: var(--bd-edge-sensor-size);

@@ -1,3 +1,35 @@
+      : new TextEncoder().encode(content));
+    const sourceId = String(snapshot.providerId || '');
+    const receipt = newPath !== oldPath ? await _moveEntry(provider, oldPath, newPath, {
+      returnReceipt: true, createParent: false,
+      ...(sourceId ? { preparedSource: { id: sourceId, path: oldPath } } : {}),
+    }) : null;
+    const movedMeta = receipt?.metadata;
+    if (!changesTitle) return movedMeta || null;
+    const equalBytes = (a, b) => a.length === b.length && a.every((byte, index) => b[index] === byte);
+    try {
+      // Dropbox moves preserve the revision. A matching move receipt proves
+      // which bytes moved, and the conditional write detects subsequent edits.
+      const moved = movedMeta?.id && movedMeta.id === snapshot.providerId && movedMeta.rev === snapshot.etag
+        ? snapshot : await readSnapshot(newPath);
+      if (!moved.etag) throw new Error('移動後の版を確認できないため題名を保存しません');
+      if ((sourceId && moved.providerId !== sourceId)
+          || (packageSource ? !equalBytes(moved.bytes, snapshot.bytes) : decoder.decode(moved.bytes) !== original)) {
+        const conflict = new Error('改名の間に文書が更新されたため題名の保存を中止しました');
+        conflict.status = 409;
+        throw conflict;
+      }
+      const saved = await provider.uploadBytesConditional(newPath, nextBytes, moved.etag);
+      return { ...movedMeta, ...saved };
+    } catch (error) {
+      let current;
+      try { current = await readSnapshot(newPath); } catch (_) { /* 応答不明の時は保存済み内容を戻し書きしない。 */ }
+      if (sourceId && current && current.providerId !== sourceId) {
+        error.detail = { ...(error.detail || {}), source_path: oldPath, target_path: newPath, provider_id: sourceId };
+        error.message += '。改名先で元のファイルIDを確認できませんでした。フォルダを開き直してください';
+        throw error;
+      }
+      if (current && (packageSource ? equalBytes(current.bytes, nextBytes) : decoder.decode(current.bytes) === content)) {
         // 保存できた後に応答だけが切れた。同じ内容と版を確認して完了にする。
         return { ...(current.providerId ? { id: current.providerId } : {}), rev: current.etag };
       }
@@ -866,35 +898,3 @@
     const rootLocation = await Promise.resolve().then(() => provider._dropboxLocation('')).catch(() => null);
     const resolvedKind = String(rootLocation?.namespaceKind || namespaceKind);
     const boundary = String(describe?.boundary || describe?.namespace_kind || describe?.namespaceKind || resolvedKind);
-    if (!accountId || !namespaceId || !boundary || !String(vaultPath || '') || resolvedKind !== namespaceKind) return null;
-    return { accountId, namespace: `${namespaceKind}:${namespaceId}`, namespaceKind, boundary, vaultPath: String(vaultPath), provider };
-  }
-  function _moveTransportContext(snapshot, body, item = null) {
-    const value = item ? { ...(body || {}), ...item } : (body || {});
-    const expected = value.expected_provider_id;
-    if (!snapshot || !_moveTransportIdentity(expected)) return null;
-    const source = String(value.path || value.source || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const destination = String(value.dest_folder ?? value.destination_folder ?? value.destination ?? '')
-      .replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    if (!source) return null;
-    let sourceLocation, destinationLocation;
-    try {
-      sourceLocation = snapshot.provider._dropboxLocation(source);
-      const leaf = source.replace(/\/+$/, '').split('/').pop() || '';
-      destinationLocation = snapshot.provider._dropboxLocation([destination, leaf].filter(Boolean).join('/'));
-    } catch (_) { return null; }
-    if (!sourceLocation || !destinationLocation) return null;
-    const sourceNamespace = String(sourceLocation.namespaceKind || '');
-    const destinationNamespace = String(destinationLocation.namespaceKind || '');
-    if (sourceNamespace !== snapshot.namespaceKind || destinationNamespace !== snapshot.namespaceKind) return null;
-    return { accountId: snapshot.accountId, namespace: snapshot.namespace, boundary: snapshot.boundary,
-      vaultPath: snapshot.vaultPath, source: sourceLocation.path || source, destination: destinationLocation.path || destination,
-      expectedProviderId: String(expected) };
-  }
-  function _moveTransportPrepare(endpoint, body, context, batchIndex = null, batchSize = null) {
-    if (body?.operation_id) return { body, key: null, operationId: String(body.operation_id) };
-    if (!context) {
-      return { body: { ...(body || {}), operation_id: _moveTransportId() }, key: null, operationId: null };
-    }
-    const key = JSON.stringify({ endpoint, accountId: context.accountId, namespace: context.namespace,
-      boundary: context.boundary, vaultPath: context.vaultPath, source: context.source, destination: context.destination,

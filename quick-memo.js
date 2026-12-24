@@ -139,7 +139,7 @@
     }
     listenInstallPrompt();
     registerServiceWorker();
-    if (shareAccepted !== false) setStatus(controllerErrors.length
+    if (shareAccepted !== false && !els.syncStatus.classList.contains('qm-toast-error')) setStatus(controllerErrors.length
       ? '一部の補助機能を読み込めませんでした。基本操作は利用できます'
       : '入力できます');
     await openRequestedMemo();
@@ -249,7 +249,7 @@
         eraserBtn: els.eraserBtn,
         clearBtn: els.clearDrawingBtn,
         onChanged: scheduleSave,
-        onStatus: setStatus,
+        onStatus: (message, isError) => setStatus(message, isError, true),
         onHistoryChange(next) {
           state.drawingHistory = next;
           updateHistoryButtons();
@@ -2022,22 +2022,22 @@
       });
   }
 
-  function setStatus(message, isError) {
+  function setStatus(message, isError, showToast = false) {
     if (!els.syncStatus) return;
     els.syncStatus.textContent = message;
     els.syncStatus.classList.toggle('qm-toast-error', !!isError);
-    if (isError) {
-      if (typeof window.showStatus === 'function') window.showStatus(message, true);
-      else {
-        const toast = document.getElementById('standalone-toast');
-        if (toast) {
-          toast.textContent = message;
-          toast.classList.add('visible', 'error');
-          clearTimeout(state.errorToastTimer);
-          state.errorToastTimer = setTimeout(() => toast.classList.remove('visible'), 6500);
-        }
-      }
+    if (!isError && !showToast) return;
+    // 本体用の showStatus はステータスバーがない画面ではログ出力だけになる。
+    const toast = document.getElementById('standalone-toast');
+    if (!toast || (!showToast && typeof window.showStatus === 'function')) {
+      window.showStatus?.(message, isError);
+      return;
     }
+    toast.textContent = message;
+    toast.classList.add('visible');
+    toast.classList.toggle('error', !!isError);
+    clearTimeout(state.errorToastTimer);
+    state.errorToastTimer = setTimeout(() => toast.classList.remove('visible'), 6500);
   }
 
   // --- タグチップ ---------------------------------------------------------

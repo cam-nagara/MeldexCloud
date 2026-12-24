@@ -73,6 +73,12 @@
     if (_bridgeUpdating) return;
     _mountAllPanes({ claimPaneId: paneId });
     _syncStateView();
+    // 表示中の別シートをクリックするだけではタブ切替も再描画も起きない。
+    // 表示先と同時に取り消し先も合わせる。埋め込みの入力先は既存の解決処理に従う。
+    if (typeof _meldexSyncActiveTabHistoryScope === 'function'
+        && _DETAIL_DB_VIEW_TYPES.has(_detailNormalizeTabType(_detailPaneActiveTab(paneId)))) {
+      _meldexSyncActiveTabHistoryScope();
+    }
     _mountFloatingAnnotationUi();
     if (typeof navNavigating !== 'undefined' && navNavigating) return;
     _syncDetailForActivePane(paneId);

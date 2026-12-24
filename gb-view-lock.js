@@ -61,6 +61,13 @@
     else { _cache.clear(); _inflight.clear(); }
   }
 
+  async function _requireHistorySheet() {
+    if (document.readyState === 'loading') {
+      await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+    }
+    if (!window.MeldexChatManagementSheet?.handleApi) throw new Error('チャット履歴の管理シートを読み込めません');
+  }
+
   async function get(vk, { retry = false } = {}) {
     if (!vk) return null;
     const cached = _cache.get(vk);
@@ -68,7 +75,13 @@
     if (_inflight.has(vk)) return _inflight.get(vk);
     const p = (async () => {
       try {
-        const raw = await apiFetch('/view-lock?view_key=' + encodeURIComponent(vk));
+        // 履歴の管理シートは端末内だけの仮想シート。タブ復元が管理シートの
+        // 登録に先行しても、通常のサーバーの「未ロック」を記憶しない。
+        if (vk.startsWith('meldex-chat-history/') && !window.MeldexChatManagementSheet?.handleApi) {
+          await _requireHistorySheet();
+        }
+        // 初回の境界ドラッグも判定完了を待つ。背景の一覧・同期の空きを待たせない。
+        const raw = await apiFetch('/view-lock?view_key=' + encodeURIComponent(vk), { foreground: true });
         const entry = {
           view_key: vk,
           status: raw?.locked ? 'locked' : 'unlocked',
@@ -590,6 +603,10 @@
           return;
         }
         const prevValue = el._vlPrevValue !== undefined ? el._vlPrevValue : readValue(el);
+        // シートの行チェックは押下時に反転し、change も発行済み。確認を待つ間に
+        // 押下済みの印が消えるので、クリックを再送すべきかはここで記録する。
+        const rowSelectionHandled = el._rowSelectPointerdownHandled === true
+          && !e.shiftKey && el.matches?.('input.row-select-cb');
         const inputReplay = captureInputReplay(e, el);
         let pendingInput = null;
         if (inputReplay) {
@@ -602,19 +619,33 @@
           var inputOrder = (pendingInput.queued = (pendingInput.queued || 0) + 1);
         }
         // ロック状態の初回取得中にドラッグ開始を失わない。解除・確認が
-        // 成功し、同じポインターを押し続けている場合だけ開始を再配信する。
+        // 成功した場合だけ再配信する。初回確認中に離したパネル境界は
+        // 終点まで一度で適用し、キャンセルや次の操作には持ち越さない。
         let pointerEnded = false;
         let latestPointer = e;
-        const pointerEnd = event => { if (event.pointerId === e.pointerId) pointerEnded = true; };
-        const pointerMove = event => { if (event.pointerId === e.pointerId) latestPointer = event; };
+        let splitRelease = null;
+        const shortSplitDrag = !cached && e.button === 0 && e.isPrimary
+          && el.matches?.('.gb-split-handle');
+        const supersede = () => { pointerEnded = true; splitRelease = null; };
+        const pointerEnd = event => {
+          if (event.pointerId !== e.pointerId || pointerEnded) return;
+          pointerEnded = true;
+          if (shortSplitDrag && event.type === 'pointerup' && latestPointer !== e
+              && (event.clientX !== e.clientX || event.clientY !== e.clientY)) splitRelease = event;
+        };
+        const pointerMove = event => {
+          if (!pointerEnded && event.pointerId === e.pointerId) latestPointer = event;
+        };
         const replayPointer = e.type === 'pointerdown' && typeof PointerEvent === 'function';
         if (replayPointer) {
+          if (shortSplitDrag) document.addEventListener('pointerdown', supersede, true);
           document.addEventListener('pointerup', pointerEnd, true);
           document.addEventListener('pointercancel', pointerEnd, true);
           document.addEventListener('pointermove', pointerMove, true);
         }
         const cleanupPointer = () => {
           if (!replayPointer) return;
+          if (shortSplitDrag) document.removeEventListener('pointerdown', supersede, true);
           document.removeEventListener('pointerup', pointerEnd, true);
           document.removeEventListener('pointercancel', pointerEnd, true);
           document.removeEventListener('pointermove', pointerMove, true);
@@ -633,6 +664,7 @@
             if (e.type === 'change') {
               el.dispatchEvent(new Event('change', { bubbles: true }));
             } else if (e.type === 'click' && el.isConnected && getActiveInfo()?.viewKey === info.viewKey) {
+              if (rowSelectionHandled) return;
               // セルなど編集ホスト内の場所を押した場合、ホスト全体へのclickに
               // 置き換えると最初のセル選択が失われる。接続中の元の対象へ戻す。
               const target = t.isConnected && el.contains?.(t) && typeof t.click === 'function' ? t : el;
@@ -671,12 +703,15 @@
               pendingInput.end = inputReplay.kind === 'contenteditable'
                 ? (selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : inputReplay.range?.cloneRange())
                 : (Number.isInteger(el.selectionStart) ? el.selectionStart : (replayed?.end ?? inputReplay.start + inputReplay.data.length));
-            } else if (replayPointer && !pointerEnded && el.isConnected && getActiveInfo()?.viewKey === info.viewKey) {
+            } else if (replayPointer && (!pointerEnded || splitRelease) && el.isConnected
+                && !isLocked(info.viewKey) && getActiveInfo()?.viewKey === info.viewKey) {
+              cleanupPointer();
               const init = event => ({ bubbles: true, cancelable: true, pointerId: e.pointerId,
                 pointerType: e.pointerType, isPrimary: e.isPrimary, button: 0, buttons: 1,
                 clientX: event.clientX, clientY: event.clientY });
               el.dispatchEvent(new PointerEvent('pointerdown', init(e)));
-              if (latestPointer !== e) document.dispatchEvent(new PointerEvent('pointermove', init(latestPointer)));
+              if (latestPointer !== e) document.dispatchEvent(new PointerEvent('pointermove', init(splitRelease || latestPointer)));
+              if (splitRelease) document.dispatchEvent(new PointerEvent('pointerup', { ...init(splitRelease), buttons: 0 }));
             }
           } catch (_) {}
         }).catch(() => {}).finally(() => {

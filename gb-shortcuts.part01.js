@@ -1175,15 +1175,11 @@ const _shortcutHandlers = {
     if (ae && ae.isConnected !== false && (ae.contentEditable === 'true' || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return false;
     const table = activeCell?.closest?.('table') || document.getElementById('pivot-table');
     if (!table) return false;
-    const dataRows = Array.from(table.querySelectorAll('tbody tr:not(.new-entity-row):not(.new-entity-spacer-row):not(.db-virtual-spacer-row):not(.group-header-row)'));
-    const thAll = Array.from(table.querySelectorAll('thead th'));
-    const tr = activeCell.parentElement;
-    const colIdx = Array.from(tr.children).indexOf(activeCell);
-    const rowIdx = dataRows.indexOf(tr);
     // エントリ名列は並べ替え可能で位置が固定でないため、colIdx ではなくクラスで判定する
     if (activeCell.classList.contains('col-entity')) {
-      const nameLabel = activeCell.querySelector('.entity-name-label');
-      if (nameLabel) nameLabel.click();
+      const open = activeCell.querySelector('.entity-row-open-btn');
+      if (!open) return false;
+      open.click();
     } else {
       if (typeof _dbStartCellInlineEditor === 'function') {
         _dbStartCellInlineEditor(activeCell, { preferExistingValue: true });
@@ -1193,6 +1189,12 @@ const _shortcutHandlers = {
           valText.click();
           return;
         }
+        // 行と見出しの探索は旧編集経路で空セルに追記するときだけ行う。
+        const dataRows = Array.from(table.querySelectorAll('tbody tr:not(.new-entity-row):not(.new-entity-spacer-row):not(.db-virtual-spacer-row):not(.group-header-row)'));
+        const thAll = Array.from(table.querySelectorAll('thead th'));
+        const tr = activeCell.parentElement;
+        const colIdx = Array.from(tr.children).indexOf(activeCell);
+        const rowIdx = dataRows.indexOf(tr);
         const entityName = dataRows[rowIdx]?.querySelector('.entity-name-label')?.textContent;
         const propName = thAll[colIdx]?.dataset?.prop;
         if (entityName && propName && state.currentDbPath) {
@@ -1207,8 +1209,6 @@ const _shortcutHandlers = {
     const ae = document.activeElement;
     if (ae && ae.isConnected !== false && (ae.contentEditable === 'true' || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return false;
     const table = activeCell?.closest?.('table') || document.getElementById('pivot-table');
-    const tr = activeCell.parentElement;
-    const colIdx = Array.from(tr.children).indexOf(activeCell);
     // エントリ名列は並べ替え可能で位置が固定でないため、colIdx ではなくクラスで判定する
     if (activeCell.classList.contains('col-entity')) {
       const nameLabel = activeCell.querySelector('.entity-name-label');
@@ -1225,6 +1225,9 @@ const _shortcutHandlers = {
           valText.click();
           return;
         }
+        // 行と見出しの探索は旧編集経路で空セルに追記するときだけ行う。
+        const tr = activeCell.parentElement;
+        const colIdx = Array.from(tr.children).indexOf(activeCell);
         const dataRows = Array.from(table.querySelectorAll('tbody tr:not(.new-entity-row):not(.new-entity-spacer-row):not(.db-virtual-spacer-row):not(.group-header-row)'));
         const thAll = Array.from(table.querySelectorAll('thead th'));
         const rowIdx = dataRows.indexOf(tr);

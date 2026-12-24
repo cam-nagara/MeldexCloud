@@ -24,9 +24,13 @@
     return current;
   }
   function element(id) {
-    const host = get();
-    if (host?.root.dataset.editorLocalId === id) return host.root;
-    return host?.root.querySelector('[data-editor-local-id="' + id + '"]') || document.getElementById(id);
+    // 別種のエディタ（例: 縦書き）にノートの操作部品がない時は、
+    // 表示判定の getClientRects で全体の配置を確定する必要がない。
+    const root = current?.root;
+    const local = root?.dataset.editorLocalId === id ? root
+      : root?.querySelector('[data-editor-local-id="' + id + '"]');
+    if (local && get()?.root === root) return local;
+    return document.getElementById(id);
   }
   // 書き出し・公開などが「表示中の本文・表」を探す時の共通の入口。サブパネル・トピック内の
   // エディタが操作対象ならその中から、そうでなければページから探す（ID が1つと決め打ちしない）。
@@ -257,7 +261,7 @@
     }
     return count;
   }
-  function returnToMain() {
+  function returnToMain(options) {
     const host = [...hosts.values()].find(h => h.surface !== 'subpanel' && h.root.isConnected && !h.root.closest('[hidden]') && h.root.getClientRects().length);
     if (host) {
       if (host.auto) {
@@ -276,7 +280,10 @@
     else {
       current = null; generation++;
       const paneId = window.GBPaneDefaultLayout?.resolveMainPaneId?.({ contentOnly: true });
-      if (paneId && typeof GBLayout !== 'undefined') GBLayout.setActivePane(paneId, { sync: true });
+      if (paneId && typeof GBLayout !== 'undefined'
+          && (paneId !== options?.activatedPaneId || GBLayout.activePane !== paneId)) {
+        GBLayout.setActivePane(paneId, { sync: true });
+      }
     }
   }
   function onPathRename(oldPath, newPath, options = {}) {

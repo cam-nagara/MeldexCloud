@@ -1,3 +1,234 @@
+  _outlinerKeyboardRestoreFocus(row, focusSeq);
+  row.scrollIntoView({ block: 'nearest' });
+  return true;
+}
+
+// Enter／メニュー「開く」と同じ共通アクティベーション経路を使う
+function _outlinerKeyboardActivateNode(nodeEl) {
+  const row = _outlinerKeyboardRow(nodeEl);
+  if (!nodeEl || !row) return false;
+  const focusSeq = ++_outlinerKeyboardFocusSeq;
+  try {
+    const opened = window.GBOutlinerActivation?.activateNode(nodeEl);
+    Promise.resolve(opened).finally(() => _outlinerKeyboardRestoreFocus(row, focusSeq));
+  } catch (err) {
+    _outlinerKeyboardRestoreFocus(row, focusSeq);
+    throw err;
+  }
+  return true;
+}
+
+// F2: 名前変更開始（ダブルクリックの旧割当はここへ移動済み）
+function _outlinerKeyboardStartRename(nodeEl) {
+  const row = _outlinerKeyboardRow(nodeEl);
+  const label = row?.querySelector(':scope > .tree-label');
+  const item = nodeEl?._nodeData;
+  if (!row || !label || !item) return false;
+  return window.GBOutlinerActivation?.startRenameForNode(nodeEl, label, item) || false;
+}
+
+function _outlinerKeyboardScopeFromTarget(target) {
+  if (target?.closest?.('#body-home')) return '#body-home';
+  if (target?.closest?.('#body-workspaces')) return '#body-workspaces';
+  if (target?.closest?.('#outliner-tree')) return '#outliner-tree';
+  if (target?.id === 'tree-scroll-container') return '#outliner-tree';
+  return '';
+}
+
+function _outlinerKeyboardNodeFromTarget(target, scopeSelector) {
+  const direct = target?.closest?.('.tree-node') || null;
+  if (direct && (!scopeSelector || direct.closest(scopeSelector))) return direct;
+  if (treeSelection.lastClicked && (!scopeSelector || treeSelection.lastClicked.closest(scopeSelector))) return treeSelection.lastClicked;
+  const activeRow = document.querySelector(`${scopeSelector || '#outliner-tree'} .tree-node-row.active`);
+  return activeRow?.closest?.('.tree-node') || null;
+}
+
+function _outlinerKeyboardToggle(nodeEl, expand) {
+  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
+  if (!toggle || toggle.dataset.expanded === undefined) return false;
+  const expanded = toggle.dataset.expanded === 'true';
+  if (expand === true && !expanded) { toggle.click(); return true; }
+  if (expand === false && expanded) { toggle.click(); return true; }
+  return false;
+}
+
+function _outlinerKeyboardIsExpandable(nodeEl) {
+  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
+  return !!toggle && toggle.dataset.expanded !== undefined;
+}
+
+function _outlinerKeyboardIsExpanded(nodeEl) {
+  const toggle = nodeEl?.querySelector?.(':scope > .tree-node-row .tree-toggle') || null;
+  return !!toggle && toggle.dataset.expanded === 'true';
+}
+
+// 標準Tree View操作（§2.4）: 閉じている子項目なら親へ選択を移す
+function _outlinerKeyboardParentNode(nodeEl) {
+  const container = nodeEl?.parentElement || null;
+  return container?.closest?.('.tree-node') || null;
+}
+
+// 標準Tree View操作（§2.4）: 展開済みの親なら最初の子へ選択を移す
+function _outlinerKeyboardFirstChildNode(nodeEl) {
+  const childrenDiv = nodeEl?.querySelector?.(':scope > .tree-children') || null;
+  return childrenDiv?.querySelector?.(':scope > .tree-node') || null;
+}
+
+function _handleOutlinerTreeKeydown(event) {
+  // フォルダツリーにフォーカスがある時の Ctrl+Z / Ctrl+Y は、フォルダツリーの操作（作成・複製・移動・削除・
+  // 編集ロック）が入る共通の履歴を戻す・進める。以前は開いているエディタ（クリックで開いたノート等）の範囲になり、
+  // 作った・複製したものを消す記録へは安全のため落ちないので「元に戻す操作がありません」になっていた（2026-11-22 M-014）。
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.defaultPrevented) {
+    const key = String(event.key || '').toLowerCase();
+    const isUndo = key === 'z' && !event.shiftKey;
+    const isRedo = key === 'y' || (key === 'z' && event.shiftKey);
+    if ((isUndo || isRedo) && !event.target?.closest?.('input, textarea, select, [contenteditable="true"]')
+        && _outlinerKeyboardScopeFromTarget(event.target) && typeof historyUndo === 'function') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isUndo) historyUndo(''); else historyRedo('');
+      return;
+    }
+  }
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Enter', 'F2', 'Delete'].includes(event.key)) return;
+  const target = event.target;
+  if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+  const scopeSelector = _outlinerKeyboardScopeFromTarget(target);
+  if (!scopeSelector) return;
+  const current = _outlinerKeyboardNodeFromTarget(target, scopeSelector);
+  event.preventDefault();
+  event.stopPropagation();
+  _outlinerKeyboardMarkActive();
+  if (event.key === 'ArrowLeft') {
+    if (!current) return;
+    if (_outlinerKeyboardIsExpandable(current) && _outlinerKeyboardIsExpanded(current)) {
+      _outlinerKeyboardToggle(current, false);
+      return;
+    }
+    // 展開中でない（閉じた子項目・葉）場合は親へ選択を移す
+    const parent = _outlinerKeyboardParentNode(current);
+    if (parent) _outlinerKeyboardSelectNode(parent);
+    return;
+  }
+  if (event.key === 'ArrowRight') {
+    if (!current) return;
+    if (_outlinerKeyboardIsExpandable(current)) {
+      if (!_outlinerKeyboardIsExpanded(current)) {
+        _outlinerKeyboardToggle(current, true);
+        return;
+      }
+      // 展開済みなら最初の子へ選択を移す
+      const firstChild = _outlinerKeyboardFirstChildNode(current);
+      if (firstChild) {
+        _outlinerKeyboardSelectNode(firstChild);
+      } else {
+        // 展開直後（子の読み込み中）に2打目のArrowRightが押された場合、
+        // まだ子ノードがDOMに存在せずno-opになってしまう。読み込み完了後に
+        // 最初の子へフォーカス移動するデフォルト動作を予約しておく
+        // （gb-outliner.part01.part02.js の読み込み完了処理が消化する）。
+        const childrenDiv = current.querySelector?.(':scope > .tree-children') || null;
+        if (childrenDiv && childrenDiv.dataset.loading === 'true') {
+          childrenDiv._outlinerPendingArrowRightFocusNode = current;
+        }
+      }
+    }
+    return;
+  }
+  if (event.key === 'Enter') {
+    if (current) _outlinerKeyboardActivateNode(current);
+    return;
+  }
+  if (event.key === 'F2') {
+    if (current) _outlinerKeyboardStartRename(current);
+    return;
+  }
+  // Delete: ツリーにフォーカスがある時はツリーの選択を削除する（マニュアルのショートカット）。
+  // 以前はツリーで扱わず、全体のショートカットがフォルダパネルの選択を削除していた（2026-11-22 M-014）。
+  if (event.key === 'Delete') {
+    if (current && !treeSelection.has(current)) {
+      treeSelection.clear();
+      treeSelection.add(current);
+      treeSelection.lastClicked = current;
+    }
+    if (typeof deleteOutlinerTreeSelection === 'function') deleteOutlinerTreeSelection();
+    return;
+  }
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    if (_outlinerKeyboardTryVirtualStep(current, event.key)) return;
+  }
+  const nodes = _getVisibleTreeNodes(scopeSelector);
+  if (!nodes.length) return;
+  const rawIndex = nodes.indexOf(current);
+  const currentIndex = rawIndex >= 0 ? rawIndex : (event.key === 'ArrowUp' ? 0 : -1);
+  const nextIndex = event.key === 'ArrowUp'
+    ? Math.max(0, currentIndex - 1)
+    : Math.min(nodes.length - 1, currentIndex + 1);
+  _outlinerKeyboardSelectNode(nodes[nextIndex]);
+}
+
+// 仮想化フォルダ(150件超)の直下の子は、表示範囲＋オーバースキャン分しか実DOM化されない
+// （gb-outliner-virtual-render.js）。_getVisibleTreeNodes()はDOM実体限定のため、
+// マウント範囲の境界（例: 220件中30件目で止まる）に達すると↓を押し続けても進めなくなり、
+// 選択行がスクロールでアンマウント済みだとcurrent===nullになってnodes[0]（無関係な行）へ
+// 飛んでしまう。この関数はUp/Downで「現在の選択が仮想化コンテナの内側にある」場合に、
+// GBOutlinerVirtualの論理モデルを直接参照して次の論理行を求め、必要なら
+// GBOutlinerVirtualRender.ensureLogicalIndexMounted()でスクロール補正+即時再マウントしてから
+// 選択する。処理した場合はtrueを返し、呼び出し元はDOM実体限定のフォールバックへ進まない。
+// 非仮想化フォルダ、または現在の選択が仮想化コンテナに属さない場合はfalseを返し、
+// 既存の_getVisibleTreeNodes経路（親/兄弟への移動を含む）へそのまま委ねる
+// （非仮想化フォルダの既存挙動は変更しない）。
+function _outlinerKeyboardVirtualContainerFor(nodeEl) {
+  const childrenDiv = nodeEl && nodeEl.parentElement;
+  return (childrenDiv && childrenDiv.dataset && childrenDiv.dataset.virtual === 'true') ? childrenDiv : null;
+}
+
+function _outlinerKeyboardTryVirtualStep(current, key) {
+  const vr = window.GBOutlinerVirtualRender;
+  if (!vr || typeof vr.ensureLogicalIndexMounted !== 'function') return false;
+
+  let childrenDiv = null;
+  let path = null;
+  let recoveringUnmounted = false;
+  if (current) {
+    childrenDiv = _outlinerKeyboardVirtualContainerFor(current);
+    if (!childrenDiv) return false; // 非仮想化行の通常移動は既存経路(_getVisibleTreeNodes)に委ねる
+    path = current._nodeData && current._nodeData.path;
+  } else {
+    // 選択行がアンマウント済み(current===null): treeSelection.lastClickedが保持する
+    // 安定パス(._nodeData.path、DOM接続の有無に依存しない)から所属コンテナを復元する。
+    const lastPath = treeSelection.lastClicked && treeSelection.lastClicked._nodeData && treeSelection.lastClicked._nodeData.path;
+    if (!lastPath || typeof vr.containerForPath !== 'function') return false;
+    childrenDiv = vr.containerForPath(lastPath);
+    if (!childrenDiv) return false;
+    path = lastPath;
+    recoveringUnmounted = true;
+  }
+
+  const state = childrenDiv._virtualState;
+  if (!state || !path) return false;
+  const currentIndex = state.flat.findIndex(entry => entry.id === path);
+  if (currentIndex < 0) return false;
+
+  const delta = key === 'ArrowUp' ? -1 : 1;
+  const nextIndex = Math.max(0, Math.min(state.flat.length - 1, currentIndex + delta));
+  // コンテナの論理先頭/末尾に既に居て、これ以上コンテナ内側では動けない場合
+  // （かつアンマウント復帰中でもない場合）は、親/兄弟への移動を含む既存経路に委ねる。
+  if (nextIndex === currentIndex && !recoveringUnmounted) return false;
+
+  const target = state.mountedByIndex.get(nextIndex) || vr.ensureLogicalIndexMounted(childrenDiv, nextIndex);
+  if (!target) return false;
+  _outlinerKeyboardSelectNode(target);
+  return true;
+}
+
+(function initOutlinerTreeKeyboardNavigation() {
+  const scroller = document.getElementById('tree-scroll-container');
+  if (!scroller) return;
+  if (!scroller.hasAttribute('tabindex')) scroller.tabIndex = 0;
+  scroller.addEventListener('keydown', _handleOutlinerTreeKeydown);
+})();
+
 // ドラッグ中のホイールスクロール対応
 (function() {
   let _isDragging = false;

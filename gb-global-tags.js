@@ -297,13 +297,53 @@
     invalidateTagsCatalogCache(sourceFolder);
     notifyTagsCatalogChanged(reason || 'dictionary-sheet-updated', null, sourceFolder);
   }
+  // タグ1件の変更を、別のキーで持っている同じ辞書の取得結果へその1件だけ当てる。
+  // 以前は全キーの取得結果を捨てていたため、シートの共通タグ列（保存先を明示したキー）が
+  // 名前変更のたびに辞書の全件（標準辞書込みで約1,800タグ）を取り直していた。
+  // 同じ辞書かどうかは「変更したタグのIDをその取得結果が持っているか」で分かる（IDは辞書ごとに別）。
+  // 当てられない時（プリセットの変更でプリセット一覧が変わりうる、件数が合わない等）は null を返し、従来どおり取り直す。
+  function catalogWithUpdatedTag(previous, result) {
+    const updated = result?.tag;
+    const id = String(updated?.id || '');
+    if (!id || !Array.isArray(previous?.tags) || !Array.isArray(result?.tags)) return null;
+    const index = previous.tags.findIndex(tag => String(tag?.id || '') === id);
+    if (index < 0) return null;
+    const before = previous.tags[index];
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    if (!same(before.presets, updated.presets) || !same(before.group_id ?? null, updated.group_id ?? null)) return null;
+    const order = new Map(result.tags.map((tag, position) => [String(tag?.id || ''), position]));
+    const tags = previous.tags.slice();
+    tags[index] = { ...before, ...updated };
+    // 並びは変更の応答（サーバーの並び順）に合わせる。応答にないタグ（管理者タグなど）は元の位置のまま。
+    const slots = [];
+    tags.forEach((tag, position) => { if (order.has(String(tag?.id || ''))) slots.push(position); });
+    if (slots.length !== order.size) return null;
+    const personal = slots.map(position => tags[position])
+      .sort((a, b) => order.get(String(a.id)) - order.get(String(b.id)));
+    slots.forEach((position, i) => { tags[position] = personal[i]; });
+    return { ...previous, tags };
+  }
   function publishTagsCatalogMutation(reason, result, sourceFolder) {
     const key = sourceCacheKey(sourceFolder);
+    const carried = [];
+    if (reason === 'tag-updated') {
+      for (const [otherKey, entry] of _tagsCatalogCache) {
+        const previous = _tagsCatalogLastResolved.get(otherKey);
+        // 取得の途中（結果がまだ無い）のものには当てない。捨てて取り直す。
+        if (otherKey === key || !entry.settled || !previous || (Date.now() - entry.at) >= TAGS_CATALOG_CACHE_TTL_MS) continue;
+        const next = catalogWithUpdatedTag(previous, result);
+        if (next) carried.push([otherKey, entry.at, next]);
+      }
+    }
     // 別のキーで持っている同じ辞書の取得結果も捨てる（invalidateTagsCatalogCache の説明を参照）
     _tagsCatalogCache.clear();
+    for (const [otherKey, at, next] of carried) {
+      _tagsCatalogLastResolved.set(otherKey, next);
+      _tagsCatalogCache.set(otherKey, { at, promise: Promise.resolve(next), settled: true });
+    }
     if (Array.isArray(result?.tags) && Array.isArray(result?.groups)) {
       _tagsCatalogLastResolved.set(key, result);
-      _tagsCatalogCache.set(key, { at: Date.now(), promise: Promise.resolve(result) });
+      _tagsCatalogCache.set(key, { at: Date.now(), promise: Promise.resolve(result), settled: true });
     }
     notifyTagsCatalogChanged(reason, result, sourceFolder);
     return result;
@@ -314,14 +354,19 @@
     if (cached && (Date.now() - cached.at) < TAGS_CATALOG_CACHE_TTL_MS) {
       return cached.promise;
     }
+    const entry = { at: Date.now(), promise: null, settled: false };
     const promise = loadTags(sourceFolder).then(data => {
-      _tagsCatalogLastResolved.set(key, data);
+      // 取得の途中で辞書が変わって別の結果へ置き換わっていたら、古い取得結果で上書きしない。
+      const current = _tagsCatalogCache.get(key);
+      if (!current || current === entry) _tagsCatalogLastResolved.set(key, data);
+      if (current === entry) entry.settled = true;
       return data;
     }).catch(err => {
-      _tagsCatalogCache.delete(key);
+      if (_tagsCatalogCache.get(key) === entry) _tagsCatalogCache.delete(key);
       throw err;
     });
-    _tagsCatalogCache.set(key, { at: Date.now(), promise });
+    entry.promise = promise;
+    _tagsCatalogCache.set(key, entry);
     return promise;
   }
   // 同期参照用: 直近で解決済みのタグカタログ（未取得なら null）。フィルタ適用など
@@ -897,11 +942,12 @@
       ? '編集状態を確認しています...'
       : (ui.mutationBlocked ? blockedReason : '');
     renderOsTagSyncState(ui, provisional ? null : data?.os_sync);
+    ui.renderedTagData = data;
     if (!cachedCatalog && !ui.catalogRefreshPending) {
       ui.catalogRefreshPending = true;
       loadTagsCached(sourceFolderForTarget(targetPath)).then(() => {
         ui.catalogRefreshPending = false;
-        if (ui.chips.isConnected) renderTargetEditorTagsData(targetPath, ui, refresh, data);
+        if (ui.chips.isConnected) renderTargetEditorTagsData(targetPath, ui, refresh, ui.renderedTagData);
       }).catch(() => {
         ui.catalogRefreshPending = false;
       });
@@ -911,7 +957,12 @@
   async function refreshTargetEditorTags(targetPath, ui, refresh, options) {
     const revision = (ui.refreshRevision || 0) + 1;
     ui.refreshRevision = revision;
-    const immediate = options?.force ? null : getCachedTargetTagsSync(targetPath);
+    // フォルダ側の無効化でキャッシュが消えても、保存完了した対象の応答はすぐ表示する。
+    // 続く再取得も行い、競合状態や辞書の更新を反映する。
+    const saved = options?.saved;
+    const committed = saved?.ok && saved._provisional === false && Array.isArray(saved.tags)
+      && normalizeTargetPath(saved.path) === normalizeTargetPath(targetPath);
+    const immediate = options?.force ? null : (committed ? saved : getCachedTargetTagsSync(targetPath));
     if (immediate) renderTargetEditorTagsData(targetPath, ui, refresh, immediate);
     else ui.msg.textContent = 'タグを読み込んでいます...';
     try {
@@ -991,9 +1042,9 @@
       if (!name) return;
       ui.add.disabled = true;
       try {
-        await addTargetTag(targetPath, name);
+        const saved = await addTargetTag(targetPath, name);
         ui.input.value = '';
-        await refresh();
+        await refresh({ saved });
         await refreshTargetTagOptions(ui.datalist, targetPath);
         if (window.MeldexTagManagement && typeof window.MeldexTagManagement.refresh === 'function') {
           window.MeldexTagManagement.refresh();
@@ -1075,8 +1126,8 @@
       },
       async onRemove() {
         try {
-          await removeTargetTag(path, tag);
-          await refresh();
+          const saved = await removeTargetTag(path, tag);
+          await refresh({ saved });
         } catch (err) {
           if (typeof onError === 'function') onError('タグを外せませんでした: ' + targetTagErrorReason(err));
         }

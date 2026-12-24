@@ -866,8 +866,8 @@
     _appliedThemeVarKeys.clear();
   }
 
-  function invalidatePaletteTargetCache() {
-    _paletteTargetCache = null;
+  function invalidatePaletteTargetCache(targets = null) {
+    _paletteTargetCache = targets;
     if (!_activeThemeColorSet) return;
     if (_paletteBindRaf) return;
     const requestFrame = global.requestAnimationFrame || (fn => setTimeout(fn, 16));
@@ -876,6 +876,9 @@
       if (_activeThemeColorSet) bindPaletteTargets(_activeThemeColorSet);
     });
   }
+
+  const PALETTE_DETAIL_PANELS = '#detail-tab-board-card, #detail-tab-board-line';
+  let _paletteFullRescanQueued = false;
 
   function ensurePaletteObserver() {
     if (_paletteObserver || typeof MutationObserver === 'undefined') return;
@@ -894,7 +897,4 @@
       _paletteObserver = global.GBMutationBus.subscribe('theme-palette-targets', {
         // 対象一覧を捨てた後で、作り直し待ちの間は調べても結果は変わらない。画面の作り直しで
         // 大量の要素が追加された時に、要素ごとの検索を省く。
-        filter: (mutation) => !paletteInvalidationPending() && paletteMutationTouchesTargets([mutation]),
-        callback: handlePaletteDomMutations,
-        throttle: 50,
-      });
+        // 詳細欄（トピック・線）の外で対象が1件でも変われば文書全体を取り直すと決まるので、以後の変化は

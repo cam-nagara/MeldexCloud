@@ -23,7 +23,7 @@
 
   function getAttachmentIcon(kind, name) {
     const ext = (name || '').split('.').pop()?.toLowerCase();
-    const inferred = { md: 'page', 'mel-board': 'board', 'mel-scenario': 'scriptnote', 'mel-sheet': 'database', 'mel-form': 'form-app' }[ext];
+    const inferred = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(name || '') || { md: 'page', 'mel-board': 'board', 'mel-scenario': 'scriptnote', 'mel-sheet': 'database', 'mel-form': 'form-app', mfrm: 'form-app' }[ext];
     const type = { note: 'page', sheet: 'database', scenario: 'scriptnote', form: 'form-app' }[kind]
       || ((!kind || kind === 'file') && inferred) || kind;
     const shared = typeof uiTypeIconName === 'function' ? uiTypeIconName(type) : '';
@@ -97,7 +97,7 @@
       return _dbOpenConfiguredTarget(path, name, { dbPath, linkType });
     }
     const ext = name.split('.').pop()?.toLowerCase();
-    if ((item.kind === 'form' || ext === 'mel-form') && typeof openFormFile === 'function') return openFormFile(name, path);
+    if ((item.kind === 'form' || ext === 'mel-form' || ext === 'mfrm') && typeof openFormFile === 'function') return openFormFile(name, path);
     if (item.kind === 'folder' && typeof openFolder === 'function') return openFolder(name, path);
     if (['sheet', 'database'].includes(item.kind) && typeof selectDatabase === 'function') return selectDatabase(path);
     if (item.kind === 'chat' && typeof window.openSavedChat === 'function') return window.openSavedChat(path);
@@ -107,9 +107,10 @@
       openBoard(name.replace(/\.mel-board$/, ''), path);
       return;
     }
-    if (ext === 'mel-scenario' && typeof openScenario === 'function') {
-      openScenario(name.replace(/\.mel-scenario$/, ''), path);
-      return;
+    // 以前は存在しない関数（openScenario）を見ていて、この分岐に入らずビューワーで開いていた（M-014）。
+    if ((item.kind === 'scenario' || ext === 'mel-scenario' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(name) === 'scriptnote')
+      && typeof openScenarioInScriptNote === 'function') {
+      return openScenarioInScriptNote(path, name.replace(/\.(?:mel-scenario|mscn)$/, ''));
     }
     if ((ext === 'mel-sheet' || ext === 'csv') && typeof selectDatabase === 'function') {
       selectDatabase(path);
@@ -1635,6 +1636,89 @@
     return err;
   }
 
+  // シートの設定（定義ファイル）から、添付の置き場のフォルダ名と「シートかどうか」を読む（デスクトップ版と同じ決め方）。
+  // 設定はめったに変わらないので、同じシートへの連続した取り込みで読み直さないよう短い時間だけ覚える。
+  const _cloudSheetSettingsMemo = new Map();
+  const CLOUD_SHEET_SETTINGS_MEMO_MS = 10000;
+
+  function _cloudDefaultAttachmentFolder() {
+    return global.MeldexSheetAttachments?.ATTACHMENT_FOLDER_NAME || '添付ファイル';
+  }
+
+  function _cloudKnownAttachmentFolder(sheetPath) {
+    return _cloudSheetSettingsMemo.get(_normalizePath(sheetPath))?.folder || _cloudDefaultAttachmentFolder();
+  }
+
+  async function _cloudSheetSettings(provider, sheetPath) {
+    const key = _normalizePath(sheetPath);
+    const memo = _cloudSheetSettingsMemo.get(key);
+    if (memo && Date.now() - memo.at < CLOUD_SHEET_SETTINGS_MEMO_MS) return memo;
+    let schema = null;
+    try {
+      schema = JSON.parse(await provider.readText(`${key}/_meldex_sheet.json`));
+    } catch (error) {
+      const missing = global.MeldexCloudFrontmatterLite?.isNotFoundError?.(error) || error?.status === 404 || error?.httpStatus === 404
+        || error?.name === 'NotFoundError' || error?.code === 'not_found';
+      if (!missing && !(error instanceof SyntaxError)) throw error;
+    }
+    const isSheet = String(schema?.type || '') === 'settings-db';
+    const named = isSheet ? global.MeldexSheetAttachments?.attachmentFolderNameFromFrontmatter?.(schema) : '';
+    const settings = { at: Date.now(), isSheet, folder: named || _cloudDefaultAttachmentFolder() };
+    // 「シートではない」は覚えない（直後にシートへ変えた時に、古い判定で断らないため）。
+    if (isSheet) _cloudSheetSettingsMemo.set(key, settings);
+    else _cloudSheetSettingsMemo.delete(key);
+    return settings;
+  }
+
+  // シートへ取り込んで「行（トピック）＋添付」を作る。Meldex内のファイルを落とした時と、端末のファイルを落とした時の共通部分。
+  // place(attachmentDir) が添付を置いて、置いた先のパスを返す（参照だけの時は元のパス）。
+  async function _cloudIntakeIntoSheet(provider, { sheetPath, entryName, mode, metadataCols, place }) {
+    const sheet = _normalizePath(sheetPath);
+    const settings = await _cloudSheetSettings(provider, sheet);
+    // 定義ファイルの無いフォルダ（旧形式のシートノートだけのフォルダを含む）へは取り込まない（デスクトップ版と同じ）。
+    if (!settings.isSheet) throw _httpError(400, '添付先はシートではありません');
+    const safeBase = String(entryName || '').replace(/[\\/\x00-\x1f]/g, '_').trim() || '無題';
+    // 同じ名前のトピックがある時は上書きせず、「名前 (2)」のように別の名前で作る（デスクトップ版と同じ）。
+    let candidate = safeBase;
+    for (let index = 2; await provider.statPath(`${sheet}/${candidate}.md`).catch(() => null); index += 1) {
+      candidate = `${safeBase} (${index})`;
+    }
+    const entryFile = `${sheet}/${candidate}.md`;
+    const entryId = 'ent_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
+    const attachmentDir = `${sheet}/${settings.folder}/${entryId}`;
+    const targetPath = await place(attachmentDir);
+    const stat = await provider.statPath(targetPath).catch(() => null);
+    const attId = 'att_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
+    const targetId = _cloudDropboxIdFor(provider, targetPath, stat);
+    const attachmentItem = {
+      id: attId,
+      path: targetPath,
+      name: targetPath.split('/').pop(),
+      kind: getAttachmentIcon(null, targetPath),
+      mode,
+      created_at: new Date().toISOString(),
+      size: stat?.size,
+      ...(targetId ? { [ATTACHMENT_DROPBOX_ID_FIELD]: targetId } : {}),
+    };
+    const entryFm = { type: 'settings-entry', id: entryId, meldex_revision: 1, entry_attachments: [attachmentItem], properties: {} };
+    if (metadataCols && typeof metadataCols === 'object') {
+      for (const [semantic, def] of Object.entries(metadataCols)) {
+        const prop = def?.property;
+        if (!prop) continue;
+        const val = semantic === 'name' ? attachmentItem.name : (semantic === 'kind' ? attachmentItem.kind : (semantic === 'size' ? attachmentItem.size : null));
+        if (val != null) entryFm.properties[prop] = [{ value: val, status: '採用', created: new Date().toISOString() }];
+      }
+    }
+    try {
+      await provider.writeText(entryFile, global.MeldexCloudFrontmatterLite.frontmatterText(entryFm, ''));
+    } catch (error) {
+      // 行を作れなかった時に、置いたばかりの添付だけが残らないようにする（移動で取り込んだ元のファイルは消さない）。
+      if (mode === 'copy' && targetPath.startsWith(attachmentDir + '/')) await provider.deletePath(targetPath).catch(() => null);
+      throw error;
+    }
+    return { ok: true, entry_path: entryFile, entry_name: candidate, attachment: attachmentItem };
+  }
+
   function _validateAttachmentPathToDelete(targetPath, entryPath, frontmatter) {
     if (typeof targetPath !== 'string' || !targetPath.trim()) {
       return null;
@@ -1663,8 +1747,11 @@
     if (rawSegments.length <= allowedSegments.length) {
       return null;
     }
+    // 添付の置き場は、以前の `_attachments` と、シートの設定の添付フォルダ（既定「添付ファイル」）のどちらも認める。
+    const folderIndex = sheetSegments.length;
+    const folderNames = new Set(['_attachments', _cloudKnownAttachmentFolder(sheetSegments.join('/'))]);
     for (let i = 0; i < allowedSegments.length; i++) {
-      if (rawSegments[i] !== allowedSegments[i]) {
+      if (i === folderIndex ? !folderNames.has(rawSegments[i]) : rawSegments[i] !== allowedSegments[i]) {
         return null;
       }
     }
@@ -1847,7 +1934,7 @@
           const stat = await provider.statPath(path);
           if (!stat) throw _httpError(404, '復元する添付が見つかりません');
           const directory = stat.kind === 'directory' || stat.type === 'dir' || stat.type === 'folder' || stat.isDirectory === true || stat['.tag'] === 'folder';
-          const kind = directory ? 'sheet' : /\.mel-board$/i.test(path) ? 'board' : /\.mel-scenario$/i.test(path) ? 'scenario' : /\.mel-form$/i.test(path) ? 'form'
+          const kind = directory ? 'sheet' : /\.mel-board$/i.test(path) ? 'board' : /\.(?:mel-scenario|mscn)$/i.test(path) ? 'scenario' : /\.(?:mel-form|mfrm)$/i.test(path) ? 'form'
             : /\.(png|jpe?g|gif|webp|bmp)$/i.test(path) ? 'image' : /\.pdf$/i.test(path) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(path) ? 'video' : 'file';
           if (item.kind !== kind && !(/\.md$/i.test(path) && ['note', 'file'].includes(item.kind))) throw _httpError(400, '添付の種類が変わっています');
           if (item.file_id) {
@@ -1866,6 +1953,30 @@
       });
     }
 
+    // 端末のファイルをシートへ落とした時: 行（トピック）を作り、ファイルを添付フォルダへ入れる（デスクトップ版と同じ動き）。
+    if (pathname === '/sheet-entry/upload-intake' && normMethod === 'POST' && body instanceof FormData
+        && !body.get('entry_path') && body.get('sheet_path')) {
+      const file = body.get('file');
+      if (!file || typeof file.arrayBuffer !== 'function') throw _httpError(400, 'ファイルがありません');
+      const name = String(file.name || '');
+      if (!name || /[\\/\x00-\x1f]/.test(name) || name === '.' || name === '..') throw _httpError(400, 'ファイル名が不正です');
+      let metadataCols = null;
+      try { metadataCols = JSON.parse(String(body.get('metadata_columns') || 'null')); } catch { metadataCols = null; }
+      const sheetPath = String(body.get('sheet_path'));
+      await window.MeldexFileLockStore?.requireUnlocked?.(provider, sheetPath, { action: 'attachment-upload' });
+      return _cloudIntakeIntoSheet(provider, {
+        sheetPath, entryName: String(body.get('entry_name') || name.replace(/\.[^.]+$/, '')), mode: 'copy', metadataCols,
+        place: async attachmentDir => {
+          const targetPath = `${attachmentDir}/${name}`;
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          // 行ごとに新しいフォルダへ入れるので既存のファイルとは重ならない。重なった時は上書きせず失敗にする。
+          if (typeof provider.uploadBytesConditional === 'function') await provider.uploadBytesConditional(targetPath, bytes, null);
+          else await provider.uploadBytes(targetPath, bytes);
+          return targetPath;
+        },
+      });
+    }
+
     if (pathname === '/sheet-entry/upload-intake' && normMethod === 'POST' && body instanceof FormData && body.get('entry_path')) {
       const entryPath = String(body.get('entry_path')), file = body.get('file');
       if (!file || typeof file.arrayBuffer !== 'function') throw _httpError(400, 'ファイルがありません');
@@ -1881,7 +1992,9 @@
         const owner = String(fm.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
         if (!owner) throw _httpError(400, '回答の識別子がありません');
         const id = global.crypto.randomUUID().replace(/-/g, '');
-        const path = `${parent}/_attachments/${owner}/${id}/${name}`;
+        // 置き場はシートの設定の添付フォルダ（本体と同じ）。定義ファイルの無いフォルダでは従来の場所のまま。
+        const sheetSettings = await _cloudSheetSettings(provider, parent);
+        const path = `${parent}/${sheetSettings.isSheet ? sheetSettings.folder : '_attachments'}/${owner}/${id}/${name}`;
         if (typeof provider.uploadBytesConditional !== 'function') throw _httpError(503, '条件付き保存に対応していません');
         await window.MeldexFileLockStore?.requireUnlocked?.(provider, path, { action: 'attachment-upload' });
         let bytes = new Uint8Array(await file.arrayBuffer());
@@ -1896,7 +2009,7 @@
           if (!copied.documentId) throw _httpError(400, '添付ファイルの識別子を作成できません');
           bytes = new TextEncoder().encode(copied.text);
         }
-        const kind = /\.mel-board$/i.test(name) ? 'board' : /\.mel-scenario$/i.test(name) ? 'scenario' : /\.mel-form$/i.test(name) ? 'form' : /\.mel-sheet$/i.test(name) ? 'sheet'
+        const kind = /\.mel-board$/i.test(name) ? 'board' : /\.mel-scenario$/i.test(name) ? 'scenario' : /\.(?:mel-form|mfrm)$/i.test(name) ? 'form' : /\.mel-sheet$/i.test(name) ? 'sheet'
           : /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(name) ? 'video' : 'file';
         const item = { id: 'att_' + id, path, name, kind, mode: 'copy', size: bytes.length, created_at: new Date().toISOString() };
         await provider.uploadBytesConditional(path, bytes, null);
@@ -2120,7 +2233,9 @@
 
       const sheetDir = entryPath.split('/').slice(0, -1).join('/');
       const entryId = String(frontmatter?.id || entryPath.split('/').pop().replace(/\.md$/, '')).replace(/[^a-zA-Z0-9_-]/g, '_');
-      const attachmentDir = `${sheetDir}/_attachments/${entryId}`;
+      // 置き場はシートの設定の添付フォルダ（本体と同じ）。定義ファイルの無いフォルダでは従来の場所のまま。
+      const sheetSettings = await _cloudSheetSettings(provider, sheetDir);
+      const attachmentDir = `${sheetDir}/${sheetSettings.isSheet ? sheetSettings.folder : '_attachments'}/${entryId}`;
 
       // ユニーク名解決
       async function uniqueName(base, ext) {
@@ -2259,65 +2374,20 @@
       if (!sheetPath) throw _httpError(400, 'sheet_path は必須です');
       if (!sourcePath) throw _httpError(400, 'source_path は必須です');
 
-      const entryFile = `${sheetPath}/${entryName}.md`;
-      const entryId = 'ent_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
-      const attachmentDir = `${sheetPath}/_attachments/${entryId}`;
-
-      let targetPath = sourcePath;
-      let finalMode = mode;
-
-      if (mode === 'move' || mode === 'copy') {
-        const filename = sourcePath.split('/').pop();
-        targetPath = `${attachmentDir}/${filename}`;
-        if (mode === 'move') {
-          await provider.movePath(sourcePath, targetPath);
-        } else {
-          const fileData = await provider.downloadAsFile(sourcePath);
-          await provider.uploadBytes(targetPath, new Uint8Array(await fileData.arrayBuffer()));
-        }
-      }
-
-      const stat = await provider.statPath(targetPath).catch(() => null);
-      const attId = 'att_' + (global.crypto?.randomUUID ? global.crypto.randomUUID().replace(/-/g, '') : String(Date.now()));
-      const targetId = _cloudDropboxIdFor(provider, targetPath, stat);
-      const attachmentItem = {
-        id: attId,
-        path: targetPath,
-        name: targetPath.split('/').pop(),
-        kind: getAttachmentIcon(null, targetPath),
-        mode: finalMode,
-        created_at: new Date().toISOString(),
-        size: stat?.size,
-        ...(targetId ? { [ATTACHMENT_DROPBOX_ID_FIELD]: targetId } : {}),
-      };
-
-      const entryFm = {
-        type: 'settings-entry',
-        id: entryId,
-        meldex_revision: 1,
-        entry_attachments: [attachmentItem],
-        properties: {},
-      };
-
-      if (metadataCols && typeof metadataCols === 'object') {
-        for (const [semantic, def] of Object.entries(metadataCols)) {
-          const prop = def?.property;
-          if (prop) {
-            let val = semantic === 'name' ? attachmentItem.name : (semantic === 'kind' ? attachmentItem.kind : (semantic === 'size' ? attachmentItem.size : null));
-            if (val != null) {
-              entryFm.properties[prop] = [{ value: val, status: '採用', created: new Date().toISOString() }];
-            }
+      return _cloudIntakeIntoSheet(provider, {
+        sheetPath, entryName, mode, metadataCols,
+        place: async attachmentDir => {
+          if (mode !== 'move' && mode !== 'copy') return sourcePath;
+          const targetPath = `${attachmentDir}/${sourcePath.split('/').pop()}`;
+          if (mode === 'move') {
+            await provider.movePath(sourcePath, targetPath);
+          } else {
+            const fileData = await provider.downloadAsFile(sourcePath);
+            await provider.uploadBytes(targetPath, new Uint8Array(await fileData.arrayBuffer()));
           }
-        }
-      }
-
-      await provider.writeText(entryFile, frontmatterLite.frontmatterText(entryFm, ''));
-      return {
-        ok: true,
-        entry_path: entryFile,
-        entry_name: entryName,
-        attachment: attachmentItem,
-      };
+          return targetPath;
+        },
+      });
     }
 
     if (pathname === '/sheet-entry/attach' && normMethod === 'POST') {
@@ -2373,7 +2443,7 @@
         id: attId,
         path: targetPath,
         name: targetPath.split('/').pop(),
-        kind: directory ? 'sheet' : /\.mel-board$/i.test(sourcePath) ? 'board' : /\.mel-scenario$/i.test(sourcePath) ? 'scenario' : /\.mel-form$/i.test(sourcePath) ? 'form' : /\.md$/i.test(sourcePath) ? 'note' : /\.(png|jpe?g|webp|gif|svg)$/i.test(sourcePath) ? 'image' : 'file',
+        kind: directory ? 'sheet' : /\.mel-board$/i.test(sourcePath) ? 'board' : /\.(?:mel-scenario|mscn)$/i.test(sourcePath) ? 'scenario' : /\.(?:mel-form|mfrm)$/i.test(sourcePath) ? 'form' : /\.md$/i.test(sourcePath) ? 'note' : /\.(png|jpe?g|webp|gif|svg)$/i.test(sourcePath) ? 'image' : 'file',
         mode: mode,
         created_at: new Date().toISOString(),
         size: stat?.size,

@@ -76,7 +76,7 @@ function startSavedViewInlineRename(tab, idx, ctx) {
   if (typeof attachInlineBlurCommit === 'function') attachInlineBlurCommit(input, finish);
   else input.addEventListener('blur', finish);
   input.addEventListener('keydown', (ke) => {
-    if (ke.key === 'Enter') input.blur();
+    if (ke.key === 'Enter' && !ke.isComposing && ke.keyCode !== 229) input.blur();
     if (ke.key === 'Escape') { input.value = view.name; input.blur(); }
   });
 }
@@ -674,7 +674,7 @@ async function _showDbConfigModal(dbPath, ctx) {
         if (child.isConnected) return;
         observer.disconnect(); childOpen = false; trigger?.focus?.({ preventScroll: true });
       });
-      observer.observe(document.body, { childList: true, subtree: true });
+      observer.observe(child.parentNode, { childList: true }); // 画面全体ではなく、覆いの親の直下だけを見る
     });
   }
 
@@ -886,6 +886,8 @@ async function _showDbConfigModal(dbPath, ctx) {
   saveButton.addEventListener('click', async () => {
     if (busy || childOpen) return;
     const beforeViewConfig = captureDbViewConfigHistory(dbPath);
+    // 保存が手元の写しを書き換える前に、今の日付の対応づけを控える（取り消しで戻す先）。
+    const calendarMappingBefore = JSON.parse(JSON.stringify(dbMetadata?.calendar_mapping ?? null));
     busy = true;
     [templateButton, cancelButton, saveButton, attachBtn, viewFilesBtn, migrateMediaBtn, o.querySelector('#dbcfg-grid-border'), conditionalColorButton]
       .filter(Boolean).forEach(button => { button.disabled = true; });
@@ -1001,8 +1003,21 @@ async function _showDbConfigModal(dbPath, ctx) {
         });
       }
       saveDbViewConfig(dbPath, c, { skipBackend: true, ctx: localCtx });
+      // 日付の対応づけはシートの保存データ側にあるので、取り消し・やり直しで表示設定と一緒に戻す。
+      const calendarMappingChanged = JSON.stringify(calendarMappingBefore) !== JSON.stringify(calendarMapping ?? null);
+      let calendarMappingUndone = false;
       pushDbViewConfigHistory(dbPath, 'シート設定', beforeViewConfig, captureDbViewConfigHistory(dbPath), '',
-        () => _renderCurrentDbView(localCtx, dbPath));
+        async () => {
+          if (calendarMappingChanged) {
+            const target = calendarMappingUndone ? (calendarMapping ?? null) : calendarMappingBefore;
+            if (globalThis.GbDbSchemaMutation) await globalThis.GbDbSchemaMutation.saveMetadata(dbPath, { calendar_mapping: target }, localCtx);
+            else await apiPut('/db-metadata?path=' + encodeURIComponent(dbPath), { calendar_mapping: target });
+            calendarMappingUndone = !calendarMappingUndone;
+            if (state.currentDbPath === dbPath && state.dbMetadata) state.dbMetadata.calendar_mapping = target;
+            if (typeof _invalidateDbMetadataCache === 'function') _invalidateDbMetadataCache(dbPath);
+          }
+          return _renderCurrentDbView(localCtx, dbPath);
+        });
       if (state.currentDbPath === dbPath && state.dbMetadata) state.dbMetadata.calendar_mapping = calendarMapping;
       if (typeof _invalidateDbMetadataCache === 'function') _invalidateDbMetadataCache(dbPath);
     } catch (e) {
@@ -1373,8 +1388,17 @@ function loadSavedView(idx, ctx, options = {}) {
     || !!v.groupByProp
     || (v.sortConfig?.key && !['manual', '__entity__', 'name'].includes(String(v.sortConfig.key)));
   if (requiresFullColumns && ctx?.pivotData?._unhydratedCount > 0 && typeof _dbEnsureFullPivotHydrated === 'function') {
+    // 連続する切替で同じ全件読込を待っていても、最後に選んだビューだけを描き直す。
+    const ticket = (ctx._savedViewRenderSeq || 0) + 1;
+    ctx._savedViewRenderSeq = ticket;
+    const loadSeq = ctx._dbLoadSeq;
+    const pivot = ctx.pivotData;
+    const viewId = ctx.currentViewId;
     _dbEnsureFullPivotHydrated(ctx, dbPath).then(ok => {
-      if (ok && !ctx.destroyed && ctx.dbPath === dbPath) renderTargetView();
+      if (!ok || ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq
+          || ctx.pivotData !== pivot || ctx._savedViewRenderSeq !== ticket
+          || ctx.currentViewIdx !== idx || ctx.currentViewId !== viewId || ctx.viewMode !== targetView) return;
+      renderTargetView();
     });
   }
   renderTargetView();

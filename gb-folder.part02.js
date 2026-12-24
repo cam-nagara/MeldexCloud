@@ -224,7 +224,22 @@ function setFolderSelectionShowsInSubpanel(enabled) {
 const _FOLDER_SELECT_SUBPANEL_DELAY_MS = 250;
 let _folderSelectSubpanelSeq = 0;
 let _folderSelectSubpanelTimer = null;
+let _folderSelectPendingPath = '';
+let _folderPendingDetail = null;
+
+function _folderCancelPendingSelection(items) {
+  if (_folderPendingDetail && items.some(item => item?.path === _folderPendingDetail.path)) {
+    clearTimeout(_folderPendingDetail.timer);
+    _folderPendingDetail = null;
+  }
+  if (!_folderSelectPendingPath) return;
+  const key = _folderMembershipKey(_folderSelectPendingPath);
+  if (items.some(item => item?.path && _folderMembershipKey(item.path) === key)) {
+    _folderCancelSelectionSubpanel();
+  }
+}
 function _folderCancelSelectionSubpanel() {
+  _folderSelectPendingPath = '';
   _folderSelectSubpanelSeq++;
   if (_folderSelectSubpanelTimer != null) {
     clearTimeout(_folderSelectSubpanelTimer);
@@ -247,6 +262,7 @@ function _folderRequestSelectionSubpanel(item) {
   const target = { path: item.path, name: item.name || '', type: item.type || '' };
   const sourceEl = document.getElementById('folder-grid') || null;
   const selectionIsCurrent = () => seq === _folderSelectSubpanelSeq && folderSelectionShowsInSubpanel();
+  _folderSelectPendingPath = target.path;
   _folderSelectSubpanelTimer = setTimeout(() => {
     _folderSelectSubpanelTimer = null;
     if (!selectionIsCurrent()) return;
@@ -320,7 +336,21 @@ function showFolderPreview(item, options) {
   const detailPane = document.getElementById('rp-detail');
   if (detailPane && detailPane.closest('.gb-pane-content')) {
     if (item.type !== 'folder' && item.path && typeof _showFileInfoInDetailPanel === 'function') {
-      _showFileInfoInDetailPanel(item.path, item, { autoTagTargets: selectedItems });
+      if (item.type === 'page' && selectedItems.length === 1) {
+        // 選択先はすぐに更新し、直後に改名・移動・削除するノートの旧パスへタグを取りに行かない。
+        const path = item.path;
+        _showFileInfoInDetailPanel(path, item, { autoTagTargets: selectedItems, contextOnly: true });
+        if (_folderPendingDetail) clearTimeout(_folderPendingDetail.timer);
+        const timer = setTimeout(() => {
+          _folderPendingDetail = null;
+          if (previewSeq !== _folderPreviewSeq || state.view !== 'folder' || item.path !== path
+              || _folderSelectedItems.length !== 1 || _folderSelectedItems[0]?.path !== path) return;
+          _showFileInfoInDetailPanel(path, item, { autoTagTargets: selectedItems, updateTargetContext: false });
+        }, _FOLDER_SELECT_SUBPANEL_DELAY_MS);
+        _folderPendingDetail = { path, timer };
+      } else {
+        _showFileInfoInDetailPanel(item.path, item, { autoTagTargets: selectedItems });
+      }
     } else {
       // フォルダ選択はバックリンクの対象から除外する（計画書§2.3）。この簡易表示
       // 経路は _showFileInfoInDetailPanel を通らないため、ここで明示的に選択対象を
@@ -381,21 +411,46 @@ if (document.readyState === 'loading') {
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
     });
+    // ドラッグ中は見た目だけを変える。保存は指を離した時の1回（動かすたびに設定を書かない）。
     function onMove(e) {
       const delta = (isV ? e.clientX : e.clientY) - startPos;
       const sign = (pos === 'right' || pos === 'bottom') ? -1 : 1;
       const newSize = Math.max(100, Math.min(800, startSize + delta * sign));
       if (isV) panel.style.width = newSize + 'px';
       else panel.style.height = newSize + 'px';
-      savePanelSize();
     }
+    // 幅・高さを端末内の設定へ保存し、元に戻す／やり直しへ載せる。保存できない時は理由を出す（見た目はそのまま）。
     function savePanelSize() {
-      const cfg = _getFvPanelCfg();
       const size = isV ? panel.offsetWidth : panel.offsetHeight;
-      // どのタイプのパネルかを判定
-      if (panel._panelType === 'preview' || panel._panelType === 'both') cfg.previewSize = size;
-      if (panel._panelType === 'detail') cfg.detailSize = size;
-      _saveFvPanelCfg(cfg);
+      if (size === startSize) return;
+      const fields = [];
+      if (panel._panelType === 'preview' || panel._panelType === 'both') fields.push('previewSize');
+      if (panel._panelType === 'detail') fields.push('detailSize');
+      if (!fields.length) return;
+      const key = 'fv-panel-cfg:' + (_pathToFileId(_folderPath) || _folderPath || '');
+      const folder = _folderPath;
+      let before, after;
+      try {
+        before = localStorage.getItem(key);
+        const cfg = _getFvPanelCfg();
+        for (const name of fields) cfg[name] = size;
+        after = JSON.stringify(cfg);
+        localStorage.setItem(key, after);
+        if (typeof historyPush !== 'function' ||
+            (typeof isLocalStorageSettingsHistorySuppressed === 'function' && isLocalStorageSettingsHistorySuppressed())) return;
+        const restorePanelSize = (expected, target) => {
+          if (localStorage.getItem(key) !== expected) {
+            throw new Error('他の操作でパネルの大きさが変わりました。現在の表示を確認してください。');
+          }
+          if (target === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, target);
+          if (_folderPath === folder && typeof applyFvPanelLayout === 'function') applyFvPanelLayout();
+          return true;
+        };
+        historyPush('プレビュー・詳細パネルの大きさ', () => restorePanelSize(after, before), () => restorePanelSize(before, after), '', '');
+      } catch {
+        showStatus('パネルの大きさを保存できませんでした。端末の空き容量と保存の許可を確認し、もう一度操作してください。', true);
+      }
     }
     function onUp() {
       handle.style.background = '';
@@ -1012,7 +1067,7 @@ function openViewer(url, opts) {
 // 表示項目（ファイル名・更新日時・サムネイルの表示など）は開いているフォルダごと（gb-folder-display-settings.js）。
 // フィルタ・検索の条件は従来どおり端末内の全体の値。
 function getFolderDisplayConfig() {
-  const defaults = { showThumb: true, showName: true, showDate: true, showType: true,
+  const defaults = { showThumb: true, allowThumbResize: true, showName: true, showDate: true, showType: true,
     showSize: false, showDimensions: false, showRating: false, showTags: false };
   let stored = {};
   try { stored = JSON.parse(localStorage.getItem('folder-display-config') || '{}') || {}; } catch { stored = {}; }
@@ -1126,18 +1181,64 @@ function _fdAppendListingPrefRows(menu, runOnSurface, ids) {
   }), { dataset: { e2eId: ids.hiddenFiles.e2eId, gbTooltip: '名前が「_」で始まる管理用の項目も薄く表示します' } }));
 }
 
+// 絞り込みは端末内の設定。フォルダ固有の表示項目を書き直さず、履歴も変更した欄だけを戻す。
+function _fdCommitFilter(key, patch) {
+  let before, after;
+  const fields = Object.keys(patch);
+  try {
+    before = JSON.parse(localStorage.getItem(key) || '{}') || {};
+    after = { ...before, ...patch };
+    localStorage.setItem(key, JSON.stringify(after));
+  } catch {
+    showStatus('絞り込みを保存できませんでした。端末の空き容量と保存の許可を確認し、もう一度操作してください。', true);
+    return false;
+  }
+  if (typeof historyPush !== 'function' ||
+      (typeof isLocalStorageSettingsHistorySuppressed === 'function' && isLocalStorageSettingsHistorySuppressed())) return true;
+  const changed = fields.filter(name => JSON.stringify(before[name]) !== JSON.stringify(after[name]));
+  if (!changed.length) return true;
+  const restore = (expected, target) => {
+    const current = JSON.parse(localStorage.getItem(key) || '{}') || {};
+    if (changed.some(name => JSON.stringify(current[name]) !== JSON.stringify(expected[name]))) {
+      throw new Error('他の操作で絞り込み条件が変わりました。現在の条件を確認してください。');
+    }
+    for (const name of changed) {
+      if (Object.hasOwn(target, name)) current[name] = target[name];
+      else delete current[name];
+    }
+    if (Object.keys(current).length) localStorage.setItem(key, JSON.stringify(current));
+    else localStorage.removeItem(key);
+    const search = window.MeldexUnifiedSearch;
+    if (key === search?.STORAGE_KEY) {
+      window.dispatchEvent(new CustomEvent('meldex:search-scopes-changed', { detail: search.read() }));
+    } else if (key === search?.TAG_CONDITION_KEY) {
+      window.dispatchEvent(new CustomEvent('meldex:search-tag-condition-changed', { detail: search.readTagCondition() }));
+    }
+    if (typeof _folderPath !== 'undefined' && _folderPath) {
+      // 検索対象の変更は既存のイベントで再検索する。タグの復元は検索文字列が空でも再評価する。
+      if (key === search?.TAG_CONDITION_KEY) _refreshFolderUnifiedSearch(getFolderDisplayConfig().filterText || '');
+      if (key === search?.STORAGE_KEY) _folderUnifiedSearchPaths = new Set();
+      renderFolderGrid();
+    }
+    document.querySelector('.fd-dropdown [data-folder-filter="text"]')?.closest('.fd-dropdown')?.remove();
+    document.querySelector('.meldex-search-scope-popup')?._removeSearchScope?.();
+    if (['folder-filter', 'unified-search'].includes(window.GBTagPickerPanel?.currentOwnerKey?.())) {
+      window.GBTagPickerPanel.close();
+    }
+    return true;
+  };
+  historyPush('フォルダの絞り込み',
+    () => restore(after, before), () => restore(before, after), '', '');
+  return true;
+}
+
 function _fdSetArrayFilter(cfg, key, value, enabled) {
   const next = getFolderDisplayConfig();
   const set = new Set((typeof _folderFilterArray === 'function' ? _folderFilterArray(next[key]) : []).map(String));
   if (enabled) set.add(String(value));
   else set.delete(String(value));
   next[key] = Array.from(set);
-  try {
-    saveFolderDisplayConfig(next);
-  } catch (error) {
-    showStatus('絞り込みを保存できませんでした。もう一度操作してください。', true);
-    return false;
-  }
+  if (!_fdCommitFilter('folder-display-config', { [key]: next[key] })) return false;
   Object.assign(cfg, next);
   renderFolderGrid();
   return true;
@@ -1176,22 +1277,67 @@ function _treeThumbnailDisplaySize() {
 }
 
 function _setTreeThumbnailDisplaySize(displaySize) {
-  const thumbnails = window.GBOutlinerThumbnails;
   const enabled = displaySize !== 'none';
   const mode = displaySize === 'sm' ? 'small' : (displaySize === 'lg' ? 'large' : 'medium');
-  if (typeof thumbnails?.setEnabled === 'function') thumbnails.setEnabled(enabled);
-  else localStorage.setItem('gb:tree-thumbnails-enabled', enabled ? '1' : '0');
-  if (enabled) {
-    if (typeof thumbnails?.setSizeMode === 'function') thumbnails.setSizeMode(mode);
-    else if (mode === 'medium') localStorage.removeItem('gb:tree-thumbnail-size');
-    else localStorage.setItem('gb:tree-thumbnail-size', mode);
-    if (typeof applyThumbnailSize === 'function') applyThumbnailSize(mode);
+  // このメニューは2項目を一緒に戻すため、保存拒否を呼び出し側へ伝える。
+  localStorage.setItem('gb:tree-thumbnails-enabled', enabled ? '1' : '0');
+  if (!enabled) return;
+  if (mode === 'medium') localStorage.removeItem('gb:tree-thumbnail-size');
+  else localStorage.setItem('gb:tree-thumbnail-size', mode);
+}
+
+function _saveTreeDisplayChange(reason, keys, writeDisplayStorage, replay = false) {
+  const before = new Map();
+  const after = new Map();
+  function restoreDisplayStorage(values) {
+    for (const [key, value] of values) {
+      if (localStorage.getItem(key) === value) continue;
+      if (value === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, value);
+    }
   }
-  return { enabled, mode };
+  try {
+    for (const key of keys) before.set(key, localStorage.getItem(key));
+    writeDisplayStorage();
+    for (const key of keys) after.set(key, localStorage.getItem(key));
+  } catch (error) {
+    try { restoreDisplayStorage(before); }
+    catch (rollbackError) { console.warn('ツリー表示設定の復元に失敗', rollbackError); }
+    showStatus('ツリーの表示設定を保存できませんでした。端末の空き容量と保存設定を確認してください', true);
+    if (replay) throw error;
+    return false;
+  }
+  if (replay || typeof historyPush !== 'function') return true;
+  if (keys.some(key => before.get(key) !== after.get(key))) {
+    const label = reason === 'tree-layout' ? 'ツリーの表示形式' : 'ツリーのサムネイル';
+    const replayDisplayChange = values => {
+      _saveTreeDisplayChange(reason, keys, () => restoreDisplayStorage(values), true);
+      return _refreshTreeAfterDisplaySettingsChange(reason);
+    };
+    historyPush(label, () => replayDisplayChange(before), () => replayDisplayChange(after), '');
+  }
+  return true;
 }
 
 function _restoreTreeDisplaySettings() {
   _applyTreeLayoutMode(globalThis.localStorage?.getItem?.('tree-layout') || 'list');
+}
+
+// 「サブフォルダの内容を表示」を切り替えた時に、開いているフォルダの一覧を1回だけ描き直す。
+// フォルダパネルの表示設定とフォルダツリーの表示設定の両方から呼ぶ（画面の切り替えや履歴の追加はしない）。
+async function _fdRedrawOpenFolderListForSubfolderContents() {
+  const folderPath = (typeof _folderToolbarCurrentPath === 'function') ? _folderToolbarCurrentPath() : (typeof _folderPath !== 'undefined' ? _folderPath : '');
+  if (!folderPath || typeof openFolder !== 'function') return;
+  const label = document.getElementById('folder-title')?.textContent || folderPath;
+  await openFolder(label, folderPath, {
+    ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
+    silent: true,
+    skipShowView: true,
+    skipNavPush: true,
+    skipSaveLastView: true,
+    skipHighlight: true,
+    skipGlobalUi: true,
+  });
 }
 
 function _refreshTreeAfterDisplaySettingsChange(reason) {
@@ -1204,6 +1350,7 @@ function _refreshTreeAfterDisplaySettingsChange(reason) {
     window.GBOutlinerVirtualRender?.materializeForGrid?.(tree);
   }
   if (reason === 'tree-thumbnail-size') {
+    if (typeof applyThumbnailSize === 'function') applyThumbnailSize(localStorage.getItem('gb:tree-thumbnail-size') || 'medium');
     tree?.querySelectorAll('.tree-node').forEach(node => {
       const row = node.querySelector(':scope > .tree-node-row');
       const icon = row?.querySelector('.tree-icon');
@@ -1272,7 +1419,11 @@ function showFolderDisplaySettings(options) {
       row.className = 'gb-context-menu-item';
       row.innerHTML = radioMark(treeLayout === item.key) + (typeof lucide === 'function' ? lucide(item.icon, 14) + ' ' : '') + item.label;
       row.addEventListener('click', async () => {
-        localStorage.setItem('tree-layout', item.key);
+        const saved = _saveTreeDisplayChange(
+          'tree-layout', ['tree-layout'], () => {
+            localStorage.setItem('tree-layout', item.key);
+          });
+        if (!saved) return;
         _applyTreeLayoutMode(item.key);
         menu.remove();
         await _refreshTreeAfterDisplaySettingsChange('tree-layout');
@@ -1292,7 +1443,11 @@ function showFolderDisplaySettings(options) {
       row.className = 'gb-context-menu-item';
       row.innerHTML = radioMark(treeThumbSize === it.key) + it.label;
       row.addEventListener('click', () => {
-        _setTreeThumbnailDisplaySize(it.key);
+        const saved = _saveTreeDisplayChange(
+          'tree-thumbnail-size', ['gb:tree-thumbnails-enabled', 'gb:tree-thumbnail-size'], () => {
+            _setTreeThumbnailDisplaySize(it.key);
+          });
+        if (!saved) return;
         _refreshTreeAfterDisplaySettingsChange('tree-thumbnail-size').catch(() => {});
         menu.remove();
       });
@@ -1306,6 +1461,10 @@ function showFolderDisplaySettings(options) {
       if (typeof setFolderSubfolderContentsEnabled === 'function') setFolderSubfolderContentsEnabled(enabled);
       if (typeof syncFolderSubfolderContentsButtons === 'function') syncFolderSubfolderContentsButtons();
       await _refreshTreeAfterDisplaySettingsChange('tree-subfolder-toggle');
+      // フォルダパネル側の同じ設定と揃える: 開いているフォルダの一覧へその場で反映する（2026-12-23 利用者決定）。
+      // 画面に出ている一覧だけを1回描き直す。閉じているパネルや全体の読み直しはしない。
+      const grid = document.getElementById('folder-grid');
+      if (grid && grid.getClientRects().length) await _fdRedrawOpenFolderListForSubfolderContents();
     }, { dataset: { e2eId: 'tree-display-subfolder-contents-toggle' } });
     menu.appendChild(subfolderRow);
     const showsMain = window.GBOutlinerActivation?.selectionShowsInMain?.() !== false;
@@ -1347,12 +1506,23 @@ function showFolderDisplaySettings(options) {
   showThumbInput.dataset.e2eId = 'folder-thumbnail-visible';
   showThumbInput.addEventListener('change', () => onMenuSurface(() => {
     cfg.showThumb = showThumbInput.checked;
-    thumbRange.disabled = !showThumbInput.checked;
-    thumbNumber.disabled = !showThumbInput.checked;
+    thumbRange.disabled = !showThumbInput.checked || !resizeInput.checked;
+    thumbNumber.disabled = !showThumbInput.checked || !resizeInput.checked;
     saveFolderDisplayConfig(cfg);
     renderFolderGrid();
   }));
   showThumbLabel.append(showThumbInput, document.createTextNode('サムネイルを表示'));
+  const resizeLabel = showThumbLabel.cloneNode(false);
+  const resizeInput = document.createElement('input');
+  resizeInput.type = 'checkbox';
+  resizeInput.checked = cfg.allowThumbResize !== false;
+  resizeInput.dataset.e2eId = 'folder-thumbnail-resizable';
+  resizeLabel.append(resizeInput, document.createTextNode('サイズ調整を有効にする'));
+  resizeInput.addEventListener('change', () => onMenuSurface(() => {
+    cfg.allowThumbResize = resizeInput.checked;
+    thumbRange.disabled = thumbNumber.disabled = !showThumbInput.checked || !resizeInput.checked;
+    saveFolderDisplayConfig(cfg);
+  }));
   const thumbRange = document.createElement('input');
   thumbRange.type = 'range';
   thumbRange.min = '48';
@@ -1362,7 +1532,7 @@ function showFolderDisplaySettings(options) {
   thumbRange.value = String(Math.max(48, Math.min(1000, Math.round(120 * _folderZoom))));
   thumbRange.dataset.e2eId = 'folder-thumbnail-size-slider';
   thumbRange.setAttribute('aria-label', 'サムネイルサイズ');
-  thumbRange.disabled = !showThumbInput.checked;
+  thumbRange.disabled = !showThumbInput.checked || !resizeInput.checked;
   const thumbNumber = document.createElement('input');
   thumbNumber.type = 'number';
   thumbNumber.className = 'gb-input';
@@ -1412,7 +1582,7 @@ function showFolderDisplaySettings(options) {
     event.stopPropagation();
     commitThumbNumber();
   });
-  thumbControls.append(showThumbLabel, thumbRange, thumbValue);
+  thumbControls.append(showThumbLabel, resizeLabel, thumbRange, thumbValue);
   menu.appendChild(thumbControls);
 
   _fdSep(menu);
@@ -1484,19 +1654,7 @@ function showFolderDisplaySettings(options) {
   const subfolderRow = _fdCheckboxRow('サブフォルダの内容を表示', subfolderChecked, async (enabled) => {
     if (typeof setFolderSubfolderContentsEnabled === 'function') setFolderSubfolderContentsEnabled(enabled);
     if (typeof syncFolderSubfolderContentsButtons === 'function') syncFolderSubfolderContentsButtons();
-    const folderPath = (typeof _folderToolbarCurrentPath === 'function') ? _folderToolbarCurrentPath() : (typeof _folderPath !== 'undefined' ? _folderPath : '');
-    if (folderPath && typeof openFolder === 'function') {
-      const label = document.getElementById('folder-title')?.textContent || folderPath;
-      await openFolder(label, folderPath, {
-        ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-        silent: true,
-        skipShowView: true,
-        skipNavPush: true,
-        skipSaveLastView: true,
-        skipHighlight: true,
-        skipGlobalUi: true,
-      });
-    }
+    await _fdRedrawOpenFolderListForSubfolderContents();
   }, { dataset: { e2eId: 'folder-display-subfolder-contents-toggle' } });
   menu.appendChild(subfolderRow);
   if (!menu._meldexFolderSurface) {
@@ -1533,8 +1691,9 @@ function showFolderDisplaySettings(options) {
   searchInput.dataset.folderFilter = 'text';
   searchInput.style.cssText = 'width:100%;box-sizing:border-box;padding:4px 6px;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:4px;font-size:12px;';
   searchInput.addEventListener('input', () => {
-    cfg.filterText = searchInput.value;
-    saveFolderDisplayConfig(cfg);
+    const latest = getFolderDisplayConfig();
+    latest.filterText = searchInput.value;
+    saveFolderDisplayConfig(latest);
     renderFolderGrid();
     _scheduleFolderUnifiedSearch(searchInput.value);
   });
@@ -1543,9 +1702,9 @@ function showFolderDisplaySettings(options) {
   searchControls.style.cssText = 'display:flex;align-items:center;gap:4px;';
   searchInput.style.flex = '1 1 auto';
   searchControls.appendChild(searchInput);
-  window.MeldexUnifiedSearch?.button?.(searchControls, { e2eId: 'folder-panel-search-scope-trigger' });
+  window.MeldexUnifiedSearch?.button?.(searchControls, { e2eId: 'folder-panel-search-scope-trigger', save: _fdCommitFilter });
   window.MeldexUnifiedSearch?.tagButton?.(searchControls, {
-    e2eId: 'folder-panel-search-tag-trigger',
+    e2eId: 'folder-panel-search-tag-trigger', save: _fdCommitFilter,
     sourceFolder: () => ((typeof _folderPath !== 'undefined' && window.MeldexAutoTagSourceFolder?.(_folderPath)) || ''),
     onChange: () => _scheduleFolderUnifiedSearch(searchInput.value),
   });
@@ -1646,7 +1805,11 @@ function showFolderDisplaySettings(options) {
   });
   tagModeSelect.value = (typeof _folderTagFilterMode === 'function') ? _folderTagFilterMode(cfg) : 'all';
   tagModeSelect.addEventListener('change', () => {
-    const latestCfg = _saveFolderDisplayConfigPatch({ filterTagMode: tagModeSelect.value });
+    if (!_fdCommitFilter('folder-display-config', { filterTagMode: tagModeSelect.value })) {
+      refreshTagSectionUi(getFolderDisplayConfig());
+      return;
+    }
+    const latestCfg = getFolderDisplayConfig();
     renderFolderGrid();
     refreshTagSectionUi(latestCfg);
   });
@@ -1667,10 +1830,11 @@ function showFolderDisplaySettings(options) {
         tagIds: _folderFilterArray(latestCfg.filterTags),
         matchMode: (typeof _folderTagFilterMode === 'function') ? _folderTagFilterMode(latestCfg) : 'all',
         onChange: (tagIds, mode) => {
-          const nextCfg = _saveFolderDisplayConfigPatch({
+          if (!_fdCommitFilter('folder-display-config', {
             filterTags: tagIds.map(id => String(id).toLowerCase()),
             filterTagMode: mode,
-          });
+          })) return false;
+          const nextCfg = getFolderDisplayConfig();
           if (typeof _folderEnsureTags === 'function') _folderEnsureTags(_folderItems, { rerender: true });
           renderFolderGrid();
           refreshTagSectionUi(nextCfg);
@@ -1773,31 +1937,23 @@ function showFolderDisplaySettings(options) {
   customRow.appendChild(from);
   customRow.appendChild(to);
   const syncCustomVisibility = () => { customRow.style.display = select.value === 'custom' ? 'grid' : 'none'; };
-  select.addEventListener('change', () => {
-    cfg.filterModifiedPreset = select.value;
-    saveFolderDisplayConfig(cfg);
+  const savePeriod = patch => {
+    const saved = _fdCommitFilter('folder-display-config', patch);
+    const current = getFolderDisplayConfig();
+    select.value = current.filterModifiedPreset || 'all';
+    from.value = current.filterModifiedFrom || '';
+    to.value = current.filterModifiedTo || '';
     syncCustomVisibility();
-    renderFolderGrid();
+    if (saved) renderFolderGrid();
+  };
+  select.addEventListener('change', () => {
+    savePeriod({ filterModifiedPreset: select.value });
   });
   from.addEventListener('change', () => {
-    cfg.filterModifiedFrom = from.value;
-    if ((cfg.filterModifiedPreset || 'all') !== 'custom') {
-      cfg.filterModifiedPreset = 'custom';
-      select.value = 'custom';
-      syncCustomVisibility();
-    }
-    saveFolderDisplayConfig(cfg);
-    renderFolderGrid();
+    savePeriod({ filterModifiedPreset: 'custom', filterModifiedFrom: from.value });
   });
   to.addEventListener('change', () => {
-    cfg.filterModifiedTo = to.value;
-    if ((cfg.filterModifiedPreset || 'all') !== 'custom') {
-      cfg.filterModifiedPreset = 'custom';
-      select.value = 'custom';
-      syncCustomVisibility();
-    }
-    saveFolderDisplayConfig(cfg);
-    renderFolderGrid();
+    savePeriod({ filterModifiedPreset: 'custom', filterModifiedTo: to.value });
   });
   periodRow.appendChild(select);
   periodRow.appendChild(customRow);
@@ -1931,7 +2087,7 @@ async function compressFolderItems(items) {
     showStatus('圧縮機能を利用できません（お使いのブラウザが対応していない可能性があります）', true);
     return;
   }
-  const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: 圧縮', '') : null;
+  const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: 圧縮', '', null, { preserveRedoOnCancel: true }) : null;
   try {
     showStatus('圧縮しています...');
     const result = await apiPost('/archive/compress', { paths: targets.map(item => item.path) }, { silentError: true });

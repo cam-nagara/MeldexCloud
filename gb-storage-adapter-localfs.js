@@ -138,6 +138,7 @@
       if (lower.endsWith('.mel-form')) return 'form-app';
       if (lower.endsWith('.mel-map')) return 'map';
       if (lower.endsWith('.mel-sheet')) return 'database';
+      if (globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower) === 'scriptnote') return 'scriptnote';
       if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json')) return 'scriptnote';
       if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
       if (!lower.endsWith('.md')) return 'scenario';

@@ -2259,11 +2259,34 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     return !!el.closest(TRANSIENT_TOOLTIP_EXCLUDE_SELECTORS.join(','));
   }
 
+  // 画面全体を調べる確認（開いているダイアログ・メニュー）の結果を、ポインターが動いている間だけ短く使い回す。
+  // 以前は、ポインターが1つ動くたびに祖先の数だけ画面全体を調べ直していた（2,000項目のフォルダで、カードの上を
+  // 通るだけで1回あたり数十ms）。使い回すのは最長0.1秒で、押す・キー・右クリックの入力があれば捨てる。
+  // 説明を実際に出す直前（showFor）は必ず調べ直すので、開いたメニューやダイアログの上に説明が出ることはない。
+  const WHOLE_DOCUMENT_SCAN_REUSE_MS = 100;
+  let wholeDocumentScans = null;
+  let wholeDocumentScansAt = 0;
+  function forgetWholeDocumentScans() { wholeDocumentScans = null; }
+  function scanWholeDocumentOnce(key, compute) {
+    const now = performance.now();
+    if (!wholeDocumentScans || now - wholeDocumentScansAt > WHOLE_DOCUMENT_SCAN_REUSE_MS) {
+      wholeDocumentScans = new Map();
+      wholeDocumentScansAt = now;
+    }
+    if (!wholeDocumentScans.has(key)) wholeDocumentScans.set(key, compute());
+    return wholeDocumentScans.get(key);
+  }
+  ['pointerdown', 'pointerup', 'keydown', 'contextmenu', 'click'].forEach(type => {
+    document.addEventListener(type, forgetWholeDocumentScans, true);
+  });
+
   function activeModalOverlay() {
-    const overlays = [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)]
-      .filter(node => node instanceof HTMLElement && node.getClientRects().length > 0
-        && getComputedStyle(node).visibility !== 'hidden');
-    return overlays.length ? overlays[overlays.length - 1] : null;
+    return scanWholeDocumentOnce('modal', () => {
+      const overlays = [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)]
+        .filter(node => node instanceof HTMLElement && node.getClientRects().length > 0
+          && getComputedStyle(node).visibility !== 'hidden');
+      return overlays.length ? overlays[overlays.length - 1] : null;
+    });
   }
 
   function isBlockedByActiveModal(el) {
@@ -2294,12 +2317,14 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (!(el instanceof Element)) return false;
     if (el.matches(OPEN_MENU_SELECTOR)) return true;
     if (el.closest(OPEN_MENU_SELECTOR)) return false;
-    for (const menu of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
-      // 画面に浮かせて開くものだけを対象にする（ダイアログやパネルに常設の一覧は含めない）。
-      if (!menu.isConnected || menu.hidden || !menu.getClientRects().length) continue;
-      if (menu.parentElement === document.body || getComputedStyle(menu).position === 'fixed') return true;
-    }
-    return false;
+    return scanWholeDocumentOnce('menu', () => {
+      for (const menu of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
+        // 画面に浮かせて開くものだけを対象にする（ダイアログやパネルに常設の一覧は含めない）。
+        if (!menu.isConnected || menu.hidden || !menu.getClientRects().length) continue;
+        if (menu.parentElement === document.body || getComputedStyle(menu).position === 'fixed') return true;
+      }
+      return false;
+    });
   }
 
   function isTooltipEligible(el) {
@@ -2635,6 +2660,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
 
   function showFor(el, explicitText) {
     if (!el || !document.documentElement.contains(el)) return;
+    forgetWholeDocumentScans(); // 出す直前は、今の画面で確かめる
     if (isBlockedByActiveModal(el) || isBlockedByOpenMenu(el)) {
       hideNow({ suppressUntilLeave: true });
       return;
@@ -2701,6 +2727,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (tooltipEl) {
       tooltipEl.hidden = true;
       tooltipEl.classList.remove('is-visible');
+      tooltipEl.removeAttribute('data-explicit-help');
       tooltipEl.setAttribute('aria-hidden', 'true');
       tooltipEl.textContent = '';
     }
@@ -3028,6 +3055,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     // マウスでも同じ操作を使えるため、タッチ専用分岐にはしない。
     suppressNativeTitle(target);
     showFor(target);
+    // スマホUIはマウスを乗せて出る説明を隠す。「?」を押して求めた説明だけは区別して表示する。
+    if (activeEl === target && tooltipEl) tooltipEl.setAttribute('data-explicit-help', '1');
   }
 
   function handleImmediateDismiss() {
@@ -5491,7 +5520,15 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     if (!opts.appId || typeof opts.capture !== 'function') {
       throw new Error('端末内保存の初期化情報が不足しています');
     }
-    const state = {
+    // The editor generation and pending-draft contract is shared by all
+    // standalone boards, regardless of the filesystem adapter.
+    const board = opts.appId === 'board';
+    const nativeBoard = board && typeof opts.getContext === 'function';
+    const scopedBoard = board && !nativeBoard && typeof opts.getBoardContext === 'function';
+    const makeState = () => ({
+      // Capture the owner at open, not at the later auth-change or pagehide.
+      boardContext: scopedBoard ? context() : '',
+      unnamedBoard: scopedBoard && !path(),
       timer: 0,
       saving: false,
       syncing: false,
@@ -5506,13 +5543,68 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       savePromise: null,
       syncPromise: null,
       snapshotId: '',
-    };
+      draftRevision: '',
+      restoring: false,
+      failedRestore: '',
+    });
+    let state = makeState();
+
+    function startDocument() {
+      if (!board) return;
+      clearTimeout(state.timer);
+      // The same root, name and revision can be reopened while old I/O is pending.
+      state = { ...makeState(), started: state.started };
+    }
+
+    // Only the controller that verified the first explicit Save As can bind
+    // an unnamed draft to a new destination. Retain its local row for migration.
+    function adoptDestination() {
+      if (!scopedBoard || !state.unnamedBoard || !path() || state.restoring) return false;
+      const next = makeState();
+      if (!next.boardContext) return false;
+      clearTimeout(state.timer);
+      state = {
+        ...next, started: state.started, localId: state.localId, snapshotId: state.snapshotId,
+        draftRevision: state.draftRevision, hasSnapshot: state.hasSnapshot,
+        dirtyVersion: state.dirtyVersion, localVersion: state.localVersion,
+      };
+      return true;
+    }
 
     function path() {
       return String(opts.getPath?.() || '').replace(/\\/g, '/');
     }
 
+    function context(remote = path()) {
+      if (nativeBoard) return 'native|' + String(opts.getContext() || '');
+      if (scopedBoard) {
+        const identity = opts.getBoardContext(remote);
+        return typeof identity === 'string' && identity.trim() ? identity : '';
+      }
+      return contextKey();
+    }
+
+    function boundToBoard(remote, root) {
+      return !scopedBoard || (!!root && root === state.boardContext && !remote === state.unnamedBoard);
+    }
+
+    // Bind before the first await. A temporary path is used only while opening
+    // the synthetic document for recovery of a never-named board.
+    function destination(temporaryPath = '', recovering = false) {
+      if (opts.appId !== 'board') return () => true;
+      const doc = state;
+      const remote = path();
+      const root = context(remote);
+      return () => state === doc && (recovering || !doc.restoring) && !opts.isSwitching?.()
+        && boundToBoard(remote, root) && (!remote || root !== 'native|') && root === context(remote)
+        && (remote === path() || (!remote && temporaryPath === path()));
+    }
+
     function recordId() {
+      if (nativeBoard && path()) return opts.appId + ':' + context() + ':path:' + path();
+      // Old path-only rows do not prove which folder or Cloud file they belong
+      // to. Leave them intact and use a separate key for verified destinations.
+      if (scopedBoard && path()) return 'board:destination:' + JSON.stringify([context(), path()]);
       if (window.MeldexStandaloneNative && path()) return `${opts.appId}:${contextKey()}:path:${path().toLowerCase()}`;
       if (path()) return `${opts.appId}:path:${path()}`;
       if (!state.localId) state.localId = newId(`${opts.appId}_local`);
@@ -5528,47 +5620,140 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       }));
     }
 
+    function belongs(record) {
+      if (!board) return true;
+      if (record.appId !== opts.appId) return false;
+      // An adapter lacking owner information may finish its own writes only.
+      if (!nativeBoard && !scopedBoard && record.pending && !ownsDraft(record)) return false;
+      if (record.remotePath) {
+        return record.remotePath === path() && record.contextKey === context()
+          && context() !== 'native|' && record.id === recordId();
+      }
+      if (!nativeBoard) {
+        return !path() && record.contextKey === context('') && !!record.localDocumentId
+          && record.id === opts.appId + ':local:' + record.localDocumentId;
+      }
+      // Legacy unnamed drafts never targeted a file. They can be recovered
+      // without a root and acquire one only on the first explicit Save As.
+      return !record.contextKey || record.contextKey === 'native|' || record.contextKey === '||'
+        || record.contextKey === context();
+    }
+
+    function canSaveCurrent() {
+      return !board || (!state.restoring && boundToBoard(path(), context())
+        && (!state.failedRestore || state.failedRestore !== recordId()));
+    }
+
+    function ownsDraft(record) {
+      return record.id === state.snapshotId && (record.draftRevision || '') === state.draftRevision;
+    }
+
+    async function updateSnapshot(targetId, current, prepare) {
+      const previousId = state.snapshotId && state.snapshotId !== targetId && path() ? state.snapshotId : '';
+      if (!board) {
+        let existing = await getSnapshot(targetId).catch(() => null);
+        let migrate = false;
+        if (!existing && previousId) {
+          const previous = await getSnapshot(previousId).catch(() => null);
+          if (previous && !previous.remotePath) {
+            existing = previous;
+            migrate = true;
+          }
+        }
+        const record = prepare(existing, migrate);
+        if (!record) return record;
+        await putSnapshot(record);
+        if (migrate) await deleteSnapshot(previousId);
+        return record;
+      }
+
+      // Check ownership and replace the row in one transaction. A matching
+      // filename or even matching text is not proof we recovered this draft.
+      let written;
+      await transaction(SNAPSHOTS, 'readwrite', store => {
+        if (!current()) return;
+        const target = store.get(targetId);
+        const previous = previousId && store.get(previousId);
+        // IndexedDB runs requests within this transaction in issuance order.
+        (previous || target).onsuccess = () => {
+          if (!current()) return;
+          let existing = target.result;
+          if (existing && !belongs(existing)) return;
+          const migrate = !existing && previous?.result && !previous.result.remotePath
+            && previous.result.localDocumentId === state.localId;
+          if (migrate) existing = previous.result;
+          if (existing?.pending && !ownsDraft(existing)) {
+            state.failedRestore = targetId;
+            status('error', '別の未送信の下書きがあるため保存を中止しました。もう一度開いてください');
+            return;
+          }
+          const record = prepare(existing, migrate);
+          if (!record || !current()) return;
+          record.draftRevision = newId('draft');
+          store.put(record);
+          if (migrate) store.delete(previousId);
+          written = record;
+        };
+      });
+      if (!written || !current()) return false;
+      state.draftRevision = written.draftRevision;
+      return written;
+    }
+
     async function saveNow() {
-      if (state.savePromise) return state.savePromise;
-      // Merely opening/closing a new native note must not manufacture an
+      const current = destination();
+      if (!current()) return false;
+      if (state.savePromise) {
+        if (!board) return state.savePromise;
+        const ok = await state.savePromise;
+        if (!current() || (!ok && state.lastState === 'error')) return false;
+        // A Save As or another edit may have overtaken the pending capture.
+        if (!ok || state.snapshotId !== recordId() || state.dirtyVersion > state.localVersion) return saveNow();
+        return true;
+      }
+      // Merely opening/closing a new board or native note must not manufacture an
       // unnamed draft and force a Save As dialog without any user edit.
-      if (window.MeldexStandaloneNative && !state.dirtyVersion && !state.hasSnapshot) return true;
+      if ((board || window.MeldexStandaloneNative) && !state.dirtyVersion && !state.hasSnapshot) return true;
+      const doc = state;
+      const target = board && recordId();
+      // Visibility changes and pagehide can arrive after an explicit save.
+      // Acknowledged edits must not become pending again on the next launch.
+      if (board && state.snapshotId === target && state.lastState === 'synced'
+          && state.dirtyVersion <= state.finalVersion) return true;
+      const remote = board && path();
+      const scope = board && (nativeBoard && !remote ? 'native|' : context(remote));
+      if (board && state.failedRestore === target) return false;
+      const revision = board && opts.getRevision?.();
+      const canSave = () => current() && (!board || revision === opts.getRevision?.());
       const captureVersion = state.dirtyVersion;
       state.saving = true;
       status('local-saving', '端末へ保存中…');
-      state.savePromise = (async () => {
+      doc.savePromise = (async () => {
         try {
           const snapshot = await opts.capture();
-          const targetId = recordId();
-          let previousId = '';
-          let existing = await getSnapshot(targetId).catch(() => null);
-          if (!existing && state.snapshotId && state.snapshotId !== targetId && path()) {
-            const previous = await getSnapshot(state.snapshotId).catch(() => null);
-            if (previous && !previous.remotePath) {
-              existing = previous;
-              previousId = state.snapshotId;
-            }
-          }
-          const now = new Date().toISOString();
-          const record = {
-            id: targetId,
-            appId: opts.appId,
-            formatVersion: 1,
-            localDocumentId: existing?.localDocumentId || state.localId || newId(`${opts.appId}_doc`),
-            remotePath: path(),
-            baseRevision: String(opts.getRevision?.() || existing?.baseRevision || ''),
-            contextKey: existing?.contextKey || contextKey(),
-            snapshot: structuredClone(snapshot),
-            pending: true,
-            state: 'local-saved',
-            operationId: existing?.operationId || newId(`${opts.appId}_save`),
-            createdAt: existing?.createdAt || now,
-            updatedAt: now,
-            retryCount: Number(existing?.retryCount || 0),
-            lastError: '',
-          };
-          await putSnapshot(record);
-          if (previousId) await deleteSnapshot(previousId);
+          if (!canSave()) return false;
+          const targetId = target || recordId();
+          const record = await updateSnapshot(targetId, canSave, existing => {
+            const now = new Date().toISOString();
+            return {
+              id: targetId,
+              appId: opts.appId,
+              formatVersion: 1,
+              localDocumentId: existing?.localDocumentId || state.localId || newId(`${opts.appId}_doc`),
+              remotePath: board ? remote : path(),
+              baseRevision: String(opts.getRevision?.() || existing?.baseRevision || ''),
+              contextKey: board ? scope : existing?.contextKey || contextKey(),
+              snapshot: structuredClone(snapshot),
+              pending: true,
+              state: 'local-saved',
+              operationId: existing?.operationId || newId(`${opts.appId}_save`),
+              createdAt: existing?.createdAt || now,
+              updatedAt: now,
+              retryCount: Number(existing?.retryCount || 0),
+              lastError: '',
+            };
+          });
+          if (!record || !current()) return false;
           state.snapshotId = targetId;
           state.localVersion = Math.max(state.localVersion, captureVersion);
           state.hasSnapshot = true;
@@ -5576,55 +5761,81 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
             record.remotePath ? '端末に保存済み・ファイル保存待ち' : '端末に保存済み・ファイル未作成');
           return true;
         } catch (error) {
-          status('error', '端末への保存に失敗: ' + (error?.message || error));
+          if (current()) status('error', '端末への保存に失敗: ' + (error?.message || error));
           return false;
-        } finally {
-          state.saving = false;
-          state.savePromise = null;
         }
       })();
-      return state.savePromise;
+      try { return await doc.savePromise && current(); }
+      finally {
+        doc.saving = false;
+        doc.savePromise = null;
+      }
     }
 
-    function schedule() {
+    function schedule(event) {
+      // 単独ボードの読込元パスやプロフィールの入力は文書の変更ではない。
+      // 既に予約された本文の保存と、明示的な schedule() はそのまま通す。
+      if (board && event?.target?.closest?.('[data-e2e-id="cf-prompt-overlay"], .sa-profile-popover')) return;
+      const current = destination();
+      if (!current()) return;
       clearTimeout(state.timer);
       state.dirtyVersion += 1;
       status('waiting', '自動保存待ち');
       state.timer = setTimeout(async () => {
-        if (await saveNow()) await flush();
+        if (current() && await saveNow() && current()) await flush();
       }, Number(opts.debounceMs || 450));
     }
 
     async function markSynced(revision, savedSnapshot) {
+      const current = destination();
+      if (!current()) return false;
       const targetId = recordId();
-      let previousId = '';
-      let record = await getSnapshot(targetId).catch(() => null);
-      if (!record && state.snapshotId && state.snapshotId !== targetId && path()) {
-        const previous = await getSnapshot(state.snapshotId).catch(() => null);
-        if (previous && !previous.remotePath) {
-          record = previous;
-          previousId = state.snapshotId;
+      if (board && state.failedRestore === targetId) return false;
+      const savedRevision = board && opts.getRevision?.();
+      const version = state.dirtyVersion;
+      const canMark = () => current() && (!board || (savedRevision === opts.getRevision?.()
+        && version === state.dirtyVersion));
+      const written = await updateSnapshot(targetId, canMark, (record, migrate) => {
+        if (!record) return board ? false : undefined;
+        if (migrate) {
           record.id = targetId;
           record.remotePath = path();
+          if (board) record.contextKey = context();
         }
-      }
-      if (!record) return;
-      if (opts.isSnapshotCurrent && (!opts.isSnapshotCurrent(record.snapshot)
-          || (savedSnapshot && !opts.isSnapshotCurrent(savedSnapshot)))) return false;
-      record.pending = false;
-      record.state = 'synced';
-      record.baseRevision = String(revision || opts.getRevision?.() || record.baseRevision || '');
-      record.lastError = '';
-      record.syncedAt = new Date().toISOString();
-      await putSnapshot(record);
-      if (previousId) await deleteSnapshot(previousId);
+        if (opts.isSnapshotCurrent && (!opts.isSnapshotCurrent(record.snapshot)
+            || (savedSnapshot && !opts.isSnapshotCurrent(savedSnapshot)))) return false;
+        record.pending = false;
+        record.state = 'synced';
+        record.baseRevision = String(revision || opts.getRevision?.() || record.baseRevision || '');
+        record.lastError = '';
+        record.syncedAt = new Date().toISOString();
+        return record;
+      });
+      if (!written) return written;
+      if (!canMark()) return false;
       state.snapshotId = targetId;
+      if (board) state.localVersion = Math.max(state.localVersion, version);
       state.finalVersion = Math.max(state.finalVersion, state.localVersion);
       status('synced', 'ファイルへ保存済み・同期済み');
       return true;
     }
 
     async function restoreLatest() {
+      if (!board) return restoreCurrent();
+      const doc = state;
+      if (doc.restoring) return false;
+      doc.restoring = true;
+      try { return await restoreCurrent(); }
+      finally { doc.restoring = false; }
+    }
+
+    async function restoreCurrent() {
+      const current = destination('', true);
+      const version = state.dirtyVersion;
+      const revision = board && opts.getRevision?.();
+      const canRestore = () => current() && (!board
+        || (version === state.dirtyVersion && revision === opts.getRevision?.()));
+      if (!current() || typeof opts.restore !== 'function') return false;
       if (nativeStorageIsNew() && typeof indexedDB.databases === 'function') {
         // The marker is a hint, not evidence that recovery data is absent.
         // Enumerate metadata without creating a database on a fresh profile.
@@ -5633,14 +5844,38 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
           if (!databases.some(database => database.name === DB_NAME)) return false;
         } catch { /* Fall back to the normal recovery path. */ }
       }
-      const rows = await listApp(opts.appId).catch(() => []);
+      if (!canRestore()) return false;
+      let rows;
+      try {
+        rows = board && path() ? [await getSnapshot(recordId())] : await listApp(opts.appId);
+      } catch (error) {
+        if (board && canRestore()) {
+          if (path()) state.failedRestore = recordId();
+          status('error', '下書きの読込に失敗: ' + (error?.message || error));
+        }
+        return false;
+      }
+      if (!canRestore()) return false;
       const currentPath = path();
-      const record = rows.find(row => row.pending && (
+      const record = rows.find(row => row?.pending && (
         currentPath ? row.remotePath === currentPath : !row.remotePath
-      ) && (!window.MeldexStandaloneNative || row.contextKey === contextKey()));
-      if (!record || typeof opts.restore !== 'function') return false;
+      ) && (board ? belongs(row) : !window.MeldexStandaloneNative || row.contextKey === contextKey()));
+      if (!record) return false;
+      if (board) {
+        state.failedRestore = record.id;
+        const opening = destination(record.remotePath || `__local__/${record.localDocumentId || 'draft'}.mel-board`, true);
+        try {
+          const ok = await opts.restore(structuredClone(record.snapshot), record, opening);
+          if (ok === false || !current()) return false;
+        } catch (error) {
+          if (current()) status('error', '下書きの復元に失敗: ' + (error?.message || error));
+          return false;
+        }
+        state.failedRestore = '';
+        state.draftRevision = record.draftRevision || '';
+      }
       if (!currentPath && record.localDocumentId) state.localId = record.localDocumentId;
-      await opts.restore(structuredClone(record.snapshot), record);
+      if (!board) await opts.restore(structuredClone(record.snapshot), record);
       state.snapshotId = record.id;
       state.hasSnapshot = true;
       state.localVersion = Math.max(state.localVersion, 1);
@@ -5651,14 +5886,36 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     }
 
     async function discardCurrent() {
+      const current = destination();
+      if (!current()) return false;
       clearTimeout(state.timer);
       if (state.savePromise) await state.savePromise.catch(() => false);
+      if (!current()) return false;
       if (state.syncPromise) await state.syncPromise.catch(() => false);
+      if (!current()) return false;
       clearTimeout(state.timer);
       const currentId = recordId();
-      await deleteSnapshot(currentId).catch(() => {});
-      if (state.snapshotId && state.snapshotId !== currentId) {
-        await deleteSnapshot(state.snapshotId).catch(() => {});
+      if (board) {
+        if (state.snapshotId && state.snapshotId !== currentId) return false;
+        if (state.snapshotId) {
+          let discarded = false;
+          await transaction(SNAPSHOTS, 'readwrite', store => {
+            const request = store.get(currentId);
+            request.onsuccess = () => {
+              if (!current() || (request.result && (!belongs(request.result) || !ownsDraft(request.result)))) return;
+              store.delete(currentId);
+              discarded = true;
+            };
+          });
+          if (!discarded) return false;
+        }
+        if (!current()) return false;
+        startDocument();
+      } else {
+        await deleteSnapshot(currentId).catch(() => {});
+        if (state.snapshotId && state.snapshotId !== currentId) {
+          await deleteSnapshot(state.snapshotId).catch(() => {});
+        }
       }
       state.localId = newId('local');
       state.snapshotId = '';
@@ -5670,14 +5927,28 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     }
 
     async function flush() {
+      const current = destination();
+      if (!current()) return false;
       clearTimeout(state.timer);
-      if (!state.dirtyVersion && !state.hasSnapshot && nativeStorageIsNew()) return true;
+      if (!state.dirtyVersion && !state.hasSnapshot && (board || nativeStorageIsNew())) return true;
       if (state.dirtyVersion > state.localVersion && !await saveNow()) return false;
-      if (state.syncPromise) return state.syncPromise;
+      if (!current()) return false;
+      if (state.syncPromise) return await state.syncPromise && current();
       if (typeof opts.sync !== 'function') return true;
-      const record = await getSnapshot(recordId()).catch(() => null);
+      const targetId = recordId();
+      if (board && (state.failedRestore === targetId || state.snapshotId !== targetId)) return false;
+      const doc = state;
+      const revision = board && opts.getRevision?.();
+      const version = state.dirtyVersion;
+      const canSync = () => current() && (!board || (version === state.dirtyVersion
+        && version <= state.localVersion && revision === opts.getRevision?.()));
+      const record = await getSnapshot(targetId).catch(() => null);
+      if (!canSync() || (record && !belongs(record))) return false;
+      if (board && (!record || !ownsDraft(record))) return false;
       if (!record?.pending || !record.remotePath) return true;
-      const currentContext = contextKey();
+      if (board && opts.isSnapshotCurrent && !opts.isSnapshotCurrent(record.snapshot)) return false;
+      if (board && state.syncPromise) return await state.syncPromise && current();
+      const currentContext = context();
       if (record.contextKey && currentContext && record.contextKey !== currentContext) {
         record.state = 'destination-check';
         record.lastError = '保存先またはアカウントが変わっています';
@@ -5687,26 +5958,39 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       }
       state.syncing = true;
       status('final-saving', 'ファイルへ保存中…');
-      state.syncPromise = (async () => {
+      doc.syncPromise = (async () => {
         try {
-          const synced = await opts.sync(structuredClone(record.snapshot), record);
+          if (!canSync()) return false;
+          const snapshot = structuredClone(record.snapshot);
+          const synced = board ? await opts.sync(snapshot, record, current) : await opts.sync(snapshot, record);
           // 保存待ちの間に編集された場合、古い内容の完了で新しい下書きを同期済みにしない。
-          if (synced === false) return false;
-          return (await markSynced(undefined, record.snapshot)) !== false;
+          if (synced === false && nativeBoard && canSync()) {
+            status('pending', '端末に保存済み・ファイル保存待ち');
+          }
+          if (synced === false || !current() || (board && state.dirtyVersion !== version)) return false;
+          return (await markSynced(undefined, record.snapshot)) !== false && current();
         } catch (error) {
+          if (!canSync()) return false;
           const message = String(error?.userMessage || error?.message || error);
           record.retryCount += 1;
           record.lastError = message.slice(0, 500);
           record.state = /conflict|競合|etag|revision|更新情報/i.test(message) ? 'conflict' : 'pending';
-          await putSnapshot(record);
+          if (board) {
+            const written = await updateSnapshot(targetId, canSync, latest =>
+              latest?.pending && latest.draftRevision === record.draftRevision ? record : false);
+            if (!written || !canSync()) return false;
+          } else {
+            await putSnapshot(record);
+          }
           status(record.state, record.state === 'conflict' ? '競合を確認してください' : '端末に保存済み・同期待ち');
           return false;
-        } finally {
-          state.syncing = false;
-          state.syncPromise = null;
         }
       })();
-      return state.syncPromise;
+      try { return await doc.syncPromise && current(); }
+      finally {
+        doc.syncing = false;
+        doc.syncPromise = null;
+      }
     }
 
     function hasPendingChanges() {
@@ -5744,7 +6028,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     }
 
     async function flushFinal() {
-      if (!await flushLocal()) return false;
+      const current = destination();
+      if (!current() || !await flushLocal() || !current()) return false;
       if (!hasFinalDestination()) return false;
       return flush();
     }
@@ -5771,6 +6056,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const api = {
       appId: opts.appId,
       start,
+      startDocument,
+      adoptDestination,
+      destination,
       schedule,
       saveNow,
       saveNowLocal: saveNow,
@@ -5781,6 +6069,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       markSynced,
       discardCurrent,
       recordId,
+      canSaveCurrent,
       hasPendingChanges,
       hasFinalDestination,
       getCloseState,
@@ -6029,7 +6318,10 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
       // 起動要求には未保存の本文がない。失敗を保存失敗として残すと、
       // prepareClose が同じ「本体で開く」の再試行を止めてしまう。
       const path = String(args[0] || '').split('?')[0].replace(/^\/api(?=\/)/, '');
-      if (name === 'apiPost' && path === '/standalone/open-target') return original.apply(this, args);
+      // 行指定のPOSTは読込専用。失敗も成功も未保存のセルの状態を変えない。
+      if (name === 'apiPost' && (path === '/standalone/open-target' || path === '/pivot/window')) {
+        return original.apply(this, args);
+      }
       if (name === 'apiPost' && (path === '/outliner/add' || path === '/outliner/rename')) {
         return track(original.apply(this, args), { affectsError: false });
       }
@@ -8381,7 +8673,10 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   let providerSerial = 0;
   const header = /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
   // .mel-board は拡張子が .mel-* でも先頭にフロントマターを持つMarkdown形式。中身で判定する。
-  const isJson = (path, text) => /\.(?:json|mel-[a-z-]+)$/i.test(path || '') && !/^\uFEFF?---(?:\r?\n|$)/.test(String(text || ''));
+  // 新形式の文書（.mbrd / .mnot / .msht など）は、中の本文の種類でJSONかフロントマターかを決める（本体の保存先と同じ判定）。
+  const packageBody = path => global.MeldexDocumentPackage?.formatForPath?.(path || '')?.[1] || '';
+  const isJson = (path, text) => (packageBody(path) ? /\.json$/i.test(packageBody(path)) : /\.(?:json|mfrm|mel-[a-z-]+)$/i.test(path || ''))
+    && !/^\uFEFF?---(?:\r?\n|$)/.test(String(text || ''));
   function readFields(text, path) {
     if (!String(text || '').trim()) return {};
     if (isJson(path, text)) {
@@ -8569,6 +8864,11 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     document.querySelectorAll('.fv-item[data-path]').forEach(element => {
       if (key(element.dataset.path) !== key(path)) return;
       if (element._folderItem) element._folderItem.display_icon = spec || '';
+      const badge = element.querySelector('.fv-document-format');
+      if (badge && element._folderItem?.type === 'form-app') {
+        const fallback = typeof _outlinerIconName === 'function' ? _outlinerIconName('form-app', path, false) : 'clipboardList';
+        badge.innerHTML = render(element._folderItem, 16, typeof lucide === 'function' ? lucide(fallback, 16) : '');
+      }
       const icon = element.querySelector('.fv-icon');
       if (icon) icon.innerHTML = render(element._folderItem || {path, display_icon:spec}, 36,
         typeof fileTypeIcon === 'function' ? fileTypeIcon(element._folderItem?.type || 'page') : '');
@@ -8788,7 +9088,12 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
   function toolbarTarget(el) {
     const app = TOOLBAR_APPS[el.dataset.fileIconApp] || TOOLBAR_APPS.page;
     // 本体のシート・ノート・CSV・フォルダ表示は画面を1つだけ持つ（表示中のファイルが正）。
-    const path = String(el.dataset.fileIconPath || (app.current && app.current()) || tabPath(ownTab(el), app.keys) || '');
+    // 画面側が明示したパスを最優先にする。ただし同期が自分で書き込んだパスは明示ではない。それを明示として
+    // 読み返すと、同じタブでファイルが替わってもアイコンが前のファイルを指し続ける。解決できない間だけ直前の値を保つ。
+    const stamped = String(el.dataset.fileIconPath || '');
+    const explicit = stamped && stamped !== el._fileIconDerivedPath ? stamped : '';
+    const path = String(explicit || (app.current && app.current()) || tabPath(ownTab(el), app.keys) || stamped || '');
+    el._fileIconDerivedPath = explicit ? undefined : path;
     const item = {path, type: el.dataset.fileIconType || app.type};
     if (app.type === 'folder' && isRootPath(path)) item._isRoot = true;
     let reason = '';
@@ -8972,7 +9277,7 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
         }
       }
     }
-    if (entry.kind !== 'directory' && !/\.(?:md|json|mel-[a-z-]+)$/i.test(path)) throw new Error('このファイル形式はアイコン変更に対応していません');
+    if (entry.kind !== 'directory' && !packageBody(path) && !/\.(?:md|json|mfrm|mel-[a-z-]+)$/i.test(path)) throw new Error('このファイル形式はアイコン変更に対応していません');
     const noteExists = !!await internals._resolveEntryHandle(provider, note);
     requireScope();
     const loaded = noteExists ? await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note)) : {content:'',etag:''};
@@ -9178,9 +9483,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     try {
       const result = await apiPost('/references/delete-impact', { items, operation }, { silentError: true, ...(signal ? { signal } : {}) });
       if (result && result.ok) return { impact: result, failed: false };
-      return { impact: null, failed: true, reason: String(result?.error || result?.message || '') };
+      return { impact: null, failed: true, status: Number(result?.status), reason: String(result?.error || result?.message || '') };
     } catch (error) {
-      return { impact: null, failed: true, reason: String(error?.userMessage || error?.message || error || '') };
+      return { impact: null, failed: true, status: Number(error?.status ?? error?.response?.status), reason: String(error?.userMessage || error?.message || error || '') };
     }
   }
 
@@ -9390,8 +9695,9 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     const opts = Object.assign({}, options || {});
     if (!items.length) return { confirmed: true, operation: 'trash' };
     _noteDeleteRequest(items);
-    let { impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
-    if ((failed || !impact) && !opts.signal?.aborted) {
+    let { impact, failed, reason, status } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null);
+    // 明示的な権限拒否を一時障害として再送しない。再実行は利用者の操作から始める。
+    if ((failed || !impact) && status !== 401 && status !== 403 && !opts.signal?.aborted) {
       // 保存先の一覧の作り直しなどと重なった一時的な失敗は、1回だけ取り直す。
       await new Promise(resolve => setTimeout(resolve, 300));
       ({ impact, failed, reason } = await _fetchDeleteImpactWithStatus(items, 'trash', opts.signal || null));
@@ -12631,10 +12937,16 @@ const MeldexDnD = (() => {
   let nativeFileDrag = null;
   const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
+  const tabCache = new WeakMap();
+  // 受け口への伝播前に必要な判定を登録順で実行し、ブラウザからの通知と形式一覧を共有する。
+  const dragoverListeners = [];
+  function onDragOverCapture(listener) {
+    dragoverListeners.push(listener);
+  }
   const nativeDragoverTypes = new WeakMap();
   const nativeDragoverRoutes = new WeakMap();
-  const indicatorState = { kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
-  const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, width: 0, height: 0, sizeDirty: true, transform: '', frame: 0, event: null };
+  const indicatorState = { epoch: -1, kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
+  const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, transform: '', frame: 0, event: null };
   // 共通の dragover（キャプチャ）が決めた既定の枠。個別の処理が同じ dragover で枠を出す・隠すと取り消され、
   // 取り消されなければ同じ dragover の最後（window の通知）か次のフレームで出す。
   // こうしないと、画像カードの上で「カード大の既定の枠」→「一覧全体の枠」を毎回書き直していた。
@@ -12644,7 +12956,7 @@ const MeldexDnD = (() => {
   const surfaceMemo = { element: null, kind: '', epoch: -1, result: null };
 
   function _isFeedbackNode(node) {
-    return !!node && ((dropIndicator && (node === dropIndicator || dropIndicator.contains(node)))
+    return !!node && (node.classList?.contains?.('meldex-drop-ghost') || (dropIndicator && (node === dropIndicator || dropIndicator.contains(node)))
       || (dropHint && (node === dropHint || dropHint.contains(node))));
   }
   function isDragFeedbackMutation(record) {
@@ -12731,6 +13043,7 @@ const MeldexDnD = (() => {
     layoutEpoch += 1;
     if (active) _observeLayoutDuringDrag();
     else {
+      _stopRenewingSourceOffers();
       if (layoutObserver) layoutObserver.disconnect();
       surfaceMemo.element = null;
       surfaceMemo.result = null;
@@ -12748,16 +13061,41 @@ const MeldexDnD = (() => {
     rectCache.set(element, { epoch: layoutEpoch, rect });
     return rect;
   }
+  // 並びと中点を、矩形と同じ有効期間だけ保持する。新しい列では印を
+  // 付ける前にまとめて読み、次のタブへ進むたびに再レイアウトしない。
+  function tabDropPosition(strip, clientX) {
+    let targets = dragActive && tabCache.get(strip);
+    if (!targets || targets.epoch !== layoutEpoch || targets.children !== strip.childElementCount) {
+      const tabs = Array.from(strip.querySelectorAll(':scope > .gb-tab'));
+      const centers = tabs.map(tab => {
+        const rect = cachedRect(tab);
+        return rect.left + rect.width / 2;
+      });
+      targets = { tabs, centers, epoch: layoutEpoch, children: strip.childElementCount };
+      if (dragActive) tabCache.set(strip, targets);
+    }
+    const { tabs, centers } = targets;
+    const index = centers.findIndex(center => clientX < center);
+    return { before: tabs[index] || null, last: tabs[tabs.length - 1] || null };
+  }
   // 「今付けている印」だけを外して付け替える。dragover のたびに文書全体を探して外さない。
   function createDropMark() {
     let element = null;
     let classes = [];
     return {
       set(next, className) {
+        if (!element && (!next || !className)) return false;
+        if (next === element && classes.length === 1 && classes[0] === className
+            && element.classList.contains(className)) return false;
         const nextClasses = next && className ? String(className).split(/\s+/).filter(Boolean) : [];
         // 他の処理が印を外していた時は付け直す（classList.contains は読み取りだけでレイアウトを起こさない）
         if (next === element && nextClasses.join(' ') === classes.join(' ')
             && (!element || classes.every(name => element.classList.contains(name)))) return false;
+        if (next === element && classes.length === 1 && nextClasses.length === 1
+            && element.classList.replace?.(classes[0], nextClasses[0])) {
+          classes = nextClasses;
+          return true;
+        }
         if (element && classes.length) {
           const keep = next === element ? nextClasses : [];
           const drop = classes.filter(name => !keep.includes(name));
@@ -12766,7 +13104,7 @@ const MeldexDnD = (() => {
         const before = next === element ? classes : [];
         element = nextClasses.length ? next : null;
         classes = nextClasses;
-        const add = classes.filter(name => !before.includes(name));
+        const add = classes.filter(name => !before.includes(name) || !element.classList.contains(name));
         if (element && add.length) element.classList.add(...add);
         return true;
       },
@@ -12785,6 +13123,7 @@ const MeldexDnD = (() => {
   // dragover で決め直して出し直す。実行できない時は理由を出し、別の操作へ黙って切り替えない。
   const DROP_OPERATION_LABELS = Object.freeze({
     move: 'ファイルを移動',
+    copy: 'ファイルをコピー',
     link: 'リンクファイルを作成',
     reorder: '並べ替え',
     'sheet-reference': '元ファイルを参照するトピックを追加',
@@ -12796,6 +13135,13 @@ const MeldexDnD = (() => {
   function dropOperationLabel(operation) {
     return DROP_OPERATION_LABELS[operation] || '';
   }
+  // 案内だけの変更で子を破棄すると、文書構造を監視するすべての処理が起きる。
+  // 同じテキストノードを同期で更新し、読み上げと表示を同時に切り替える。
+  function _writeFeedbackText(element, text) {
+    const child = element.firstChild;
+    if (child?.nodeType === 3 && !child.nextSibling) child.data = text;
+    else element.textContent = text;
+  }
   function _ensureDropHint() {
     if (dropHint?.isConnected) return dropHint;
     const hint = document.createElement('div');
@@ -12806,6 +13152,7 @@ const MeldexDnD = (() => {
     hint.setAttribute('aria-live', 'polite');
     (document.body || document.documentElement).appendChild(hint);
     dropHint = hint;
+    hintState.transform = '';
     return hint;
   }
   // decision: { operation, label?, blocked?, reason? }。カーソルの右下に小さく出す。
@@ -12816,45 +13163,44 @@ const MeldexDnD = (() => {
     if (!text) { hideDropHint(); return null; }
     // 文言・危険色・表示は同期で書く（読み上げと、dispatch 直後に読む既存の検査のため）。変わった時だけ。
     let changed = false;
-    if (hint.textContent !== text) { hint.textContent = text; hintState.sizeDirty = true; changed = true; }
     const blocked = decision.blocked ? '1' : '';
-    if ((hint.dataset.blocked || '') !== blocked) { hint.dataset.blocked = blocked; changed = true; }
     const operation = decision.blocked ? 'blocked' : (decision.operation || '');
-    if ((hint.dataset.operation || '') !== operation) hint.dataset.operation = operation;
+    if (!dragActive || hint.hidden || hintState.text !== text || hintState.blocked !== blocked || hintState.operation !== operation) {
+      if (hint.textContent !== text) { _writeFeedbackText(hint, text); changed = true; }
+      if ((hint.dataset.blocked || '') !== blocked) { hint.dataset.blocked = blocked; changed = true; }
+      if ((hint.dataset.operation || '') !== operation) hint.dataset.operation = operation;
+      hintState.text = text;
+      hintState.blocked = blocked;
+      hintState.operation = operation;
+    }
     hintState.event = event || null;
     hintState.x = Number(event?.clientX) || 0;
     hintState.y = Number(event?.clientY) || 0;
     if (hint.hidden) {
-      // 出す瞬間だけは、前回の大きさ（無ければ目安）で同期に置く。左上に一瞬出さないため。
       hint.hidden = false;
       changed = true;
-      _writeHintTransform(hint, hintState.width || 160, hintState.height || 24);
-    }
-    // 位置（移動の変形）は1フレームに1回だけ書く。大きさは文言が変わった時だけ測る。
-    if (!hintState.frame && typeof requestAnimationFrame === 'function') {
+      _writeHintTransform(hint);
+    } else if (!hintState.frame && typeof requestAnimationFrame === 'function') {
       hintState.frame = requestAnimationFrame(_flushDropHint);
     } else if (typeof requestAnimationFrame !== 'function') _flushDropHint();
     if (changed) _noteFeedback(false, event);
     return text;
   }
-  function _writeHintTransform(hint, width, height) {
-    const left = Math.max(4, Math.min(window.innerWidth - width - 4, hintState.x + 14));
-    const top = Math.max(4, Math.min(window.innerHeight - height - 4, hintState.y + 18));
-    const transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+  // % は表示自体の寸法。文言を変えた直後も offsetWidth/Height を読まず、
+  // 同じ描画で右端・下端から 4px 内側に収める。
+  function _cursorTransform(x, y) {
+    return 'translate3d(clamp(4px, ' + Math.round(x) + 'px, 100vw - 100% - 4px), '
+      + 'clamp(4px, ' + Math.round(y) + 'px, 100vh - 100% - 4px), 0)';
+  }
+  function _writeHintTransform(hint) {
+    const transform = _cursorTransform(hintState.x + 14, hintState.y + 18);
     if (hintState.transform === transform) return;
     hintState.transform = transform;
     hint.style.transform = transform;
   }
   function _flushDropHint() {
     hintState.frame = 0;
-    const hint = dropHint;
-    if (!hint?.isConnected || hint.hidden) return;
-    if (hintState.sizeDirty) {
-      hintState.width = hint.offsetWidth || 160;
-      hintState.height = hint.offsetHeight || 24;
-      hintState.sizeDirty = false;
-    }
-    _writeHintTransform(hint, hintState.width, hintState.height);
+    if (dropHint?.isConnected && !dropHint.hidden) _writeHintTransform(dropHint);
   }
   function hideDropHint() {
     if (dropHint && !dropHint.hidden) dropHint.hidden = true;
@@ -12872,6 +13218,8 @@ const MeldexDnD = (() => {
     indicator.appendChild(label);
     (document.body || document.documentElement).appendChild(indicator);
     dropIndicator = indicator;
+    indicatorState.geometry = '';
+    indicatorState.compact = indicatorState.labelHidden = null;
     return indicator;
   }
 
@@ -12901,8 +13249,16 @@ const MeldexDnD = (() => {
   function showDropIndicator(element, options = {}) {
     // 個別の処理が同じ dragover で枠を出したので、共通の既定の枠は出さない。
     if (!options._default) pendingDefault = null;
-    const target = _dropIndicatorSurface(element) || element;
+    const target = options._resolvedNode ? element : (_dropIndicatorSurface(element) || element);
     if (!target?.getBoundingClientRect || !target.isConnected) return false;
+    const kind = options.kind === 'external' ? 'external' : 'internal';
+    const label = options.label || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
+    const blocked = options.blocked ? '1' : '';
+    // 同じ面のカードを横切っても、枠の位置と案内が変わらなければ表示範囲を計算し直さない。
+    // 矩形と同じ世代を使うので、スクロール・リサイズ・DOM変更時には読み直す。
+    if (dragActive && dropIndicatorTarget === target && dropIndicator?.isConnected && !dropIndicator.hidden
+        && indicatorState.epoch === layoutEpoch && indicatorState.kind === kind
+        && indicatorState.label === label && indicatorState.blocked === blocked) return true;
     const rect = cachedRect(target);
     const left = Math.max(0, rect.left);
     const top = Math.max(0, rect.top);
@@ -12910,9 +13266,6 @@ const MeldexDnD = (() => {
     const bottom = Math.min(window.innerHeight, rect.bottom);
     if (right - left < 2 || bottom - top < 2) return false;
     const indicator = _ensureDropIndicator();
-    const kind = options.kind === 'external' ? 'external' : 'internal';
-    const label = options.label || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
-    const blocked = options.blocked ? '1' : '';
     const compact = right - left < 180 || bottom - top < 48;
     const labelHidden = right - left < 82 || bottom - top < 24;
     const geometry = `${left}|${top}|${right - left}|${bottom - top}`;
@@ -12922,19 +13275,19 @@ const MeldexDnD = (() => {
     if (indicatorState.compact !== compact) { indicator.classList.toggle('is-compact', compact); indicatorState.compact = compact; }
     if (indicatorState.labelHidden !== labelHidden) { indicator.classList.toggle('is-label-hidden', labelHidden); indicatorState.labelHidden = labelHidden; }
     const labelEl = indicator.firstElementChild;
-    if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;
+    if (labelEl && labelEl.textContent !== label) _writeFeedbackText(labelEl, label);
     indicatorState.label = label;
     if ((indicator.dataset.blocked || '') !== blocked) indicator.dataset.blocked = blocked;
     indicatorState.blocked = blocked;
     if (indicatorState.geometry !== geometry) {
       // 枠は専用の層（CSS の will-change）にあり、寸法を変えるのはドロップ先が変わった時だけ
-      Object.assign(indicator.style, {
-        left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
-      });
+      // この要素のインライン指定は矩形だけ。四辺を一度の属性変更で反映する。
+      indicator.style.cssText = `left:${left}px;top:${top}px;width:${right-left}px;height:${bottom-top}px`;
       indicatorState.geometry = geometry;
     }
     if (indicator.hidden) indicator.hidden = false;
     dropIndicatorTarget = target;
+    indicatorState.epoch = layoutEpoch;
     if (targetChanged) _noteFeedback(true, options._event || currentDragEvent);
     return true;
   }
@@ -12966,7 +13319,9 @@ const MeldexDnD = (() => {
       surfaceMemo.result = _internalDropSurface(element, kind) || null;
     }
     if (surfaceMemo.result) {
-      showDropIndicator(surfaceMemo.result, { kind: 'internal', _default: true, _event: event });
+      // 行からタブ列へ移る時は、案内を隠す書き込みより先に移動先の矩形を読む。
+      showDropIndicator(surfaceMemo.result, { kind: 'internal', _default: true, _event: event, _resolvedNode: kind === 'node' });
+      if (hintState.event !== event) hideDropHint();
       return;
     }
     // 既定では隠す。ただし同じ dragover で個別の処理が出した文字表示は残す（従来の順序と同じ結果）
@@ -12998,7 +13353,10 @@ const MeldexDnD = (() => {
     const types = _transferTypes(eventOrTransfer);
     if (!types?.length) return '';
     const list = typeof types.includes === 'function' ? types : Array.from(types);
-    return KIND_MIME_ENTRIES.find(([, type]) => list.includes(type))?.[0] || '';
+    for (let i = 0; i < KIND_MIME_ENTRIES.length; i++) {
+      if (list.includes(KIND_MIME_ENTRIES[i][1])) return KIND_MIME_ENTRIES[i][0];
+    }
+    return '';
   }
 
   function _internalDropSurface(element, kind) {
@@ -13018,7 +13376,104 @@ const MeldexDnD = (() => {
 
   function _installCommonDropIndicator() {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    // ブラウザに共通画像を渡せた時は二重に描かない。OS・別窓からは
+    // dragover 中に公開される種類と件数だけで内容を案内する。
+    // 枠と同じ受け口を含める。ゴーストは内容の案内だけで、受入可否は各面が判定する。
+    const ghostSurfaces = [
+      DROP_INDICATOR_SURFACES, '#outliner-tree', '#body-home', '#folder-view', '.gb-folder-root',
+      '#page-view', '.gb-note-root', '.gb-tool-editor',
+      '[data-bd-role="canvas"]', '.gb-canvas-root', '.gb-tool-board',
+      'input[type="file"]', '[data-e2e-id="entity-attachments-section"]', '.meldex-entity-attachments-section',
+      '.gb-chat-sidebar', '#rp-chat', '#chat-input',
+    ].join(',');
+    let sourceDrag = null;
+    let ghost = null;
+    let ghostTarget = null;
+    let ghostEpoch = -1;
+    let ghostSupported = false;
+    let ghostFrame = 0;
+    let ghostX = 0, ghostY = 0;
+    let ghostTransform = '';
+    let fileCount = 0, itemCount = -1;
+
+    function ghostLabel(event, kind) {
+      const advertised = _transferTypes(event);
+      const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+      if (types.includes('Files')) {
+        const items = event.dataTransfer.items;
+        // 同じ実ドラッグの項目は固定。複数形式の時もファイルだけを一度数える。
+        if (items && (items.length !== itemCount || !event.isTrusted)) {
+          itemCount = items.length;
+          fileCount = types.length === 1 ? itemCount : 0;
+          if (types.length > 1) {
+            for (let i = 0; i < itemCount; i++) if (items[i].kind === 'file') fileCount++;
+          }
+        }
+        return fileCount > 1 ? 'ファイル ' + fileCount + ' 件' : 'ファイル';
+      }
+      if (kind === 'topic' || kind === 'board-nodes' || types.includes(KIND_MIME.topic)) return 'トピック';
+      if (kind === 'node') return '項目';
+      if (types.includes('application/x-gb-tab') || types.includes('application/x-meldex-main-tab-reorder')
+          || types.includes('application/x-meldex-subpanel-tab') || types.includes('application/x-meldex-topic-tab')) return 'タブ';
+      if (types.includes('application/x-meldex-note-media')) return 'メディア';
+      if (types.includes('application/x-meldex-note-blocks')) return 'ブロック';
+      if (types.includes('text/uri-list') || types.includes('text/x-moz-url')) return 'リンク';
+      if (kind === 'text' || types.includes('text/plain') || types.includes('text/html')) return 'テキスト';
+      return '';
+    }
+    function moveGhost() {
+      ghostFrame = 0;
+      if (!ghost || ghost.hidden) return;
+      // 操作案内・OSのドラッグ画像は右下に出る。内容はその上（上端では案内の下）へ。
+      const transform = _cursorTransform(ghostX + 16, ghostY < 48 ? ghostY + 48 : ghostY - 44);
+      if (transform === ghostTransform) return;
+      ghostTransform = transform;
+      ghost.style.transform = transform;
+    }
+    function hideGhost() {
+      if (ghostFrame) cancelAnimationFrame(ghostFrame);
+      ghostFrame = 0;
+      if (ghost && !ghost.hidden) ghost.hidden = true;
+    }
+    function supportsGhost(target) {
+      if (ghostTarget !== target || ghostEpoch !== layoutEpoch) {
+        ghostTarget = target;
+        ghostEpoch = layoutEpoch;
+        ghostSupported = !!target?.closest?.(ghostSurfaces);
+      }
+      return ghostSupported;
+    }
+    function showGhost(event, kind) {
+      if (sourceDrag?.meldexDragImage) return;
+      const label = supportsGhost(event.target) && event.dataTransfer && ghostLabel(event, kind);
+      if (!label) { hideGhost(); return; }
+      ghostX = event.clientX;
+      ghostY = event.clientY;
+      if (!ghost) {
+        ghost = document.createElement('div');
+        ghost.className = 'meldex-drop-ghost';
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.hidden = true;
+        (document.body || document.documentElement).appendChild(ghost);
+      }
+      if (ghost.textContent !== label) _writeFeedbackText(ghost, label);
+      if (ghost.hidden) {
+        ghost.hidden = false;
+        moveGhost();
+      } else if (!ghostFrame && typeof requestAnimationFrame === 'function') {
+        ghostFrame = requestAnimationFrame(moveGhost);
+      } else if (typeof requestAnimationFrame !== 'function') moveGhost();
+    }
     const endDrag = () => {
+      if (ghostFrame) cancelAnimationFrame(ghostFrame);
+      ghostFrame = 0;
+      sourceDrag = ghostTarget = null;
+      hintState.event = null;
+      fileCount = 0;
+      itemCount = -1;
+      ghostTransform = '';
+      ghost?.remove();
+      ghost = null;
       hideDropCaret();
       hideDropIndicator();
       _setDragActive(false);
@@ -13026,9 +13481,9 @@ const MeldexDnD = (() => {
     };
     document.addEventListener('dragstart', event => {
       // 新しいドラッグ: 矩形の使い回しと「出現アニメーション済み」を捨てる
-      _setDragActive(false);
+      if (dragActive) endDrag();
+      sourceDrag = event;
       _setDragActive(true);
-      hintState.sizeDirty = true;
       queueMicrotask(() => { if (event.defaultPrevented) endDrag(); });
     }, true);
     // 共通の既定の枠は、ここでは決めるだけ。個別の処理が同じ dragover で枠を出す・隠すと取り消される。
@@ -13036,15 +13491,24 @@ const MeldexDnD = (() => {
       if (!dragActive) _setDragActive(true);
       currentDragEvent = event;
       const kind = _internalDropKind(event);
-      if (!kind) return;
-      pendingDefault = { element: event.target, kind, event };
-      if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
-        pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
+      showGhost(event, kind);
+      if (kind) {
+        pendingDefault = { element: event.target, kind, event };
+        if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
+          pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
+        }
+      }
+      const advertised = _transferTypes(event);
+      const types = Array.isArray(advertised) ? advertised : Array.from(advertised);
+      for (const listener of dragoverListeners) {
+        try { listener(event, types); }
+        catch (error) { window.reportError ? window.reportError(error) : console.error(error); }
       }
     }, true);
     document.addEventListener('scroll', invalidateDropRects, { capture: true, passive: true });
     document.addEventListener('load', invalidateDropRects, true);
     document.addEventListener('dragleave', event => {
+      if (ghost && !supportsGhost(event.relatedTarget)) hideGhost();
       if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
           || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
         endDrag();
@@ -13175,20 +13639,24 @@ const MeldexDnD = (() => {
     return route;
   }
 
+  const placementRoute = Object.freeze({ kind: 'topic-placement', reason: 'placement-surface' });
+  const unsupportedRoute = Object.freeze({ kind: 'unsupported', reason: 'unsupported-target' });
+  const prioritySurfaces = '[data-meldex-drop-route],[contenteditable="true"],textarea[data-meldex-editable],input[data-meldex-editable],.gb-tabbar,.gb-tabbar-add,.gb-subpanel-titlebar,.gb-rail,.gb-dockbar';
   function _readTargetRoute(element) {
     if (!element?.closest) return Object.freeze({ kind: 'unsupported', reason: 'target-missing' });
-    const explicit = element.closest('[data-meldex-drop-route]')?.dataset?.meldexDropRoute;
-    if (explicit === 'node-link') return Object.freeze({ kind: 'node-link', reason: 'explicit-link-target' });
-    if (element.closest('[contenteditable="true"],textarea[data-meldex-editable],input[data-meldex-editable]')) {
-      return Object.freeze({ kind: 'node-link', reason: 'editable-content' });
+    // 通常のカード・ツリーは優先する受け口がないことを一度で判定。
+    // 入れ子なら従来通り、距離によらず明示リンク→編集面→タブの順を守る。
+    if (element.nodeType !== 1 || element.closest(prioritySurfaces)) {
+      const explicit = element.closest('[data-meldex-drop-route]')?.dataset?.meldexDropRoute;
+      if (explicit === 'node-link') return Object.freeze({ kind: 'node-link', reason: 'explicit-link-target' });
+      if (element.closest('[contenteditable="true"],textarea[data-meldex-editable],input[data-meldex-editable]')) {
+        return Object.freeze({ kind: 'node-link', reason: 'editable-content' });
+      }
+      if (element.closest('.gb-tabbar,.gb-tabbar-add,.gb-subpanel-titlebar,.gb-rail,.gb-dockbar')) {
+        return Object.freeze({ kind: 'panel', reason: 'panel-chrome' });
+      }
     }
-    if (element.closest('.gb-tabbar,.gb-tabbar-add,.gb-subpanel-titlebar,.gb-rail,.gb-dockbar')) {
-      return Object.freeze({ kind: 'panel', reason: 'panel-chrome' });
-    }
-    if (element.closest('.tree-node,.gb-pane,.gb-subpanel')) {
-      return Object.freeze({ kind: 'topic-placement', reason: 'placement-surface' });
-    }
-    return Object.freeze({ kind: 'unsupported', reason: 'unsupported-target' });
+    return element.closest('.tree-node,.gb-pane,.gb-subpanel') ? placementRoute : unsupportedRoute;
   }
 
   function _validOffer(offer, senderWindowId) {
@@ -13329,6 +13797,35 @@ const MeldexDnD = (() => {
     }
   }
 
+  // ドラッグ情報の有効期限（10秒）は、終わったドラッグの使い回しを防ぐためのもの。この画面から始めたドラッグが
+  // 続いている間は、期限を延ばし続ける。延ばさないと、10秒を超えて運んだ項目は落としても何も起きなかった
+  // （長い一覧を自動スクロールで運ぶ時など）。ドラッグが終わると延長を止め、そこから10秒で失効する。
+  const renewingNonces = new Set();
+  let renewTimer = null;
+  function _stopRenewingSourceOffers() {
+    renewingNonces.clear();
+    if (renewTimer) { clearInterval(renewTimer); renewTimer = null; }
+  }
+  function _renewSourceOffers() {
+    if (!dragActive) { _stopRenewingSourceOffers(); return; }
+    const transport = _transport();
+    for (const nonce of renewingNonces) {
+      const offer = sourceOffers.get(nonce);
+      if (!offer) { renewingNonces.delete(nonce); continue; }
+      const renewed = { ...offer, createdAt: _now() };
+      sourceOffers.set(nonce, renewed);
+      _scheduleExpiry(nonce);
+      if (transport) (transport.sendDndOffer || ((value) => transport.send('dnd-offer', value)))({ offer: renewed });
+    }
+    if (!renewingNonces.size) _stopRenewingSourceOffers();
+  }
+  function _keepSourceOfferAlive(nonce) {
+    renewingNonces.add(nonce);
+    if (renewTimer || typeof setInterval !== 'function') return;
+    renewTimer = setInterval(_renewSourceOffers, Math.floor(OFFER_TTL_MS / 3));
+    renewTimer?.unref?.();
+  }
+
   function _scheduleExpiry(nonce) {
     if (typeof setTimeout !== 'function') return;
     const previous = offerExpiryTimers.get(nonce);
@@ -13412,6 +13909,7 @@ const MeldexDnD = (() => {
     };
     sourceOffers.set(nonce, offer);
     _scheduleExpiry(nonce);
+    _keepSourceOfferAlive(nonce);
     const mime = KIND_MIME[kind];
     try {
       if (!Array.from(dataTransfer.types || []).includes(mime)) {
@@ -13693,6 +14191,8 @@ const MeldexDnD = (() => {
     const normalized = { name, path, type, sourceSurface: surface || 'main' };
     const payload = { ...normalized, items: [normalized] };
     dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
+    // dragover では値が保護される。案内だけに使い、実処理は drop 時の payload で決める。
+    if (surface === 'sheet-image') dataTransfer.setData('application/x-meldex-sheet-attachment', '1');
     dataTransfer.setData('text/plain', path);
     // 受け口は通常の移動／コピーに加えて、Altでリンクを作成できる。
     dataTransfer.effectAllowed = 'all';
@@ -13897,12 +14397,11 @@ const MeldexDnD = (() => {
           ? 'pdf'
           : declared);
     }
-    return _canonicalOpenTarget({
-      type,
-      path,
-      label,
-      state: openState,
-    });
+    // addTab は state、直後の navOpen と履歴再生は最上位の種別を読む。
+    const target = { type, path, label, state: openState };
+    if (type === 'media') target.mediaType = openState.mediaType;
+    if (type === 'timeline' && openState.calendarFile) target.calendarFile = true;
+    return _canonicalOpenTarget(target);
   }
 
   // チャット本文のリンクにはツリーの型メタデータがない。拡張子のない
@@ -14171,7 +14670,7 @@ const MeldexDnD = (() => {
     if (earlyGrants instanceof Map) {
       files.forEach(file => { if (!nativeFileGrants.has(file) && earlyGrants.has(file)) nativeFileGrants.set(file, earlyGrants.get(file)); });
     }
-    if (files.every(file => nativeFileGrants.has(file))) {
+    if (!window.BoardStandaloneFS?.isNativeMode?.() && files.every(file => nativeFileGrants.has(file))) {
       const grants = await Promise.all(files.map(file => nativeFileGrants.get(file)));
       files.forEach(file => { nativeFileGrants.delete(file); earlyGrants?.delete?.(file); });
       if (grants.every(Boolean)) {
@@ -14243,11 +14742,14 @@ const MeldexDnD = (() => {
   return {
     afterDrag,
     finishNodeDrag,
+    isDragFeedbackMutation,
     deferDragMutations,
     setExternalFileTransfer,
     isPanelDnD,
     beginCrossWindowDrag,
     hasDropKind,
+    onDragOverCapture,
+    transferTypes: _transferTypes,
     snapshotDataTransfer,
     resolveDropData,
     resolveTargetRoute,
@@ -14265,7 +14767,12 @@ const MeldexDnD = (() => {
     installFileInputDropTarget,
     showDropIndicator,
     hideDropIndicator,
+    // 伝播を止める受け口も、同じ入力の終了時に共通枠を確定できる。
+    flushDropFeedback(event) {
+      if (pendingDefault?.event === event) _applyPendingDefault();
+    },
     cachedRect,
+    tabDropPosition,
     invalidateDropRects,
     createDropMark,
     showDropHint,
@@ -14285,6 +14792,71 @@ const MeldexDnD = (() => {
     hideDropCaret,
     setCaretFromPoint
   };
+})();
+
+;
+
+/* === viewer-open-request.js === */
+;
+/* viewer-open-request.js — Meldexビューワー: 親ウィンドウによるiframe再利用の受け口。
+   計画: viewer-stability-common-ui-gap-fix-plan-2026-08-04.md「実装変更 > 7. iframe再利用の受信側」
+   分割元: viewer-scene.js（1,000行以内に収めるための責務分割）。
+   契約（親側と合意済み）:
+     - 初期化完了時に親へ { type: 'viewer-ready' } を送る。
+     - 親から { type: 'viewer-open-request', requestId, url } を受け取ったら、対応可能なら
+       即座に { type: 'viewer-open-ack', requestId } を返してから（ページ遷移なしで）表示対象を
+       差し替える。対応できないパラメータ（archive/native/markup等）の場合は
+       { type: 'viewer-open-nack', requestId } を返し、親は従来どおりsrc差し替えにフォールバックする。
+     - URL解析・対応可否判定の純粋ロジックは viewer-scene-utils.js（Utils.canReopenWithUrl）、
+       実際の状態差し替えは viewer-scene.js（Scene.reopenWithUrl）が担当する。本ファイルは
+       postMessageプロトコルの配線だけを担当する。
+   公開: MeldexViewerOpenRequest.watchReady（シーンの初期化完了を親へ通知） */
+(function () {
+  'use strict';
+
+  const Utils = window.MeldexViewerSceneUtils;
+
+  function Scene() { return window.MeldexViewerScene; }
+
+  function postToParent(message) {
+    if (window.parent === window) return;
+    try {
+      parent.postMessage(message, Utils.parentMessageTargetOrigin());
+    } catch {}
+  }
+
+  async function handleOpenRequest(data) {
+    const requestId = data?.requestId;
+    const url = data?.url;
+    if (!Scene() || !Utils.canReopenWithUrl(url)) {
+      postToParent({ type: 'viewer-open-nack', requestId });
+      return;
+    }
+    postToParent({ type: 'viewer-open-ack', requestId });
+    try {
+      await Scene().reopenWithUrl(url);
+    } catch {
+      // 既にackを返しているため、親は「開き直し要求は受理された」前提で扱う。
+      // 失敗時はビューワー側のHUD/読み込み失敗表示で状況を伝える（reopenWithUrl→
+      // loadResolvedTarget内で処理済み）。ここでの追加通知はしない。
+    }
+  }
+
+  window.addEventListener('message', event => {
+    if (event.source !== window.parent) return;
+    if (event.origin !== location.origin && event.origin !== 'null') return;
+    if (event.data?.type === 'viewer-open-request') handleOpenRequest(event.data);
+  });
+
+  // 初期化（PDF読み込み・フォルダ一覧取得等）が完了してから親へ通知する。
+  // init()は失敗時も早期returnで正常終了するため、readyは成功/失敗に関わらず解決する。
+  // 親が Scene を検出した時点で最初の要求を受け取れるよう、受信登録を先に済ませる。
+  // 単独版など Scene が先の構成でも同じ初期化完了を一度だけ通知する。
+  function watchReady(ready) {
+    ready.then(() => postToParent({ type: 'viewer-ready' }));
+  }
+  if (Scene()?.ready) watchReady(Scene().ready);
+  else window.MeldexViewerOpenRequest = { watchReady };
 })();
 
 ;
@@ -15076,10 +15648,11 @@ const MeldexDnD = (() => {
       return false;
     }
     if (items.length > 0) {
-      await showGroup(idx);
-      // 1枚目を表示し終えた。同じフォルダの一覧を差し替えてよい（古い読み込みは一覧側の照合で捨てる）。
+      // 描画中に同じ iframe で別の読み込みが始まることがある。
+      // 古い描画の完了で次の一覧が先に差し替わらないよう、この回の待機だけを解除する。
       const releaseFolderItems = deferredSingleFileFolderRefresh;
       deferredSingleFileFolderRefresh = null;
+      await showGroup(idx);
       releaseFolderItems?.();
       if (generation !== targetGeneration) return false;
       updateHud();
@@ -17215,6 +17788,7 @@ const MeldexDnD = (() => {
     // iframe再利用（項目7。プロトコルはviewer-open-request.jsが担当し、本APIは判定/実行のみ）
     canReopenWithUrl: Utils.canReopenWithUrl, reopenWithUrl, reloadPdfDocument,
   };
+  window.MeldexViewerOpenRequest?.watchReady(ready);
 })();
 
 ;
@@ -17403,65 +17977,6 @@ const MeldexDnD = (() => {
   }
 
   window.MeldexViewerAnnotationEntry = Object.freeze({ ensureReady, toggle });
-})();
-
-;
-
-/* === viewer-open-request.js === */
-;
-/* viewer-open-request.js — Meldexビューワー: 親ウィンドウによるiframe再利用の受け口。
-   計画: viewer-stability-common-ui-gap-fix-plan-2026-08-04.md「実装変更 > 7. iframe再利用の受信側」
-   分割元: viewer-scene.js（1,000行以内に収めるための責務分割）。
-   契約（親側と合意済み）:
-     - 初期化完了時に親へ { type: 'viewer-ready' } を送る。
-     - 親から { type: 'viewer-open-request', requestId, url } を受け取ったら、対応可能なら
-       即座に { type: 'viewer-open-ack', requestId } を返してから（ページ遷移なしで）表示対象を
-       差し替える。対応できないパラメータ（archive/native/markup等）の場合は
-       { type: 'viewer-open-nack', requestId } を返し、親は従来どおりsrc差し替えにフォールバックする。
-     - URL解析・対応可否判定の純粋ロジックは viewer-scene-utils.js（Utils.canReopenWithUrl）、
-       実際の状態差し替えは viewer-scene.js（Scene.reopenWithUrl）が担当する。本ファイルは
-       postMessageプロトコルの配線だけを担当する。
-   公開: なし（副作用のみ。message リスナーと ready 通知の登録） */
-(function () {
-  'use strict';
-
-  const Utils = window.MeldexViewerSceneUtils;
-
-  function Scene() { return window.MeldexViewerScene; }
-
-  function postToParent(message) {
-    if (window.parent === window) return;
-    try {
-      parent.postMessage(message, Utils.parentMessageTargetOrigin());
-    } catch {}
-  }
-
-  async function handleOpenRequest(data) {
-    const requestId = data?.requestId;
-    const url = data?.url;
-    if (!Utils.canReopenWithUrl(url)) {
-      postToParent({ type: 'viewer-open-nack', requestId });
-      return;
-    }
-    postToParent({ type: 'viewer-open-ack', requestId });
-    try {
-      await Scene().reopenWithUrl(url);
-    } catch {
-      // 既にackを返しているため、親は「開き直し要求は受理された」前提で扱う。
-      // 失敗時はビューワー側のHUD/読み込み失敗表示で状況を伝える（reopenWithUrl→
-      // loadResolvedTarget内で処理済み）。ここでの追加通知はしない。
-    }
-  }
-
-  window.addEventListener('message', event => {
-    if (event.source !== window.parent) return;
-    if (event.origin !== location.origin && event.origin !== 'null') return;
-    if (event.data?.type === 'viewer-open-request') handleOpenRequest(event.data);
-  });
-
-  // 初期化（PDF読み込み・フォルダ一覧取得等）が完了してから親へ通知する。
-  // init()は失敗時も早期returnで正常終了するため、readyは成功/失敗に関わらず解決する。
-  Scene()?.ready?.then(() => postToParent({ type: 'viewer-ready' }));
 })();
 
 ;

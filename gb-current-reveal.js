@@ -203,9 +203,15 @@
       if (node && _isTreeNodeVisible(node)) return node;
     }
     const nodes = document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node');
+    const targetKey = _revealPathKey(target);
+    const parentKey = targetKey.slice(0, targetKey.lastIndexOf('/'));
     for (const node of nodes) {
-      const nodePath = _revealPathKey(node._nodeData?.path || node.dataset?.path || '');
-      if (nodePath === _revealPathKey(target) && _isTreeNodeVisible(node)) return node;
+      const item = node._nodeData;
+      const nodePath = _revealPathKey(item?.path || node.dataset?.path || '');
+      if (nodePath === targetKey && _isTreeNodeVisible(node)) return node;
+      // シートの論理パスは保管場所からの相対表記。別の保存先にある同名の行と混同しない。
+      if (item?.type === 'entity' && item._dbPath && nodePath && targetKey.endsWith('/' + nodePath)
+          && _revealPathKey(item._dbPath) === parentKey && _isTreeNodeVisible(node)) return node;
     }
     return _mountVirtualTreeNode(target, path);
   }
@@ -289,7 +295,18 @@
           if (!node.isConnected || toggle.dataset.expanded !== 'true' || children.dataset.loaded === 'true') finish();
         };
         const observer = new MutationObserver(check);
-        const timeout = setTimeout(finish, 1500);
+        // 一覧の読み込みが続いている間は 1.5 秒で打ち切らない（項目の多い Cloud のフォルダは一覧が 1.5 秒で届かず、
+        // 「フォルダツリーで表示できませんでした」になっていた）。読み込みの終了・失敗で抜け、延長は合計 30 秒まで。
+        let extensions = 0;
+        const onTimeout = () => {
+          if (children.dataset.loading === 'true' && extensions < 19) {
+            extensions += 1;
+            timeout = setTimeout(onTimeout, 1500);
+            return;
+          }
+          finish();
+        };
+        let timeout = setTimeout(onTimeout, 1500);
         observer.observe(node.parentElement || node, { attributes: true, attributeFilter: ['data-loaded', 'data-expanded'], childList: true, subtree: true });
         check();
       });
@@ -353,7 +370,19 @@
     return node;
   }
 
-  async function _expandTreeToPath(path) {
+  // 保存先にはあるのにツリーに無い時（アプリの外や別の画面で作られた直後）、その親フォルダだけを1回読み直す。
+  // 全体の読み直しはしない（Cloud の一覧の通信が膨らむ）。1回の「フォルダツリーに表示」で読み直すのは1フォルダまで。
+  async function _resyncParentOnce(missingPath, sync) {
+    if (!sync || sync.used || typeof _outlinerSyncFolderChildren !== 'function') return false;
+    const cut = String(missingPath || '').lastIndexOf('/');
+    const parentPath = cut > 0 ? missingPath.slice(0, cut) : '';
+    const parent = parentPath ? _findTreeNodeExact(parentPath) : null;
+    if (!parent || _nodeChildrenContainer(parent)?.dataset.loaded !== 'true') return false;
+    sync.used = true;
+    try { return (await _outlinerSyncFolderChildren(parentPath)) === true; } catch { return false; }
+  }
+
+  async function _expandTreeToPath(path, sync = { used: false }) {
     const findTarget = () => _findTreeNodeExact(path)
       || (/\.md$/i.test(path) ? _findTreeNodeExact(path.slice(0, -3)) : null);
     let target = findTarget();
@@ -367,7 +396,8 @@
     if (!target && (start >= 0 || container)) {
       for (const prefix of prefixes.slice(Math.max(0, start))) {
         if (container?.id === 'body-home' && prefix === root) continue;
-        const node = _findTreeNodeExact(prefix) || _mountSkillRevealNode(prefix, container, root, path);
+        let node = _findTreeNodeExact(prefix) || _mountSkillRevealNode(prefix, container, root, path);
+        if (!node && await _resyncParentOnce(prefix, sync)) node = _findTreeNodeExact(prefix);
         if (!node) { reachedParent = false; break; }
         reachedParent = prefix === prefixes.at(-1);
         await _expandTreeNode(node);
@@ -375,7 +405,19 @@
         target = findTarget();
         if (target) break;
       }
+      // 親までは開けたのに対象の行が無い: 読み込み済みの一覧が古い。親だけを1回読み直す。
+      if (!target && reachedParent && await _resyncParentOnce(path, sync)) target = findTarget();
       if (reachedParent && container) target ||= _mountSkillRevealNode(path, container, root, path);
+    }
+    // Cloudのフォルダツリーの行は「__dropbox_root__/<ソース>/…」で並ぶが、開いているファイルは
+    // ソースフォルダからの相対パスを持つ。相対パスのままでは根を特定できず閉じた根を開けないため、
+    // 表示中のDropboxの根ごとに根付きのパスへ直してたどる。
+    if (!target && !prefixes.length && !/^__dropbox_root__\//.test(path)) {
+      for (const rootPath of _visibleRootPaths()) {
+        if (!/^__dropbox_root__\/[^/]+$/.test(rootPath)) continue;
+        target = await _expandTreeToPath(rootPath + '/' + path, sync);
+        if (target) break;
+      }
     }
     if (target) await _expandTreeNodeAncestors(target);
     return target;

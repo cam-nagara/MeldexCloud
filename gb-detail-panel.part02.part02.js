@@ -56,6 +56,8 @@ async function _dpSavePendingBeforeDetailSwitch() {
   return _dpSavePending();
 }
 
+let _dpEntityFollow = { path: '', at: 0 };
+
 async function _syncDetailPanel(label, path, type, opts) {
   const seq = ++_detailSyncSeq;
   if (type === 'entity') {
@@ -75,6 +77,12 @@ async function _syncDetailPanel(label, path, type, opts) {
     // Promotion already displays this entity; reopening it cancels the source close in flight.
     const target = typeof GBSubPanel !== 'undefined' ? GBSubPanel.getCurrentTarget?.() : null;
     if (target?.type === 'entity' && target.path === path) return true;
+    // メインのタブ切替1回につき、切替時とトピックの読込完了時（opts.afterLoad）の2回ここへ来る。
+    // その間に利用者がサブパネルで別のものを開いた場合、読込完了時の追従でそれを置き換えない。
+    // 利用者がタブを選び直す・開き直す操作は切替時の経路で来るので、時間に関係なく追従する。
+    const now = performance.now();
+    if (opts?.afterLoad && _dpEntityFollow.path === path && now - _dpEntityFollow.at < 2000) return false;
+    _dpEntityFollow = { path, at: now };
     return openEntityInSplit(path, label);
   }
   // ペインシステム（#rp-detailが.gb-pane-content配下）ではcfg.visibleに関係なく同期する。

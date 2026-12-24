@@ -643,11 +643,15 @@ function bdEnsureBoardUiState() {
   // 書式欄や管理メニューが保持する参照を切らずに正規化する。
   const retainStyles = (previous, normalized) => {
     if (!Array.isArray(previous)) return normalized;
-    const used = new Set();
-    const next = normalized.map(style => {
-      const live = previous.find(item => item?.id === style.id && !used.has(item));
+    // 正規化後のIDは一意。全件が元と同じ並びなら先頭からの再検索は不要。
+    // ID補正や重複、順序変更があれば従来どおり未使用の参照を探す。
+    const aligned = previous.length === normalized.length
+      && normalized.every((style, index) => previous[index]?.id === style.id);
+    const used = aligned ? null : new Set();
+    const next = normalized.map((style, index) => {
+      const live = aligned ? previous[index] : previous.find(item => item?.id === style.id && !used.has(item));
       if (!live) return style;
-      used.add(live);
+      used?.add(live);
       Object.keys(live).forEach(key => { if (!(key in style)) delete live[key]; });
       return Object.assign(live, style);
     });
@@ -947,11 +951,13 @@ function bdAddChildToSelected() {
       // 既に下方向に展開している場合は flowchart、それ以外は mindmap を既定とする
       root.structure = (dir === 'down' || dir === 'up') ? 'flowchart' : 'mindmap';
     }
-    if (typeof bdAppendFastNode !== 'function' || !bdAppendFastNode(child)) {
+    // 親子関係と線の確定後に通常 DOM を実測できたときだけ、次の描画で同じ子を作り直さない。
+    const appendResult = !child.contained && !child.container && !child.img && !child.link ? { rendered: false } : null;
+    if (typeof bdAppendFastNode !== 'function' || !bdAppendFastNode(child, appendResult)) {
       if (typeof bdRequestFullRender === 'function') bdRequestFullRender('add-child-fallback');
       else bdRender();
     }
-    if (typeof bdMarkNodeDirty === 'function') bdMarkNodeDirty(child.id, 'add-child');
+    if (typeof bdMarkNodeDirty === 'function') bdMarkNodeDirty(child.id, 'add-child', appendResult);
     if (conn?.id && typeof bdMarkConnectionDirty === 'function') bdMarkConnectionDirty(conn.id, 'add-child');
     else if (typeof bdMarkConnectionsDirtyByNodes === 'function') bdMarkConnectionsDirtyByNodes([child.id], 'add-child');
     if (typeof bdMarkSelectionDirty === 'function') bdMarkSelectionDirty([parentId, child.id], 'add-child');

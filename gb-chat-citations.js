@@ -242,9 +242,9 @@
       await openCalendarFile(label, path, opts);
     } else if ((type === 'chat') && typeof openSavedChat === 'function') {
       await openSavedChat(path);
-    } else if ((type === 'scriptnote' || type === 'scenario' || lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) && typeof openScenarioInScriptNote === 'function') {
+    } else if ((type === 'scriptnote' || type === 'scenario' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower) === 'scriptnote' || lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) && typeof openScenarioInScriptNote === 'function') {
       openScenarioInScriptNote(path, label, opts);
-    } else if ((type === 'board' || lower.endsWith('.mel-board') || lower.endsWith('.board.md')) && typeof openBoard === 'function') {
+    } else if ((type === 'board' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower) === 'board' || lower.endsWith('.mel-board') || lower.endsWith('.board.md')) && typeof openBoard === 'function') {
       await openBoard(label, path, opts);
     } else if (ext === '.csv' && typeof openCsvFile === 'function') {
       await openCsvFile(label, path, opts);

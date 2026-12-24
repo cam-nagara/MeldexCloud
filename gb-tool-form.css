@@ -1,5 +1,8 @@
 .gb-form-app { display:flex; flex-direction:column; width:100%; height:100%; min-height:0; overflow:hidden; background:var(--bg); color:var(--text); }
 .gb-form-app-toolbar { flex-shrink:0; box-sizing:border-box; }
+/* Heading labels inside fixed-size icon buttons used to cover the link button. */
+.gb-form-app .meldex-entity-detail-toolbar .tb-icon-btn .entity-create-action-label { display:none; }
+.gb-form-app .meldex-entity-detail-toolbar .tb-icon-btn.meldex-entity-detail-action { padding-inline:0; }
 /* フォームには代替のモバイル編集バーがないため、共通の操作と退避メニューを残す。 */
 body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile-editing-ui="1"] #main-views .gb-form-app > .gb-toolbar:not([hidden]) { display:flex !important; }
 .gb-form-app-toolbar label { display:flex; flex-wrap:nowrap; align-items:center; gap:8px; }
@@ -30,3 +33,12 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
 .gb-form-pending-response { min-width:0; padding:var(--ui-space-3,12px); }
 .gb-form-pending-response > h3 { margin:0 0 var(--ui-space-2,8px); }
 .gb-form-pending-value { display:block; height:auto; min-height:var(--ui-h-sm,28px); white-space:pre-wrap; overflow-wrap:anywhere; }
+
+/* Keep the keyboard formatting controls accessible in a phone answer editor. */
+html body[data-mobile-notion-ui="1"][data-cloud-mobile-keyboard="1"]:has(.gb-form-app .meldex-entity-detail-editor:focus) #cloud-mobile-editbar:not([hidden]) {
+  pointer-events: auto !important;
+  opacity: 1 !important;
+  position: fixed !important;
+  z-index: 10110 !important;
+  display: block !important;
+}

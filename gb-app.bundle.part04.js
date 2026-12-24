@@ -1,3 +1,77 @@
+  }
+}
+
+function _gbAppApiFetchIsAbortError(e) {
+  return !!e && (e.name === 'AbortError' || e.code === 20);
+}
+
+// 大きいシートの応答を一度に文字列へ変換すると描画が止まる。
+// 圧縮データを小分けに展開し、最後まで届いた JSON だけを呼出し元に渡す。
+async function _gbAppReadPivotWindow(response, signal) {
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  signal.throwIfAborted();
+  const resume = async () => {
+    if (window.document?.hidden && window.scheduler?.yield) await window.scheduler.yield();
+    else await new Promise(resolve => setTimeout(resolve, 0));
+    signal.throwIfAborted();
+  };
+  let offset = 0;
+  let deadline = performance.now() + 8;
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (offset >= bytes.length) return controller.close();
+      if (performance.now() >= deadline) {
+        await resume();
+        deadline = performance.now() + 8;
+      }
+      controller.enqueue(bytes.subarray(offset, offset + 65536));
+      offset += 65536;
+    },
+  });
+  const reader = stream.pipeThrough(new DecompressionStream('gzip')).pipeThrough(new TextDecoderStream()).getReader();
+  const parts = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+  }
+  await resume();
+  const text = parts.join('');
+  const prefix = '{"entities":{';
+  const chunk = 1024 * 1024;
+  if (!text.startsWith(prefix) || text.length < chunk) return JSON.parse(text);
+  // 通常の候補行の区切りで JSON を小分けにする。入れ子等で独立した
+  // オブジェクトとして読めない時は残りをまとめて検証する。
+  const entities = Object.create(null);
+  let start = prefix.length;
+  deadline = performance.now() + 12;
+  while (start + chunk < text.length) {
+    const end = text.indexOf(']},"', start + chunk);
+    if (end < 0) break;
+    let part;
+    try { part = JSON.parse('{' + text.slice(start, end + 2) + '}'); }
+    catch { break; }
+    Object.assign(entities, part);
+    start = end + 3;
+    if (performance.now() >= deadline) {
+      await resume();
+      deadline = performance.now() + 12;
+    }
+  }
+  const result = JSON.parse(prefix + text.slice(start));
+  Object.assign(entities, result.entities);
+  result.entities = Object.setPrototypeOf(entities, Object.prototype);
+  await resume();
+  return result;
+}
+
+// 呼び出し元のsignalを尊重しつつ、一定時間で自動中断するfetchラッパー。
+// タイムアウトで中断した場合はisTimeout=trueを付与し、呼び出し元キャンセルと区別できるようにする。
+async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeResponse) {
+  const controller = new AbortController();
+  const externalSignal = requestOpts?.signal || null;
+  const fetchOpts = { ...(requestOpts || {}) };
+  delete fetchOpts.timeoutMs;
   let timedOut = false;
   let onExternalAbort = null;
   if (externalSignal) {
@@ -13,7 +87,7 @@
   const timeoutId = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   try {
     const response = await fetch(url, { ...fetchOpts, signal: controller.signal });
-    return consumeResponse ? await consumeResponse(response) : response;
+    return consumeResponse ? await consumeResponse(response, controller.signal) : response;
   } catch (e) {
     if (_gbAppApiFetchIsAbortError(e) && timedOut) {
       const timeoutErr = new Error(`HTTPリクエストがタイムアウトしました(${Math.round(timeoutMs / 1000)}秒): ${url}`);
@@ -163,6 +237,7 @@ async function apiFetch(path, opts) {
   }
   const inFlightKey = _apiFetchInFlightKey(path, opts);
   if (inFlightKey && _apiFetchInFlightGets.has(inFlightKey)) {
+    if (opts?.readOnlyPayload === true) return _apiFetchInFlightGets.get(inFlightKey);
     return _gbAppApiFetchClonePayload(await _apiFetchInFlightGets.get(inFlightKey));
   }
   const perfInfo = _apiFetchPerfInfo(path);
@@ -172,6 +247,15 @@ async function apiFetch(path, opts) {
     try {
       releaseLane = await _gbAppApiFetchAcquireLane(path, opts);
       let requestOpts = opts;
+      const windowRead = (method === 'POST' && String(path).split('?', 1)[0] === '/pivot/window')
+        || (method === 'GET' && String(path).startsWith('/pivot?') && path.includes('&window_limit='));
+      const acceptsGzip = windowRead && typeof DecompressionStream === 'function'
+        && typeof TextDecoderStream === 'function' && typeof window.AbortSignal?.prototype?.throwIfAborted === 'function';
+      if (acceptsGzip) {
+        const headers = new Headers(opts?.headers);
+        if (!headers.has('Accept')) headers.set('Accept', 'application/gzip, application/json');
+        requestOpts = { ...opts, headers };
+      }
       if (method === 'GET' && typeof opts?.onBrowsePreview === 'function') {
         requestOpts = {
           ...opts,
@@ -187,7 +271,7 @@ async function apiFetch(path, opts) {
           ? Math.min(requestedTimeout, GB_APP_API_FETCH_MAX_TIMEOUT_MS)
           : _gbAppApiFetchDefaultTimeout(path, requestOpts);
         // 本文の読込が止まった場合も、ヘッダー待ちと同じタイムアウト・キャンセルを適用する。
-        const { data, backendPerf } = await _gbAppApiFetchDoFetch(API_BASE + path, requestOpts, timeoutMs, async res => {
+        const { data, backendPerf } = await _gbAppApiFetchDoFetch(API_BASE + path, requestOpts, timeoutMs, async (res, signal) => {
           if (perfInfo) {
             _logPerfEvent(perfInfo.label + '.fetch', perfStartedAt, {
               ...perfInfo,
@@ -221,7 +305,18 @@ async function apiFetch(path, opts) {
           const jsonStartedAt = perfInfo ? _perfNowMs() : 0;
           const data = requestOpts?.copyPublishStream && (res.headers?.get?.('content-type') || '').includes('application/x-ndjson')
             ? await _gbAppReadNativeCopyStream(res, requestOpts.copyPublishStream)
-            : await res.json();
+            : acceptsGzip && res.headers?.get?.('content-type') === 'application/gzip'
+              ? await _gbAppReadPivotWindow(res, signal)
+              : await res.json();
+          // 共有しない初回表示だけ、未読行を既存の展開関数で先に用意する。
+          // 行ID登録と表の準備を同一タスクに重ねず、パネルへの反映は読込側の世代確認後。
+          if (windowRead && method === 'GET' && opts?.signal && opts.foreground && !inFlightKey
+              && data?.windowed && data.entity_stubs?.length > 1000
+              && typeof _dbExpandWindowedPivotStubs === 'function') {
+            _dbExpandWindowedPivotStubs(data);
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (signal.aborted) throw signal.reason;
+          }
           if (perfInfo) {
             _logPerfEvent(perfInfo.label + '.json', jsonStartedAt, {
               ...perfInfo,
@@ -289,6 +384,15 @@ async function apiFetch(path, opts) {
       () => { if (_apiFetchInFlightGets.get(inFlightKey) === requestPromise) _apiFetchInFlightGets.delete(inFlightKey); },
     );
   }
+  // 初回の名前・ID・パスと、続いて取得する値を要求ごとに複製しない。
+  // 共有GETとツリーの一覧キャッシュは従来どおり呼出しごとに独立させる。
+  const sheetRead = (method === 'GET' && opts?.signal && typeof path === 'string' && path.startsWith('/pivot?'))
+    || (method === 'POST' && typeof path === 'string' && path.split('?', 1)[0] === '/pivot/window');
+  if (sheetRead && !inFlightKey && !browseCacheKey) {
+    return requestPromise;
+  }
+  // 受け取った内容を書き換えない呼び出し（数万件のリンク辞書の読み込みなど）は、全体の複製を省く。
+  if (opts?.readOnlyPayload === true && !browseCacheKey) return requestPromise;
   return _gbAppApiFetchClonePayload(await requestPromise);
 }
 
@@ -348,20 +452,51 @@ async function _gbAppPrepareFullFileWrite(path, body) {
 let _gbAppUiConfigWriteTail = Promise.resolve();
 const _gbAppPendingValueWrites = new Map();
 const _gbAppValueWriteTails = new Map();
+let _gbAppValueGeneration = 0;
+let _gbAppValueWorkspace;
+function _gbAppInvalidateValueWrites() {
+  _gbAppValueGeneration++;
+  _gbAppPendingValueWrites.clear();
+}
+function _gbAppValueWriteGeneration() {
+  const adapter = window.MeldexRuntimeAdapter;
+  const workspace = adapter?.getWorkspaceState?.() || {};
+  const path = String(workspace.path || (typeof state !== 'undefined' && state?.vaultPath) || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const key = JSON.stringify([adapter?.getMode?.(), workspace.accountId || workspace.ownerId,
+    workspace.vaultNamespace, workspace.securityScopeId, path || (workspace.path === '/' ? '/' : ''),
+    workspace.access || workspace.role || '']);
+  if (_gbAppValueWorkspace !== key) {
+    _gbAppValueWorkspace = key;
+    _gbAppInvalidateValueWrites();
+  }
+  return _gbAppValueGeneration;
+}
 let _gbAppValueAccount = window.MeldexDropboxAuth?.getSession?.()?.accountId || '';
 window.addEventListener?.('meldex:dropbox-auth-session-changed', event => {
   const account = String(event.detail?.accountId || '');
-  if (account !== _gbAppValueAccount) _gbAppPendingValueWrites.clear();
+  if (account !== _gbAppValueAccount) _gbAppInvalidateValueWrites();
   _gbAppValueAccount = account;
 });
-window.addEventListener?.('meldex:mode-changed', () => _gbAppPendingValueWrites.clear());
+// 同じ保存先・アカウント・権限の再通知（保存先の書き直しや接続状態の通知）では進行中の保存を捨てない。
+// 通知のたびに保存先を照合し、切り替えてすぐ戻した場合も含め、本当に変わった時だけ中断する。
+window.addEventListener?.('meldex:mode-changed', () => {
+  if (_gbAppValueWorkspace !== undefined) _gbAppValueWriteGeneration();
+});
 
 async function _gbAppPutValueConfirmed(path, body, options) {
   const key = String(path);
+  // 前の操作の完了待ち・再送中にも保存先やキャンセル状態は変わり得る。
+  const generation = _gbAppValueWriteGeneration();
+  const assertCurrent = () => {
+    if (generation !== _gbAppValueWriteGeneration() || options?.signal?.aborted) {
+      throw Object.assign(new Error('保存を中断しました'), { name: 'AbortError' });
+    }
+  };
   const previous = _gbAppValueWriteTails.get(key);
   const pending = Promise.resolve(previous).catch(() => {}).then(async () => {
     const send = payload => apiFetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
       ...(options || {}), body: JSON.stringify(payload), silentError: true });
+    assertCurrent();
     const uncertain = _gbAppPendingValueWrites.get(key);
     if (uncertain) {
       // 結果の分からなかった前回の保存を、同じ操作IDで送り直す。サーバーは反映済みの操作IDには記録した結果を返すので、
@@ -376,7 +511,11 @@ async function _gbAppPutValueConfirmed(path, body, options) {
         if (stillUnknown) throw error;
         result = null;
       }
+      assertCurrent();
       _gbAppPendingValueWrites.delete(key);
+      if (result?.entry_id && uncertain.expected_entry_id && result.entry_id !== uncertain.expected_entry_id) {
+        throw Object.assign(new Error('保存先のトピックが一致しません'), { status: 409 });
+      }
       if (result) {
         // 失敗と表示した保存が、この送り直しで入った。黙って入れずに知らせ、表示を読み直させる（2026-11-21 ユーザー決定）。
         try {
@@ -387,7 +526,22 @@ async function _gbAppPutValueConfirmed(path, body, options) {
       const canonical = value => Array.isArray(value) ? value.map(canonical)
         : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
       const withoutId = value => JSON.stringify(canonical(Object.fromEntries(Object.entries(value).filter(([k]) => k !== 'operation_id'))));
+      assertCurrent();
+      // 内容も基準の版も同じ再試行は、操作IDが新しくても前回の再送結果を採用する（貼り付け等は試行ごとに
+      // 操作IDを付け直す）。古い版でもう一度送ると409になり、今回の履歴枠が消えて Undo が効かなくなる。
       if (result && withoutId(body) === withoutId(uncertain)) return result;
+      // 同じセルの同じ入力を、行の別列の変更を読み直した直後に再確定した時。
+      // 前回の再送がその版の直後に成功したなら、もう一度古い版で送ると409で
+      // 今の履歴枠が消え、Undoが前の別操作を戻してしまう。本文・構造変更は対象外。
+      if (result?.ok && !body.operation_id && body.expected_entry_id && body.candidate_id
+          && body.candidate_id === result.candidate_id && body.property === result.property
+          && Number.isInteger(body.candidate_index) && body.candidate_index === result.candidate_index
+          && typeof body.new_value === 'string' && Array.isArray(body.cell_base) && body.cell_base[body.candidate_index]
+          && Number.isSafeInteger(uncertain.baseRevision) && Number.isSafeInteger(body.baseRevision)
+          && uncertain.baseRevision < body.baseRevision && result.revision === body.baseRevision + 1
+          && Object.keys(body).every(k => ['expected_entry_id', 'property', 'candidate_index', 'candidate_id',
+            'new_value', 'new_rich_html', 'cell_base', 'baseRevision'].includes(k))
+          && withoutId(body) === withoutId({ ...uncertain, baseRevision: body.baseRevision })) return result;
       // Only an ordinary candidate patch may follow its own confirmed patch.
       // Whole-body edits and structural changes retain their original baseline.
       const baseKey = ['baseRevision', 'base_revision', 'entryRevision', 'revision'].find(k => body[k] != null);
@@ -399,13 +553,15 @@ async function _gbAppPutValueConfirmed(path, body, options) {
       }
     }
     const payload = { ...body, operation_id: body.operation_id || crypto.randomUUID() };
-    try { return await send(payload); }
+    try { const result = await send(payload); assertCurrent(); return result; }
     catch (error) {
       const unknown = error?.isTimeout || error?.name === 'AbortError' || Number(error?.status) >= 500
         || (error?.name === 'TypeError' && /fetch|network|load/i.test(error.message || ''));
       if (!unknown) throw error;
+      assertCurrent();
       _gbAppPendingValueWrites.set(key, payload);
       const result = await send(payload);
+      assertCurrent();
       _gbAppPendingValueWrites.delete(key);
       return result;
     }
@@ -663,6 +819,8 @@ function _apiLockWriteCandidatePaths(path, opts) {
     // 列名の変更はシート全体の行を書き換える。シート（フォルダ）を対象にする。
     addBody('db_path');
     if (!body?.db_path) addBody('path');
+  } else if (route === '/replace-batch/restore') {
+    (Array.isArray(body?.paths) ? body.paths : []).forEach(item => _apiLockAddPath(paths, item));
   } else if (route === '/replace-batch') {
     (Array.isArray(body?.targets) ? body.targets : []).forEach(item => _apiLockAddPath(paths, item?.path));
   } else if (route === '/upload-file' || route === '/upload-files') {
@@ -700,7 +858,7 @@ function _apiLockWriteCandidatePaths(path, opts) {
     if (oldPath && newName && !titleOnly) {
       const destinationBase = (_apiLockPathDir(oldPath) ? _apiLockPathDir(oldPath) + '/' : '') + newName;
       const extension = boardTitle
-        ? oldPath.match(/\.(?:mel-board|board\.(?:md|json)|canvas\.json|md)$/i)?.[0] || _apiLockRenameExtension(oldPath)
+        ? oldPath.match(/\.(?:mbrd|mel-board|board\.(?:md|json)|canvas\.json|md)$/i)?.[0] || _apiLockRenameExtension(oldPath)
         : _apiLockRenameExtension(oldPath);
       if (!boardTitle || !extension) _apiLockAddPath(paths, destinationBase);
       if (extension) _apiLockAddPath(paths, destinationBase + extension);
@@ -740,161 +898,3 @@ function _apiLockBlockIfNeeded(path, opts) {
   const candidates = _apiLockWriteCandidatePaths(path, opts);
   if (!candidates.length) return false;
   if (typeof isItemLocked === 'function') {
-    const lockedPath = candidates.find(p => {
-      try { return isItemLocked(p); } catch { return false; }
-    });
-    if (lockedPath) {
-      const reason = typeof getItemLockReason === 'function' ? getItemLockReason(lockedPath) : '';
-      const message = reason
-        ? `編集ロック中のため編集できません（理由: ${reason}）`
-        : '編集ロック中のため編集できません';
-      if (typeof showStatus === 'function') showStatus(message, true);
-      throw new Error(message);
-    }
-  }
-  if (typeof window?.isItemDropboxReadOnly === 'function') {
-    const readOnlyPath = candidates.find(p => {
-      try { return !!window.isItemDropboxReadOnly(p); } catch { return false; }
-    });
-    if (readOnlyPath) {
-      const message = 'Dropboxで閲覧専用のため編集できません';
-      if (typeof showStatus === 'function') showStatus(message, true);
-      throw Object.assign(new Error(message), { status: 403, code: 'dropbox_read_only', path: readOnlyPath });
-    }
-  }
-  if (typeof window?.getItemDropboxLockInfo === 'function') {
-    for (const candidate of candidates) {
-      let info = null;
-      try { info = window.getItemDropboxLockInfo(candidate); } catch { info = null; }
-      if (!info) continue;
-      const isLocked = info.is_locked === true || info.locked === true;
-      const isHolder = info.is_lockholder === true || info.isLockholder === true;
-      if (isLocked && !isHolder) {
-        const holder = String(info.lockholder_name || info.lockholderName || '').trim();
-        const message = holder
-          ? `Dropboxで${holder}がロック中のため編集できません`
-          : 'Dropboxで他のメンバーがロック中のため編集できません';
-        if (typeof showStatus === 'function') showStatus(message, true);
-        throw Object.assign(new Error(message), { status: 423, code: 'dropbox_file_locked', path: candidate, lock_info: info });
-      }
-    }
-  }
-  return false;
-}
-
-function _apiIsSheetWideWrite(path, opts) {
-  const method = String(opts?.method || 'GET').toUpperCase();
-  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return false;
-  let route = '';
-  try { route = new URL(String(path || ''), window.location.origin).pathname.replace(/^\/api(?=\/|$)/, '') || '/'; }
-  catch { return false; }
-  if (route === '/db-property/rename') return 'schema';
-  if (route !== '/db-metadata') return false;
-  // 表示の設定だけの保存は行の中身を変えないので、ほかの人が入力中の行は待たない（シートを開いた時の自動保存もある）。
-  const keys = Object.keys(_apiLockJsonBody(opts)).filter(key => !['view_config', 'operation_id', 'expected_schema_revision', 'path', 'db_path'].includes(key));
-  return keys.length ? 'schema' : 'view';
-}
-
-function _apiUsesTransientActiveLock(_path) {
-  // 2026-12-03 M-034決定: ファイル操作ごとの自動編集中ロック（active-lock）は廃止し、CASと原子移動に一本化する。
-  return false;
-}
-
-// apiFetchをオーバーライドしてユーザー名を付加
-const _origApiFetch = apiFetch;
-
-// まとめての移動・削除（項目ごとに結果が返る要求）かどうか。該当すれば経路名を返す。
-function _apiLockBatchRoute(path, opts) {
-  if (String(opts?.method || 'GET').toUpperCase() !== 'POST') return '';
-  let route = '';
-  try { route = new URL(String(path || ''), window.location.origin).pathname.replace(/^\/api(?=\/|$)/, '') || '/'; }
-  catch { return ''; }
-  return route === '/outliner/move-batch' || route === '/outliner/delete-batch' || route === '/outliner/copy-batch' ? route : '';
-}
-
-// 編集中ロックを取れなかった項目を要求から外す。外した項目は、サーバーの項目ごとの失敗と同じ形で返す。
-// 移動先フォルダのロックが取れない時は全体を止める（fatal）。
-function _apiSplitLockRejectedItems(opts, failedLocks, route = '') {
-  const normalize = window.MeldexActiveLocks?.normalizePath || (value => String(value || ''));
-  const body = _apiLockJsonBody(opts) || {};
-  const items = Array.isArray(body.items) ? body.items : [];
-  const failedByPath = new Map((failedLocks || []).map(item => [item.path, item.error]));
-  const destination = normalize(body.dest_folder || '');
-  if (destination && failedByPath.has(destination)) return { fatal: failedByPath.get(destination) };
-  const kept = [];
-  const order = [];
-  for (const item of items) {
-    const rawPath = item && typeof item === 'object' ? item.path : item;
-    // まとめての複製は元のフォルダをロックするので、取れなかったフォルダの中の項目を外す
-    const error = failedByPath.get(normalize(rawPath))
-      || (route === '/outliner/copy-batch' && body.operation === 'duplicate' ? failedByPath.get(normalize(_apiLockPathDir(rawPath))) : undefined);
-    if (!error) {
-      kept.push(item);
-      order.push(null);
-      continue;
-    }
-    const detail = error?.payload?.detail;
-    order.push({
-      ok: false, path: String(rawPath || ''), status: Number(error?.status) || 423,
-      detail: detail || error?.message || 'ほかの端末で編集中のため操作できません', lock_rejected: true,
-    });
-  }
-  if (!order.some(Boolean)) return { opts, order: null };
-  return { opts: { ...opts, body: JSON.stringify({ ...body, items: kept }) }, order, keptCount: kept.length };
-}
-
-function _apiMergeLockRejectedResults(result, order) {
-  const served = Array.isArray(result?.results) ? result.results.slice() : [];
-  const results = order.map(rejected => rejected || served.shift()).filter(Boolean).concat(served);
-  const failed = results.filter(item => !item?.ok);
-  return { ...(result || {}), ok: !failed.length, results, failed };
-}
-
-apiFetch = async function(path, opts) {
-  opts = opts || {};
-  // ファイル移動の進捗に、送る直前の移動元と移動先を出す（全ての移動の入口が通る）。
-  if (String(opts.method || 'GET').toUpperCase() === 'POST') {
-    const moveRoute = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
-    if (moveRoute === '/outliner/move' || moveRoute === '/outliner/move-batch') {
-      try { window.MeldexImportProgress?.noteMoveRequest?.(moveRoute, _apiLockJsonBody(opts)); }
-      catch (error) { console.warn('[Meldex] 移動の進捗表示を更新できませんでした', error); }
-    }
-  }
-  // 2026-12-03 M-034決定: 通常操作では active-lock の事前取得・事後解放を行わず、
-  // 手動編集ロック・Dropbox閲覧専用・他者ファイルロックの同期ブロックと CAS のみを通す。
-  _apiLockBlockIfNeeded(path, opts);
-  const useExplicitActiveLock = opts.useActiveLock === true;
-  const activeLocks = useExplicitActiveLock ? window.MeldexActiveLocks : null;
-  const lockCandidatePaths = useExplicitActiveLock ? _apiLockWriteCandidatePaths(path, opts) : [];
-  let sentLockCandidatePaths = lockCandidatePaths;
-  const lockBatchRoute = useExplicitActiveLock ? _apiLockBatchRoute(path, opts) : '';
-  const sheetWide = useExplicitActiveLock ? _apiIsSheetWideWrite(path, opts) : false;
-  const lockSpecs = sheetWide === 'schema'
-    ? lockCandidatePaths.map(candidate => ({ path: candidate, includeDescendants: true, transaction: true }))
-    : lockCandidatePaths.map(candidate => ({ path: candidate, transaction: true }));
-  const transientLease = !(useExplicitActiveLock && activeLocks?.acquireMutationLocks) ? null
-    : lockBatchRoute ? await activeLocks.acquireMutationLocks(lockSpecs, { partial: true, transaction: true })
-    : await activeLocks.acquireMutationLocks(lockSpecs, { transaction: true });
-  let lockRejectedOrder = null;
-  if (lockBatchRoute && transientLease?.failed?.length) {
-    const split = _apiSplitLockRejectedItems(opts, transientLease.failed, lockBatchRoute);
-    if (split.fatal || (split.order && !split.keptCount)) {
-      await transientLease.release();
-      if (split.fatal) throw split.fatal;
-      return _apiMergeLockRejectedResults({ results: [] }, split.order);
-    }
-    if (split.order) {
-      opts = split.opts;
-      sentLockCandidatePaths = _apiLockWriteCandidatePaths(path, opts);
-      lockRejectedOrder = split.order;
-    }
-  }
-  try {
-    if (useExplicitActiveLock && activeLocks?.beforeApiFetch) {
-      opts = await activeLocks.beforeApiFetch(path, opts, {
-        candidatePaths: sheetWide === 'schema' ? lockSpecs : sentLockCandidatePaths,
-        transaction: true,
-      });
-    }
-    // 移動・削除の後に、フォルダパネルの監視が自分の変更で一覧を読み直さないよう、表示中のフォルダの世代を付ける（M-029 方針8）
-    const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));

@@ -910,6 +910,8 @@ function _focusedContentEditableHost(active = document.activeElement) {
 
 document.addEventListener('pointerdown', (e) => {
   const focused = _focusedContentEditableHost();
+  // スマホのボード本文では、書式の選択中に編集を確定しない。
+  if (focused && window.MeldexCloudMobileEditBar?.isBoardFormatTarget?.(focused, e.target)) return;
   if (focused && !focused.contains(e.target)) focused.blur();
 }, true);
 

@@ -25,7 +25,14 @@
   function clone(value) {
     if (Array.isArray(value)) return value.map(clone);
     if (!value || typeof value !== 'object') return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clone(item)]));
+    // 全行を正規化する際、各欄でキーと値の組を二重に配列化しない。
+    // JSON の __proto__ も独自のデータプロパティとして複製する。
+    const copy = { ...value };
+    for (const key of Object.keys(copy)) {
+      const item = copy[key];
+      if (item && typeof item === 'object') copy[key] = clone(item);
+    }
+    return copy;
   }
 
   function text(value) {
@@ -103,6 +110,16 @@
     const key = text(name);
     return (Array.isArray(doc?.scenarioTypes) ? doc.scenarioTypes : [])
       .find(item => text(item?.name) === key) || null;
+  }
+
+  // 単独版は管理画面の遅延読み込み前にも最初の行を描画する。
+  function emptyCharacterStyle(doc, type) {
+    const none = doc.editor?.noneCharacter;
+    return {
+      ...(none?.nameColor ? { textColor: none.nameColor } : {}),
+      ...none?.roleStyle,
+      ...type?.customStyles?._character,
+    };
   }
 
   function findCharacterById(doc, id) {
@@ -244,7 +261,8 @@
     source.scenarioTypes = normalizeTypes(source.scenarioTypes, used);
     source.characters = normalizeCharacters(source.characters, used);
     source.rows = (Array.isArray(source.rows) ? source.rows : []).map(row => {
-      const item = clone(plain(row));
+      // source は冒頭で入れ子まで複製済み。行の再複製で復元を止めない。
+      const item = plain(row);
       item.role = String(item.role || '');
       const legacyRef = normalizeRef(item.roleRef) || roleRefForName(source, item.role) || { ...NONE_REF };
       const legacyResolved = resolveRole(source, legacyRef);
@@ -739,6 +757,7 @@
   }
 
   global.GBScriptNoteRoleModel = Object.freeze({
+    emptyCharacterStyle,
     SCHEMA_VERSION,
     NONE_REF,
     NONE_LABEL,

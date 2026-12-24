@@ -189,17 +189,47 @@ function _installFolderGridInteractions(container) {
     ) && !_folderKeyboardEventFromTextEditor(event)) recordSelectionChange();
   }, true);
 
-  function folderDropTarget(event) {
-    if (!_folderPath || event.defaultPrevented || typeof MeldexDnD === 'undefined'
-        || !MeldexDnD.hasDropKind(event, 'node')) return false;
-    if (MeldexDnD.resolveTargetRoute(event).kind !== 'topic-placement') return false;
-    if (event.target.closest?.('input, textarea, [contenteditable]')) return false;
-    const cardType = event.target.closest?.('.fv-item')?.dataset.itemType;
-    // フォルダやシートのカード内へのドロップは、カード側が扱う。
-    return cardType !== 'folder' && cardType !== 'database';
+  function folderDropTarget(event, routed = false) {
+    if (!_folderPath || event.defaultPrevented || typeof MeldexDnD === 'undefined') return false;
+    if (!routed && (!MeldexDnD.hasDropKind(event, 'node')
+        || MeldexDnD.resolveTargetRoute(event).kind !== 'topic-placement')) return false;
+    // 入力欄と、カード側が扱うフォルダ・シートを一度の祖先探索で除く。
+    return !event.target.closest?.('input, textarea, [contenteditable], .fv-item[data-item-type="folder"], .fv-item[data-item-type="database"]');
   }
+  // 通常一覧・仮想一覧ともカード作成時の項目を使い、カードと一覧で同じ入力を二重に処理しない。
   container.addEventListener('dragover', event => {
-    if (!folderDropTarget(event)) return;
+    const routedNode = typeof MeldexDnD !== 'undefined' && MeldexDnD.hasDropKind(event, 'node');
+    if (routedNode && MeldexDnD.resolveTargetRoute?.(event)?.kind !== 'topic-placement') return;
+    const el = event.target.closest?.('.fv-item');
+    const item = el?._folderItem;
+    if (item) {
+      const isFolderItem = item.type === 'folder' || item.type === 'database';
+      const osDrop = isFolderItem && _folderCanAcceptOsDrop(event, item);
+      const nodeDrag = routedNode || (typeof MeldexDnD === 'undefined'
+        && Array.from(event.dataTransfer?.types || []).includes('application/x-meldex-node'));
+      if (!osDrop && !nodeDrag && !window._gbOutlinerDragPayload && !window._gbFolderViewDragPayload) return;
+      // 通常ファイルは同じ一覧内の並べ替えだけを受ける。移動先が一覧なら並び順の読み出しも不要。
+      // ツリーからの実ドラッグでも、直下の項目がなければ手動順の確認は不要。
+      const direct = !isFolderItem && event.isTrusted && (window._gbFolderViewDragPayload || window._gbOutlinerDragPayload)
+        ? _folderDirectDragSourcesForOver(event) : null;
+      const canReorder = !direct || direct.length > 1 || (direct.length === 1 && direct[0].path !== item.path);
+      if (canReorder) {
+        const manualSort = typeof getSortForFolder === 'function' && getSortForFolder(_folderPath || '').sort === 'manual';
+        const manualDrop = !osDrop && manualSort ? _folderManualDropIntent(event, el, item, direct) : null;
+        const decision = osDrop ? { operation: 'import' } : manualDrop ? { operation: 'reorder' }
+          : nodeDrag && isFolderItem ? _folderDropDecision(event, item) : null;
+        if (decision) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (manualDrop) MeldexDnD.hideDropIndicator(null, { keepHint: true });
+          _folderShowDropDecision(event, manualDrop ? null : manualSort ? el : container, decision);
+          _folderSetCardDropMark(el, decision.blocked ? ''
+            : manualDrop ? (manualDrop.position === 'before' ? 'fv-manual-before' : 'fv-manual-after') : '');
+          return;
+        }
+      }
+    }
+    if (!routedNode || !folderDropTarget(event, true)) return;
     const target = { path: _folderPath, type: 'folder' };
     event.preventDefault();
     event.stopPropagation();

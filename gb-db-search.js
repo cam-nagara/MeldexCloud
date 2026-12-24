@@ -37,14 +37,41 @@ function _dbFindCurrentCtx() {
   return (typeof _currentPaneState === 'function' ? _currentPaneState() : null) || {};
 }
 
+function _dbFindOwnsSheet(ctx, dbPath, requireActive = true) {
+  if (!dbPath || ctx?.destroyed || ctx?.containerEl?.isConnected === false) return false;
+  if ((ctx && 'dbPath' in ctx ? ctx.dbPath : state.currentDbPath) !== dbPath) return false;
+  // 読取専用の検索は明示されたパネルでも使う。保存・履歴の表示更新は操作中のパネルだけ。
+  if (!requireActive) return true;
+  if (typeof _currentPaneState === 'function' && _currentPaneState() !== ctx) return false;
+  // タブは同期的に切り替わるが、ペインの dbPath は次の読込開始まで前のまま。
+  if (ctx?.paneId && !ctx.embedded && ctx.surface !== 'subpanel'
+      && typeof _meldexResolveActiveTabHistoryScope === 'function' && typeof _dbScope === 'function') {
+    const scope = _meldexResolveActiveTabHistoryScope(ctx.paneId);
+    if (scope != null && scope !== _dbScope(dbPath)) return false;
+  }
+  return true;
+}
+
 function _dbFindData(ctx, dbPath) {
-  if (ctx?.dbPath === dbPath && ctx.pivotData) return ctx.pivotData;
-  if (state.currentDbPath === dbPath && state.pivotData) return state.pivotData;
-  return ctx?.pivotData || state.pivotData || null;
+  // 明示されたペインで読込中・読込失敗なら、他のペインのデータで補わない。
+  if (ctx && 'pivotData' in ctx) return ctx.dbPath === dbPath ? ctx.pivotData : null;
+  return state.currentDbPath === dbPath ? state.pivotData : null;
+}
+
+function _dbFindSnapshot(ctx, dbPath) {
+  const data = _dbFindData(ctx, dbPath);
+  return { ctx, dbPath, loadSeq: ctx?._dbLoadSeq, pivot: data && new WeakRef(data) };
+}
+
+function _dbFindIsCurrent(snapshot, requireActive = true) {
+  return !!snapshot?.pivot && snapshot.loadSeq === snapshot.ctx?._dbLoadSeq
+    && _dbFindOwnsSheet(snapshot.ctx, snapshot.dbPath, requireActive)
+    && snapshot.pivot.deref() === _dbFindData(snapshot.ctx, snapshot.dbPath);
 }
 
 function _dbFindRoot(ctx) {
   return (typeof _paneEl === 'function' && (_paneEl(ctx, '.pivot-view') || _paneEl(ctx, '#db-view-container')))
+    || ctx?.containerEl
     || document.getElementById('pivot-view')
     || document.getElementById('db-view-container')
     || document.body;
@@ -73,7 +100,9 @@ function _dbFindValueRef(dbPath, entityName, propName, val, rawIndex, pivotData)
   return {
     file: val?.file || _entityPath(dbPath, entityName, pivotData),
     property: val?.property || propName,
-    candidate_id: val?.candidate_id, entry_id: val?.entry_id, candidate_index: val?.candidate_index != null ? val.candidate_index : rawIndex,
+    entry_path: val?.entry_path || pivotData?.entities?.[entityName]?._entry_path,
+    entry_id: val?.entry_id || pivotData?.entities?.[entityName]?._id,
+    candidate_id: val?.candidate_id, candidate_index: val?.candidate_index != null ? val.candidate_index : rawIndex,
     value: val?.value,
     status: val?.status,
   };
@@ -108,24 +137,29 @@ function _dbFindCollectMatches(query, ctx, dbPath) {
       })
     : Object.keys(entities);
   entityNames.forEach(entityName => {
+    const entityData = entities[entityName] || {};
     const entityText = String(entityName || '');
+    const lowerName = entityText.toLowerCase();
     let pos = 0;
-    while ((pos = entityText.toLowerCase().indexOf(needle, pos)) >= 0) {
-      matches.push({ kind: 'entity', entityName, text: entityText, start: pos, end: pos + query.length });
+    while ((pos = lowerName.indexOf(needle, pos)) >= 0) {
+      matches.push({ kind: 'entity', entityName, text: entityText, start: pos, end: pos + query.length,
+        entryId: entityData._id || entityData.entry_id, entryPath: entityData._entry_path });
       pos += query.length;
     }
-    const entityData = entities[entityName] || {};
     props.forEach(propName => {
       const rawValues = Array.isArray(entityData[propName]) ? entityData[propName] : [];
       const values = typeof filterValues === 'function' ? filterValues(rawValues, undefined, ctx?.filter) : rawValues;
       values.forEach(val => {
         const text = _dbSearchValueText(val?.value);
         if (!text) return;
-        let valuePos = 0;
-        while ((valuePos = text.toLowerCase().indexOf(needle, valuePos)) >= 0) {
-          const rawIndex = Math.max(0, rawValues.indexOf(val));
+        const lowerText = text.toLowerCase();
+        let valuePos = lowerText.indexOf(needle);
+        if (valuePos < 0) return;
+        const rawIndex = Math.max(0, rawValues.indexOf(val));
+        while (valuePos >= 0) {
           matches.push({
             kind: 'value',
+            rawIndex,
             entityName,
             propName,
             text,
@@ -133,12 +167,27 @@ function _dbFindCollectMatches(query, ctx, dbPath) {
             end: valuePos + query.length,
             valObj: _dbFindValueRef(dbPath, entityName, propName, val, rawIndex, pivotData),
           });
-          valuePos += query.length;
+          valuePos = lowerText.indexOf(needle, valuePos + query.length);
         }
       });
     });
   });
   return matches;
+}
+
+// 同じ表のままセルを編集した場合も、保存時の最新の版に古い検索結果を載せない。
+function _dbFindMatchUnchanged(match, ctx, dbPath) {
+  const data = _dbFindData(ctx, dbPath);
+  const row = data?.entities?.[match.entityName];
+  if (!row) return false;
+  if (match.kind === 'entity') {
+    return (row._id || row.entry_id) === match.entryId && row._entry_path === match.entryPath;
+  }
+  const val = row[match.propName]?.[match.rawIndex];
+  if (!val || _dbSearchValueText(val.value) !== match.text) return false;
+  const ref = _dbFindValueRef(dbPath, match.entityName, match.propName, val, match.rawIndex, data);
+  return ['file', 'entry_path', 'property', 'entry_id', 'candidate_id', 'candidate_index']
+    .every(key => ref[key] === match.valObj[key]);
 }
 
 function _dbFindClearCurrentMark() {
@@ -153,7 +202,7 @@ function _dbFindClearCurrentMark() {
 function _dbFindCellForMatch(match) {
   const root = _dbFindRoot(_dbFindState.ctx);
   const row = root.querySelector(`tbody tr[data-entity-name="${_dbFindCssEscape(match.entityName)}"]`)
-    || document.querySelector(`tbody tr[data-entity-name="${_dbFindCssEscape(match.entityName)}"]`);
+    || (!_dbFindState.ctx?.containerEl && document.querySelector(`tbody tr[data-entity-name="${_dbFindCssEscape(match.entityName)}"]`));
   if (!row) return null;
   if (match.kind === 'entity') return row.querySelector('.col-entity') || row.firstElementChild;
   return row.querySelector(`td[data-prop-name="${_dbFindCssEscape(match.propName)}"]`);
@@ -236,6 +285,7 @@ function _dbFindRevealCell(match) {
 function _dbFindRevealWhenRendered(match, attempt = 0) {
   const current = _dbFindState.matches[_dbFindState.index];
   if (!current || current !== match || !_dbFindState.bar?.isConnected) return;
+  if (_dbFindState.snapshot && !_dbFindIsCurrent(_dbFindState.snapshot, false)) return;
   if (_dbFindRevealCell(match)) return;
   if (attempt < 40) setTimeout(() => _dbFindRevealWhenRendered(match, attempt + 1), attempt < 5 ? 0 : 30);
 }
@@ -256,9 +306,11 @@ function _dbFindShowCurrent() {
 }
 
 function _dbFindRun(direction = 1) {
+  if (!_dbFindOwnsSheet(_dbFindState.ctx, _dbFindState.dbPath, false)) return;
   const input = _dbFindState.bar?.querySelector?.('[data-db-find-query]');
   const query = String(input?.value || '');
-  const sameQuery = query === _dbFindState.query && _dbFindState.matches.length > 0;
+  const sameQuery = query === _dbFindState.query && _dbFindState.matches.length > 0
+    && _dbFindIsCurrent(_dbFindState.snapshot, false);
   if (!query) {
     _dbFindState.query = '';
     _dbFindState.matches = [];
@@ -270,6 +322,7 @@ function _dbFindRun(direction = 1) {
   if (!sameQuery) {
     const findCtx = _dbFindState.ctx;
     const findDbPath = _dbFindState.dbPath;
+    const snapshot = _dbFindSnapshot(findCtx, findDbPath);
     const skipHydration = _dbFindState._skipHydrationOnce === true;
     _dbFindState._skipHydrationOnce = false;
     if (!skipHydration && typeof _dbPivotHasUnhydratedRows === 'function' && _dbPivotHasUnhydratedRows(findCtx)
@@ -278,13 +331,15 @@ function _dbFindRun(direction = 1) {
       // 読込に失敗した時は読込済みの行だけで探す（同じ読込を繰り返さない）。
       const startedState = _dbFindState;
       _dbAwaitFullPivotValues(findCtx, findDbPath).then(ok => {
-        if (_dbFindState !== startedState || _dbFindState.ctx !== findCtx) return;
+        if (_dbFindState !== startedState || _dbFindState.ctx !== findCtx
+            || !_dbFindIsCurrent(snapshot, false) || input.value !== query) return;
         if (!ok) _dbFindState._skipHydrationOnce = true;
         _dbFindRun(direction);
       });
       return;
     }
     _dbFindState.query = query;
+    _dbFindState.snapshot = snapshot;
     _dbFindState.matches = _dbFindCollectMatches(query, _dbFindState.ctx, _dbFindState.dbPath);
     _dbFindState.index = direction >= 0 ? 0 : _dbFindState.matches.length - 1;
   } else {
@@ -311,8 +366,12 @@ function openDbFindReplace(mode = 'find') {
   const dbPath = ctx?.dbPath || state.currentDbPath || '';
   if (!dbPath) return false;
   if (_dbFindState.bar) {
-    _dbFindState.ctx = ctx;
-    _dbFindState.dbPath = dbPath;
+    if (_dbFindState.ctx !== ctx || _dbFindState.dbPath !== dbPath) {
+      // 入力欄は再利用しても、前のシートの一致箇所や読込待ちは引き継がない。
+      _dbFindClearCurrentMark();
+      _dbFindState = { bar: _dbFindState.bar, ctx, dbPath, query: '', matches: [], index: -1 };
+      _dbFindUpdateStatus();
+    }
     _setDbFindMode(mode);
     _positionDbFindBar();
     _dbFindState.bar.querySelector('[data-db-find-query]')?.focus();
@@ -366,7 +425,7 @@ function openDbFindReplace(mode = 'find') {
   });
   replaceInput.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); closeDbFindReplace(); return; }
-    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); _dbFindReplaceCurrent(); }
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); _dbFindReplaceCurrent(); }
   });
   bar.querySelector('[data-db-find-prev]').addEventListener('click', () => _dbFindRun(-1));
   bar.querySelector('[data-db-find-next]').addEventListener('click', () => _dbFindRun(1));
@@ -385,52 +444,84 @@ async function _dbFindRefreshAfterChange(preferredIndex = 0, target = null) {
   const dbPath = target?.dbPath ?? _dbFindState.dbPath;
   const ctx = target?.ctx ?? _dbFindState.ctx;
   const query = target?.query ?? _dbFindState.query;
-  if (!dbPath) return;
+  if (!_dbFindOwnsSheet(ctx, dbPath) || (target?.snapshot && !_dbFindIsCurrent(target.snapshot))) return;
   if (typeof selectDatabase === 'function') {
-    await selectDatabase(dbPath, ctx, {
+    const loaded = await selectDatabase(dbPath, ctx, {
       silent: true,
       skipRecent: true,
       skipNavPush: true,
       skipSaveLastView: true,
     });
+    if (loaded?.ok === false || loaded?.stale) return;
   } else if (typeof renderPivot === 'function') {
     renderPivot(ctx);
   }
+  if (_dbFindState !== startedState || !_dbFindOwnsSheet(ctx, dbPath)) return;
+  const snapshot = _dbFindSnapshot(ctx, dbPath);
   if (typeof _dbAwaitFullPivotValues === 'function') await _dbAwaitFullPivotValues(ctx, dbPath);
   // 検索バーが閉じられた・別のシートで開き直された後は、一致の一覧を書き換えない
-  if (_dbFindState !== startedState || _dbFindState.dbPath !== dbPath) return;
+  if (_dbFindState !== startedState || _dbFindState.dbPath !== dbPath || !_dbFindIsCurrent(snapshot)
+      || _dbFindState.bar?.querySelector('[data-db-find-query]')?.value !== query) return;
+  _dbFindState.snapshot = snapshot;
   _dbFindState.matches = _dbFindCollectMatches(query, ctx, dbPath);
   _dbFindState.index = _dbFindState.matches.length ? Math.min(Math.max(0, preferredIndex), _dbFindState.matches.length - 1) : -1;
   _dbFindShowCurrent();
 }
 
+// 履歴が保持するのは保存先。元のペインは別シート用に再利用されるので、表示先は実行時に決める。
+async function _dbFindRefreshHistory(dbPath, originalCtx, updateRow) {
+  const ctx = typeof _currentPaneState === 'function' ? _currentPaneState() : originalCtx;
+  if (!_dbFindOwnsSheet(ctx, dbPath)) return;
+  if (updateRow && await updateRow(ctx)) return;
+  if (_dbFindOwnsSheet(ctx, dbPath) && typeof selectDatabase === 'function') {
+    await selectDatabase(dbPath, ctx, { silent: true, skipRecent: true, skipNavPush: true, skipSaveLastView: true });
+  }
+}
+
 async function _dbFindRenameEntity(match, nextName, target = null) {
   const dbPath = target?.dbPath ?? _dbFindState.dbPath;
   const ctx = target?.ctx ?? _dbFindState.ctx;
+  if (!_dbFindOwnsSheet(ctx, dbPath)) throw new Error('シートが切り替わったためトピックの改名を中止しました');
   const pivotData = _dbFindData(ctx, dbPath);
   const cleanName = String(nextName || '').trim();
   if (!cleanName) throw new Error('トピック名を空にはできません');
   if (cleanName !== match.entityName && pivotData?.entities && Object.prototype.hasOwnProperty.call(pivotData.entities, cleanName)) {
     throw new Error('同じトピック名が既にあります: ' + cleanName);
   }
-  await window.GbDbEntryIdentity.rename({
-    dbPath,
-    oldName: match.entityName,
-    newName: cleanName,
-    path: _entityPath(dbPath, match.entityName, pivotData),
-    ctx,
-    entryId: pivotData?.entities?.[match.entityName]?._id || '',
+  const oldName = match.entityName;
+  const path = _entityPath(dbPath, oldName, pivotData);
+  const entryId = match.entryId || '';
+  const result = await window.GbDbEntryIdentity.rename({ dbPath, oldName, newName: cleanName, path, ctx, entryId });
+  // IDのない旧形式も含め、取り消し時に別シートの同名行からIDや保存先を拾わせない。
+  const savedId = result?.entry_id || entryId;
+  if (typeof _dbUndoRename === 'function') _dbUndoRename(dbPath, oldName, cleanName, undefined, {
+    entryId: savedId,
+    path: result?.new_path || path,
+    onRestored: () => _dbFindRefreshHistory(dbPath, ctx, live => {
+      if (!savedId || typeof _dbRefreshTopicHistoryRow !== 'function') return false;
+      const undo = live.pivotData?.entities?.[oldName]?._id === savedId;
+      return _dbRefreshTopicHistoryRow(live, dbPath, undo ? oldName : cleanName, savedId, undo ? cleanName : oldName);
+    }),
   });
-  if (typeof _dbUndoRename === 'function') _dbUndoRename(dbPath, match.entityName, cleanName, ctx);
 }
 
 async function _dbFindReplaceCurrent() {
+  if (!_dbFindOwnsSheet(_dbFindState.ctx, _dbFindState.dbPath)) return;
   const query = String(_dbFindState.bar?.querySelector?.('[data-db-find-query]')?.value || '');
   if (query !== _dbFindState.query || !_dbFindState.matches.length) _dbFindRun(1);
-  const match = _dbFindState.matches[_dbFindState.index];
+  if (query !== _dbFindState.query) return;
+  const index = _dbFindState.index;
+  const match = _dbFindState.matches[index];
   if (!match) return;
+  const { ctx, dbPath, snapshot } = _dbFindState;
+  if (!_dbFindIsCurrent(snapshot) || !_dbFindMatchUnchanged(match, ctx, dbPath)) {
+    _dbFindState.matches = [];
+    _dbFindRun(1);
+    if (typeof showStatus === 'function') showStatus('シートの内容が変わったため、検索結果を更新しました');
+    return;
+  }
   const replacement = String(_dbFindState.bar?.querySelector?.('[data-db-find-replace]')?.value || '');
-  const refreshTarget = { state: _dbFindState, dbPath: _dbFindState.dbPath, ctx: _dbFindState.ctx, query: _dbFindState.query };
+  const refreshTarget = { state: _dbFindState, dbPath, ctx, query, snapshot };
   const nextText = match.text.slice(0, match.start) + replacement + match.text.slice(match.end);
   try {
     if (match.kind === 'entity') {
@@ -440,55 +531,70 @@ async function _dbFindReplaceCurrent() {
       await _apiPutValue(match.valObj, { new_value: nextText, __source: 'sheet-find-replace' });
       if (typeof _dbUndoValue === 'function') {
         _dbUndoValue('シート置換: ' + match.propName, match.valObj, oldValue, nextText, undefined, undefined, {
-          dbPath: _dbFindState.dbPath,
-          ctx: _dbFindState.ctx,
+          dbPath, ctx: _dbFindOwnsSheet(ctx, dbPath) ? ctx : undefined,
+          onHistoryChanged: () => _dbFindRefreshHistory(dbPath, ctx, live => {
+            if (typeof _dbRefreshEntityAfterHistory !== 'function') return false;
+            const ref = match.valObj;
+            const path = typeof _resolveEntityPathFromValObj === 'function' ? _resolveEntityPathFromValObj(ref) : ref.file;
+            return _dbRefreshEntityAfterHistory(dbPath, live, path, ref.property, ref.entry_id);
+          }),
         });
       }
     }
-    await _dbFindRefreshAfterChange(_dbFindState.index, refreshTarget);
+    await _dbFindRefreshAfterChange(index, refreshTarget);
   } catch (e) {
     if (typeof showStatus === 'function') showStatus(e?.message || '置換に失敗しました', true);
   }
 }
 
 async function _dbFindReplaceAll() {
-  const queryInput = _dbFindState.bar?.querySelector?.('[data-db-find-query]');
+  const started = _dbFindState;
+  const { ctx, dbPath, bar } = started;
+  const snapshot = _dbFindSnapshot(ctx, dbPath);
+  const queryInput = bar?.querySelector('[data-db-find-query]');
+  const replaceInput = bar?.querySelector('[data-db-find-replace]');
   const query = String(queryInput?.value || '');
-  if (!_dbFindRegex(query)) return;
-  // すべて置換は未読込の行を取りこぼさないよう、必ず全件を読み込んでから一致を集める
-  if (typeof _dbAwaitFullPivotValues === 'function'
-      && !(await _dbAwaitFullPivotValues(_dbFindState.ctx, _dbFindState.dbPath))) return;
-  if (query !== _dbFindState.query || !_dbFindState.matches.length) _dbFindRun(1);
-  const replacement = String(_dbFindState.bar?.querySelector?.('[data-db-find-replace]')?.value || '');
-  const matches = _dbFindCollectMatches(query, _dbFindState.ctx, _dbFindState.dbPath);
-  const refreshTarget = { state: _dbFindState, dbPath: _dbFindState.dbPath, ctx: _dbFindState.ctx, query: _dbFindState.query };
+  const replacement = String(replaceInput?.value || '');
+  const regex = _dbFindRegex(query);
+  if (!regex || !_dbFindIsCurrent(snapshot)) return;
+  // 未読込行を取得する間に別のシートや新しい入力へ置換を転送しない。
+  if (typeof _dbAwaitFullPivotValues === 'function' && !(await _dbAwaitFullPivotValues(ctx, dbPath))) return;
+  if (_dbFindState !== started || !_dbFindIsCurrent(snapshot)
+      || queryInput.value !== query || replaceInput?.value !== replacement) return;
+  const matches = _dbFindCollectMatches(query, ctx, dbPath);
+  if (query !== started.query || !started.matches.length || !_dbFindIsCurrent(started.snapshot)) {
+    started.query = query;
+    started.snapshot = snapshot;
+    started.matches = matches;
+    started.index = matches.length ? 0 : -1;
+    _dbFindShowCurrent();
+  }
+  const refreshTarget = { state: started, dbPath, ctx, query, snapshot };
   const valueTasks = new Map();
   const entityTasks = new Map();
 
   matches.forEach(match => {
     if (match.kind === 'entity') {
-      entityTasks.set(match.entityName, match.text.replace(_dbFindRegex(query), replacement));
+      entityTasks.set(match.entityName, { match, newName: match.text.replace(regex, replacement) });
       return;
     }
     const key = [match.valObj.file, match.valObj.property, match.valObj.candidate_index].join('\n');
     if (!valueTasks.has(key)) {
       const oldValue = String(match.valObj.value ?? '');
-      valueTasks.set(key, { match, oldValue, nextValue: oldValue.replace(_dbFindRegex(query), replacement) });
+      valueTasks.set(key, { match, oldValue, nextValue: oldValue.replace(regex, replacement) });
     }
   });
 
   let count = 0;
   // 全置換は1回の操作なので、置換した値をまとめて1件の履歴にする（1回の取り消しで全部戻す）。
   const appliedValues = [];
-  const historyDbPath = _dbFindState.dbPath;
-  const historyCtx = _dbFindState.ctx;
+  const historyDbPath = dbPath;
+  const historyCtx = ctx;
   const pushReplaceHistory = () => {
     if (!appliedValues.length || typeof historyPush !== 'function') return;
     const items = appliedValues.slice();
     const scope = typeof _dbScope === 'function' ? _dbScope(historyDbPath) : undefined;
-    const reload = async () => {
-      if (historyDbPath && typeof selectDatabase === 'function') await selectDatabase(historyDbPath, historyCtx, { silent: true });
-    };
+    const reload = () => _dbFindRefreshHistory(historyDbPath, historyCtx);
     historyPush('シート全置換: ' + items.length + '件',
       async () => {
         for (const item of items.slice().reverse()) await _apiPutValue(item.match.valObj, { new_value: item.oldValue });
@@ -501,10 +607,10 @@ async function _dbFindReplaceAll() {
       scope);
   };
   try {
-    const pivotData = _dbFindData(_dbFindState.ctx, _dbFindState.dbPath);
+    const pivotData = _dbFindData(ctx, dbPath);
     const entityNames = new Set(Object.keys(pivotData?.entities || {}));
     const plannedEntityNames = new Set();
-    for (const [oldName, rawNewName] of entityTasks.entries()) {
+    for (const [oldName, { newName: rawNewName }] of entityTasks.entries()) {
       const newName = String(rawNewName || '').trim();
       if (!newName) throw new Error('トピック名を空にはできません');
       if (oldName === newName) continue;
@@ -512,17 +618,24 @@ async function _dbFindReplaceAll() {
       if (entityNames.has(newName)) throw new Error('同じトピック名が既にあります: ' + newName);
       plannedEntityNames.add(newName);
     }
+    const verifyTarget = match => {
+      if (!_dbFindIsCurrent(snapshot) || !_dbFindMatchUnchanged(match, ctx, dbPath)) {
+        throw new Error('対象のシートまたは内容が変わったため、残りの置換を中止しました');
+      }
+    };
     for (const item of valueTasks.values()) {
       if (item.oldValue === item.nextValue) continue;
+      verifyTarget(item.match);
       await _apiPutValue(item.match.valObj, { new_value: item.nextValue, __source: 'sheet-find-replace-all' });
       appliedValues.push(item);
       count++;
     }
     pushReplaceHistory();
     appliedValues.length = 0;
-    for (const [oldName, newName] of entityTasks.entries()) {
+    for (const [oldName, { match, newName }] of entityTasks.entries()) {
       if (oldName === newName) continue;
-      await _dbFindRenameEntity({ kind: 'entity', entityName: oldName, text: oldName }, newName, refreshTarget);
+      verifyTarget(match);
+      await _dbFindRenameEntity(match, newName, refreshTarget);
       count++;
     }
     await _dbFindRefreshAfterChange(0, refreshTarget);

@@ -316,8 +316,13 @@
     // Creating a switcher can invalidate layout. Finish those writes before
     // measuring every bar, then apply overflow changes together.
     const prepared = tablists.map(prepareOverflow);
-    const measured = prepared.map(item => measureOverflow(item, phone));
-    measured.forEach(item => syncOverflow(item, phone));
+    // 初回のボタン取り付けは即時。PC では直後の ResizeObserver と幅測定をまとめる。
+    if (!observer && !phone && (global._meldexStartupRestoring || global._meldexStartupReady)) {
+      scheduleSync();
+    } else {
+      const measured = prepared.map(item => measureOverflow(item, phone));
+      measured.forEach(item => syncOverflow(item, phone));
+    }
     for (const [bar, state] of overflowBars) {
       if (bar.isConnected) continue;
       state.resize?.disconnect(); state.scroll.removeEventListener('scroll', scheduleSync);
@@ -397,7 +402,11 @@
   function init() {
     syncAll();
     _installMenuOutsideClickGuard();
+    // 作る側が完成を申告した根（シナリオの行）を付け替えただけの通知は、タブバーを含まない。
+    let settledFilter = null;
     observer = new MutationObserver((records) => {
+      settledFilter ||= global.GBMutationBus?.createSettledRootFilter?.() || null;
+      if (settledFilter) records = settledFilter(records);
       if (records.some(recordTouchesTabs)) scheduleSync();
     });
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'aria-selected', 'aria-disabled', 'disabled'] });

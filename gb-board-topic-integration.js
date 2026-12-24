@@ -381,6 +381,15 @@
     return typeof record?.note === 'string' && record.note ? `${title}\n${record.note}` : title;
   }
 
+  function setBoardRecordText(node, record) {
+    const nextText = recordText(record);
+    if (node.text === nextText) return false;
+    node.text = nextText;
+    // 別画面で本文を変更した後、同じ文面へ戻っても古い範囲を復活させない。
+    delete node.textFormat;
+    return true;
+  }
+
   function updateBoardRecordDisplays(board, detail) {
     const byRef = new Map((detail?.topicRecords || []).map((record) => [
       topicKey(record?.topicRef || canonicalRef(detail?.sourceId, record?.topicId)), record,
@@ -390,8 +399,7 @@
       const record = byRef.get(topicKey(node.topicRef));
       if (!record) return;
       if (global.bdHasPendingNodeTextWrite?.(node)) return;
-      const nextText = recordText(record);
-      if (node.text !== nextText) { node.text = nextText; changed = true; }
+      if (setBoardRecordText(node, record)) changed = true;
     });
     return changed;
   }
@@ -426,6 +434,8 @@
       return false;
     }
     const beforeRuntime = runtimeDisplaySignature(board);
+    const previousNodes = board.nodes;
+    const liveTails = [];
     const beforeViewId = board.activeBoardViewId;
     const document = normalizeTopicDocument(detail.viewDocument, board, board.path);
     // 開いた直後のボードは、手元で作った仮のビューID（board-view:<hash>）を持つ。共通トピックへの移行で
@@ -450,6 +460,7 @@
     ]));
     const existing = new Map();
     (board.nodes || []).filter(node => node?.topicRef).forEach(node => {
+      if (node.tail) liveTails.push([node, node.tail]);
       const key = topicKey(node.topicRef);
       if (!existing.has(key)) existing.set(key, []);
       existing.get(key).push(node);
@@ -479,7 +490,7 @@
       }
       visuals.forEach(node => {
         node.topicRef = clone(placement.topicRef);
-        if (record && !global.bdHasPendingNodeTextWrite?.(node)) node.text = recordText(record);
+        if (record && !global.bdHasPendingNodeTextWrite?.(node)) setBoardRecordText(node, record);
         // 位置は新しく作ったトピックにだけ入れる。手元のボード（ファイル）の配置が正で、保存先の写しは
         // 保存の直後には古いことがある（古い写しで、動かしたトピックが元の位置へ戻っていた）。
         if (created && Number.isFinite(+position.x)) node.x = +position.x;
@@ -510,8 +521,17 @@
     applyView(board, activeView(board));
     // 保存後や別パネルの操作に続く同じ通知を、配置変更として扱わない。
     // 文書の照合自体は行うが、表示が同じならカードDOMを作り直す必要はない。
-    return beforeViewId !== board.activeBoardViewId
+    const changed = beforeViewId !== board.activeBoardViewId
       || beforeRuntime !== runtimeDisplaySignature(board);
+    // 保存後の同じ配置通知でも applyView は配列としっぽを複製する。
+    // 同一ビューで表示内容もカードの実体と順序も変わらない時だけ、押下時の参照を保つ。
+    // 切替・差し替え・位置やしっぽの変更はドラッグ側で従来どおり検出する。
+    if (!changed && previousNodes?.length === board.nodes.length
+        && previousNodes.every((node, index) => board.nodes[index] === node)) {
+      board.nodes = previousNodes;
+      for (const [node, tail] of liveTails) node.tail = tail;
+    }
+    return changed;
   }
 
   function canonicalizeBoard(board, detail) {
@@ -519,19 +539,41 @@
       return { replacementCount: 0, placementsChanged: false, displayChanged: false, deferred: true };
     }
     const sourceId = String(detail?.sourceId || '');
-    const mapping = detail?.legacyNodeTopicIds || {};
+    // 登録元が同じ別文書の通知でも、旧形式のカード番号（n0等）はその文書だけで有効。
+    const path = normalizePath(detail?.dbPath || detail?.legacyPath);
+    const mapping = !path || path === normalizePath(board.path) ? detail?.legacyNodeTopicIds || {} : {};
+    let formatRemoved = false;
+    // 初回保存前にコピーしたカードも原本の仮参照を共有する。同じ文書内の移行に限り各表示の書式を保つ。
+    const provisionalRefs = new Set();
+    if (Object.keys(mapping).length) {
+      const prefix = 'legacy-board:' + hashText(board.path) + ':';
+      for (const node of board.nodes || []) {
+        if (node.topicRef?.sourceId === 'local-vault'
+            && node.topicRef.topicId === prefix + encodeURIComponent(String(node.id || 'topic'))) {
+          provisionalRefs.add(topicKey(node.topicRef));
+        }
+      }
+    }
+    function bindRef(node, nextRef) {
+      if (node.textFormat && topicKey(node.topicRef) !== topicKey(nextRef)
+          && !provisionalRefs.has(topicKey(node.topicRef))) {
+        delete node.textFormat;
+        formatRemoved = true;
+      }
+      node.topicRef = nextRef;
+    }
     const replacements = new Map();
     (board.nodes || []).forEach((node) => {
-      const topicId = String(mapping[node.id] || '');
+      const topicId = Object.prototype.hasOwnProperty.call(mapping, node.id) ? String(mapping[node.id] || '') : '';
       if (!sourceId || !topicId) return;
       const nextRef = canonicalRef(sourceId, topicId);
       if (topicKey(node.topicRef) === topicKey(nextRef)) return;
       replacements.set(topicKey(node.topicRef), nextRef);
-      node.topicRef = nextRef;
+      bindRef(node, nextRef);
     });
     if (replacements.size) {
       board.nodes.forEach(node => {
-        if (node.topicRef) node.topicRef = replaceTopicRef(node.topicRef, replacements);
+        if (node.topicRef) bindRef(node, replaceTopicRef(node.topicRef, replacements));
       });
       board.topicViewDocument = replaceDocumentTopicRefs(board.topicViewDocument, replacements);
       board.hiddenTopicRefs = (board.hiddenTopicRefs || []).map((ref) => replaceTopicRef(ref, replacements));
@@ -544,7 +586,7 @@
     }
     const previousViewId = board.activeBoardViewId;
     const placementsChanged = reconcileBoardPlacements(board, detail);
-    const displayChanged = updateBoardRecordDisplays(board, detail);
+    const displayChanged = updateBoardRecordDisplays(board, detail) || formatRemoved;
     // 保存先の管理番号を結び直してもカードID・見た目は変わらない。
     // 初回保存のたびに全カードを再生成すると、入力と部分描画を止めてしまう。
     if (placementsChanged || displayChanged) {
@@ -565,16 +607,60 @@
   function installTopicRecordListener() {
     if (topicRecordListenerInstalled || typeof global.addEventListener !== 'function') return;
     topicRecordListenerInstalled = true;
-    global.addEventListener('meldex:topic-records-updated', (event) => {
+    // ボード上でボタンを押している間（トピックの移動・しっぽ・ラインのドラッグ）に届いた通知は、離した後に当てる。
+    // 押下中にトピックを作り直すと、進行中の操作が打ち切られ、プレビュー中の値が写しへ入る。
+    let heldPointers = 0;
+    // 同じ保存先・同じ文書の通知は最新の1件へまとめて待たせる（旧カード番号の対応とトピックの内容は足し合わせる）。
+    // 件数は文書の数で頭打ちになるので、押下中に作り直すことも、後でまとめて何度も描き直すこともない。
+    const waiting = new Map();
+    const hold = (detail) => {
+      const key = String(detail?.sourceId || '') + '\n' + normalizePath(detail?.dbPath || detail?.legacyPath);
+      const earlier = waiting.get(key);
+      waiting.delete(key);
+      if (!earlier) { waiting.set(key, detail); return; }
+      // 部分的な通知が続いても、先に届いたトピックの内容を落とさない（同じトピックは後の通知が勝つ）。
+      const records = new Map();
+      for (const record of [...(earlier.topicRecords || []), ...(detail.topicRecords || [])]) {
+        records.set(topicKey(record?.topicRef || canonicalRef(detail?.sourceId, record?.topicId)), record);
+      }
+      waiting.set(key, { ...detail, topicRecords: [...records.values()],
+        legacyNodeTopicIds: { ...(earlier.legacyNodeTopicIds || {}), ...(detail.legacyNodeTopicIds || {}) } });
+    };
+    const apply = (detail) => {
       for (const board of openBoards) {
         if (!board || board._topicBridgeDestroyed || !board.path) continue;
-        const sourceId = String(event?.detail?.sourceId || '');
-        const samePath = normalizePath(board.path) === normalizePath(
-          event?.detail?.dbPath || event?.detail?.legacyPath,
-        );
+        const sourceId = String(detail?.sourceId || '');
+        const samePath = normalizePath(board.path) === normalizePath(detail?.dbPath || detail?.legacyPath);
         if (!samePath && !(board.nodes || []).some((node) => String(node.topicRef?.sourceId || '') === sourceId)) continue;
-        canonicalizeBoard(board, event?.detail || {});
+        canonicalizeBoard(board, samePath ? detail : { ...detail, legacyNodeTopicIds: {} });
       }
+    };
+    const release = () => {
+      heldPointers = 0;
+      if (!waiting.size) return;
+      // 離した時の確定処理（保存の予約・取り消し履歴）を先に終わらせる。
+      setTimeout(() => {
+        if (heldPointers) return;
+        const details = [...waiting.values()];
+        waiting.clear();
+        details.forEach(apply);
+      }, 0);
+    };
+    // 離した通知は window で受ける（window へ直接届く pointerup を取りこぼすと、押下中のまま通知が溜まる）。
+    global.addEventListener('pointerdown', (event) => {
+      // ボードを開いていない画面では何もしない（押下のたびの探索を足さない）。
+      if (!openBoards.size && !heldPointers) return;
+      const onBoard = !!event.target?.closest?.('#bd-canvas, .bd-canvas');
+      if (!onBoard && heldPointers) release();
+      heldPointers = onBoard ? 1 : 0;
+    }, true);
+    for (const type of ['pointerup', 'pointercancel', 'blur']) {
+      global.addEventListener(type, () => { if (heldPointers) release(); }, true);
+    }
+    global.addEventListener('meldex:topic-records-updated', (event) => {
+      const detail = event?.detail || {};
+      if (heldPointers) hold(detail);
+      else apply(detail);
     });
   }
 
@@ -1349,16 +1435,22 @@
           if (!currentNode || input.readOnly || blocked() || currentNode._topicReadOnly || currentNode.locked
             || input.value === committedValue) return false;
           global.bdPushUndo?.('シートからカードを編集');
+          const beforeFormat = currentNode.textFormat;
           const currentText = String(currentNode.text || ''); const currentSeparator = currentText.indexOf('\n');
           const currentTitle = currentSeparator < 0 ? currentText : currentText.slice(0, currentSeparator);
           if (key === 'title') currentNode.text = input.value + (currentSeparator < 0 ? '' : currentText.slice(currentSeparator));
           else if (key === 'note') currentNode.text = currentTitle + (input.value ? '\n' + input.value : '');
+          if (beforeFormat) {
+            const next = global.bdRebaseTextFormat?.(beforeFormat, currentText, currentNode.text);
+            if (next) currentNode.textFormat = next;
+            else delete currentNode.textFormat;
+          }
           committedValue = input.value;
           if (typeof global.bdPersistEditedNodeText === 'function') {
             void global.bdPersistEditedNodeText(currentNode, currentText, (failedNode = currentNode) => {
               if (board.path === path && board.topicViewDocument?.documentId === documentId
                 && board.nodes.includes(failedNode)) global.bdRender?.();
-            });
+            }, beforeFormat);
           } else global.bdDirty?.();
           return true;
         };

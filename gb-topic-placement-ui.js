@@ -4,6 +4,8 @@
   const MIME = 'application/x-meldex-topic-transfer-id';
   const viewsByPath = new Map();
   const failedRefreshes = new Map();
+  const viewStorage = new WeakMap();
+  const refreshing = new Map();
   const placementChannel = typeof BroadcastChannel === 'function'
     ? new BroadcastChannel('meldex-topic-placement-v1') : null;
 
@@ -59,7 +61,10 @@
       readOnly: detail.readOnly === true,
       updatedAt: Date.now(),
     };
-    if (options.cache !== false) viewsByPath.set(path, view);
+    if (options.cache !== false) {
+      viewStorage.set(view, placementConnection().current);
+      viewsByPath.set(path, view);
+    }
     return view;
   }
 
@@ -371,10 +376,16 @@
     try { return typeof bd !== 'undefined' ? bd : global.bd; } catch (_) { return global.bd; }
   }
 
+  function activePaneTab(paneId) {
+    // 本体の gb-tabs.js はトップレベルの const で、window には登録されない。
+    const tabs = typeof GBTabs !== 'undefined' ? GBTabs : global.GBTabs;
+    return tabs?.getActiveTab?.(paneId);
+  }
+
   function boardContextForElement(element) {
     const pane = element?.closest?.('.gb-pane');
     const paneId = pane?.dataset?.paneId || '';
-    const tab = paneId ? global.GBTabs?.getActiveTab?.(paneId) : null;
+    const tab = paneId ? activePaneTab(paneId) : null;
     const component = tab?.id && typeof global.getComponentInstance === 'function'
       ? global.getComponentInstance(tab.id) : null;
     const live = liveBoardState();
@@ -428,9 +439,12 @@
   async function registeredTarget(selection, preferredViewId) {
     const resourceType = selection?.type === 'board' ? 'board' : 'sheet';
     const path = appPathForSelection(selection);
-    const cached = viewsByPath.get(path) || viewsByPath.get(normalizePath(selection?.path || selection?.legacyPath));
-    if (cached?.document && global.MeldexTopicViewPicker?.blockFromDocument) {
+    // 開いている面の更新・履歴には、読込時に登録したパスを使う（ツリーから開くと絶対パス）。
+    const cached = viewsByPath.get(normalizePath(selection?.path || selection?.legacyPath)) || viewsByPath.get(path);
+    if (cached?.document && viewStorage.get(cached)() && (!selection.sourceId || selection.sourceId === cached.sourceId)
+        && global.MeldexTopicViewPicker?.blockFromDocument) {
       const snapshot = await fetchView(cached.document.documentId);
+      if (snapshot?.viewDocument?.documentId !== cached.document.documentId) throw new Error('移動先が変更されています');
       if (snapshot?.readOnly) throw new Error('選択した移動先は読み取り専用です');
       const block = await global.MeldexTopicViewPicker.blockFromDocument(
         snapshot.viewDocument, resourceType,
@@ -440,12 +454,22 @@
       return {
         sourceId: cached.sourceId, documentId: block.documentId, viewId: block.viewId,
         surface: resourceType, revision: checkpointId(snapshot.checkpoint),
-        document: snapshot.viewDocument, path, label: selection.name || block.fallback?.title || '移動先',
+        document: snapshot.viewDocument, path: cached.path, label: selection.name || block.fallback?.title || '移動先',
       };
     }
-    const block = await global.MeldexTopicViewPicker?.resolveSelection?.(selection, resourceType);
+    // 単一ビューなら選択待ちがなく、登録先を読み戻した応答に版と書込可否も揃う。
+    const current = placementConnection().current;
+    let verified;
+    const block = await global.MeldexTopicViewPicker?.resolveSelection?.(selection, resourceType, {
+      check: () => requireCurrent(current),
+      verified: value => { verified = value; },
+    });
+    requireCurrent(current);
     if (!block?.documentId || !block?.viewId) throw new Error('移動先のトピックビューを準備できません');
-    const snapshot = await fetchView(block.documentId);
+    const snapshot = verified?.documentId === block.documentId
+      && verified.viewDocument?.documentId === block.documentId && checkpointId(verified.checkpoint)
+      && typeof verified.readOnly === 'boolean' ? verified : await fetchView(block.documentId);
+    if (snapshot?.viewDocument?.documentId !== block.documentId) throw new Error('移動先が変更されています');
     if (snapshot?.readOnly) throw new Error('選択した移動先は読み取り専用です');
     return {
       sourceId: block.sourceId,
@@ -459,7 +483,7 @@
     };
   }
 
-  async function pickTarget() {
+  async function pickTarget(current = placementConnection().current) {
     if (!global.GBFolderPicker?.pickFolder) throw new Error('移動先選択を開けません');
     const selection = await global.GBFolderPicker.pickFolder({
       title: '移動先のシートまたはボードを選択', selectFiles: true,
@@ -467,6 +491,7 @@
       includeSources: true, includeWorkspaces: false,
       emptyText: '移動先にできるシートまたはボードがありません。',
     });
+    requireCurrent(current);
     return selection ? registeredTarget(selection) : null;
   }
 
@@ -769,23 +794,50 @@
     return bindings;
   }
 
-  const client = global.MeldexTopicPlacement?.createClient?.({
-    isOnline: () => global.navigator?.onLine !== false,
-    prepare: payload => global.apiFetch('/topic-placements/prepare', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload), silentError: true,
-    }),
-    commit: payload => global.apiFetch('/topic-placements/commit', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload), silentError: true,
-    }),
-  });
+  function requireCurrent(current) {
+    if (!current()) throw new Error('保存先が変わりました。元の保存先で配置を再確認してください');
+  }
+
+  // 完了済みID・通信中の再試行も接続先をまたいで共有しない。
+  let connection;
+  function placementConnection() {
+    if (connection?.current()) return connection;
+    const current = global.GbTopicLiveBridge?.storageGuard?.() || (() => true);
+    const client = global.MeldexTopicPlacement?.createClient?.({
+      isOnline: () => global.navigator?.onLine !== false,
+      prepare: payload => global.apiFetch('/topic-placements/prepare', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload), silentError: true,
+      }),
+      commit: payload => {
+        requireCurrent(current);
+        return global.apiFetch('/topic-placements/commit', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload), silentError: true,
+        });
+      },
+    });
+    connection = { current, client };
+    return connection;
+  }
 
   async function refreshView(documentId, path, sourceId, options) {
     if (!documentId || typeof global.apiFetch !== 'function') return null;
-    const snapshot = await global.apiFetch(
+    const current = placementConnection().current;
+    const key = normalizePath(path);
+    const request = global.apiFetch(
       `/topic-views/${encodeURIComponent(documentId)}/snapshot`, { silentError: true },
     );
+    refreshing.set(key, request);
+    let snapshot;
+    try {
+      snapshot = await request;
+      requireCurrent(current);
+      if (refreshing.get(key) !== request) return null;
+      if (snapshot?.viewDocument?.documentId !== documentId) throw new Error('配置先が変更されています');
+    } finally {
+      if (refreshing.get(key) === request) refreshing.delete(key);
+    }
     const previous = viewsByPath.get(normalizePath(path));
     const detail = {
       sourceId: String(sourceId || previous?.sourceId || ''),
@@ -823,6 +875,7 @@
 
   async function refreshAffectedViews(items, options) {
     const settings = options || {};
+    const sameStorage = placementConnection().current;
     const targets = uniqueRefreshTargets(items).map(item => ({ ...item,
       authoritativePlacements: item.authoritativePlacements === true
         || String(settings.reason || '').startsWith('topic-placement-') }));
@@ -833,12 +886,13 @@
       target: clone(targets[index]),
       message: String(result.reason?.message || result.reason || '再読込に失敗しました'),
     })).filter(Boolean);
+    if (!sameStorage()) return { ok: false, state: 'superseded' };
     if (settings.broadcast !== false) {
       targets.forEach(item => placementChannel?.postMessage({ kind: 'refresh-topic-view', ...item }));
     }
     if (!failures.length) return { ok: true, targets: clone(targets), failures: [] };
     const retryId = mutationId('topic-refresh');
-    failedRefreshes.set(retryId, clone(targets));
+    failedRefreshes.set(retryId, { targets: clone(targets), sameStorage });
     const detail = {
       retryId, reason: String(settings.reason || 'topic-refresh'),
       failures: clone(failures), targets: clone(targets), saved: settings.saved === true,
@@ -852,8 +906,9 @@
   }
 
   async function retryRefresh(retryId) {
-    const targets = failedRefreshes.get(String(retryId || ''));
-    if (!targets) return { ok: false, state: 'missing' };
+    const retry = failedRefreshes.get(String(retryId || ''));
+    if (!retry?.sameStorage()) return { ok: false, state: 'missing' };
+    const { targets } = retry;
     const result = await refreshAffectedViews(targets, {
       reason: 'topic-refresh-retry', saved: true, broadcast: true,
     });
@@ -1074,6 +1129,7 @@
 
   async function execute(source, operation, explicitTarget, options) {
     const executeOptions = options || {};
+    const { current: sameStorage, client } = placementConnection();
     if (!client || !source?.topicRef
         || (['move', 'detach'].includes(operation) && !source?.placement)) {
       throw new Error('このトピックの配置情報を確認できません');
@@ -1081,7 +1137,8 @@
     let target = explicitTarget || null;
     if (!target && ['move', 'link-duplicate'].includes(operation)) {
       // 選択画面は保存の待機で塞がない。選択後に元のトピックを改めて検証する。
-      target = await pickTarget();
+      target = await pickTarget(sameStorage);
+      requireCurrent(sameStorage);
       if (!target) return { ok: false, state: 'cancelled' };
     }
     if (source.surface === 'board' && global.GbTopicLiveBridge?.flushOpenedSheet
@@ -1099,8 +1156,11 @@
         }
         const pending = global.bdWaitPendingNodeTextWrites?.(board.nodes);
         if (pending && await pending === false) throw new Error('トピックの保存を完了できません');
+        requireCurrent(sameStorage);
         if (board.dirty && await global.bdSave?.() !== true) throw new Error('ボードの保存を完了できません');
+        requireCurrent(sameStorage);
         flushed = await global.GbTopicLiveBridge.flushOpenedSheet(source.path, { owner: board });
+        requireCurrent(sameStorage);
         if (flushed.status !== 'superseded') break;
       }
       if (!flushed.ok || flushed.mode !== 'commit') {
@@ -1126,6 +1186,10 @@
     if (source.placement?.surface === 'sheet' && source.record?.legacyPath && originHere
         && !source.record.createdByPlacementMutationId && global.GbTopicLiveBridge?.flushOpenedSheet) {
       const previousView = viewsByPath.get(normalizePath(source.path));
+      if (previousView && (!viewStorage.get(previousView)()
+          || previousView.document.documentId !== source.placement.documentId)) {
+        throw new Error('元のシートが変更されています');
+      }
       if (await global.waitForPendingDbValueMutations?.(source.path) === false) {
         throw new Error('保存が続いているため、トピックの操作を中止しました');
       }
@@ -1134,7 +1198,11 @@
           throw new Error('保存が続いているため、トピックの操作を中止しました');
         }
       }
-      const flushed = await global.GbTopicLiveBridge.flushOpenedSheet(source.path);
+      requireCurrent(sameStorage);
+      const flushed = await global.GbTopicLiveBridge.flushOpenedSheet(source.path, {
+        expectedSourceId: previousView?.sourceId || source.topicRef.sourceId,
+      });
+      requireCurrent(sameStorage);
       if (!flushed.ok || flushed.mode !== 'commit') {
         throw new Error('最新の保存内容を確認できないため、トピックの操作を中止しました: ' + (flushed.error?.message || flushed.status || flushed.mode));
       }
@@ -1142,7 +1210,8 @@
       const record = current?.records.find(item => recordKey(item, current.sourceId) === topicKey(source.topicRef));
       const placement = current?.document?.placements?.find(item =>
         item.placementId === source.placement.placementId && topicKey(item.topicRef) === topicKey(source.topicRef));
-      if (!record || !placement) throw new Error('トピックの配置が変更されています');
+      if (!record || !placement || current.document.documentId !== source.placement.documentId
+          || placement.viewId !== source.placement.viewId) throw new Error('トピックの配置が変更されています');
       const pivot = await global.apiFetch(`/pivot?path=${encodeURIComponent(source.path)}`, { silentError: true });
       if (pivot?.new_format === true && !Object.values(pivot.entities || {}).some(entity => matchesLegacyEntry(current, record, entity))) {
         throw new Error('元のトピックが変更されています');
@@ -1158,11 +1227,31 @@
         path: source.path, label: source.label,
       };
     } else if (!target && operation !== 'detach') {
-      target = await pickTarget();
+      target = await pickTarget(sameStorage);
+      requireCurrent(sameStorage);
       if (!target) return { ok: false, state: 'cancelled' };
     }
     if (target?.documentId === source.document?.documentId) {
       target = { ...target, revision: source.revision, document: source.document };
+    }
+    else if (target?.surface === 'board' && source.surface !== 'board'
+        && global.GbTopicLiveBridge?.flushOpenedSheet) {
+      // 配置先が開いているボードなら、保存後に予約された裏の共通化を先に済ませてから版を読み直す。
+      // 済ませないと、読んだ版と確定の間に共通化が版を進め、配置が「版が変わった」で失敗する。
+      const board = liveBoardState();
+      if (board && !board.editing && normalizePath(board.path) === normalizePath(target.path)) {
+        if (board.dirty && await global.bdSave?.() !== true) throw new Error('ボードの保存を完了できません');
+        requireCurrent(sameStorage);
+        const flushed = await global.GbTopicLiveBridge.flushOpenedSheet(board.path, { owner: board });
+        requireCurrent(sameStorage);
+        if (flushed?.ok) {
+          const snapshot = await fetchView(target.documentId);
+          requireCurrent(sameStorage);
+          if (snapshot?.viewDocument?.documentId === target.documentId) {
+            target = { ...target, revision: checkpointId(snapshot.checkpoint), document: snapshot.viewDocument };
+          }
+        }
+      }
     }
     const bindings = operation === 'detach' ? []
       : Array.isArray(executeOptions.columnBindings) ? clone(executeOptions.columnBindings)
@@ -1191,7 +1280,9 @@
         request.allowOrphan = true;
       }
     }
+    requireCurrent(sameStorage);
     const result = await client.execute(request);
+    requireCurrent(sameStorage);
     if (!result.ok) {
       global.showStatus?.(result.message || 'トピックの配置を変更できませんでした', true);
       return result;
@@ -1211,6 +1302,7 @@
     const refresh = await refreshAffectedViews(refreshTargets, {
       reason: `topic-placement-${operation}`, saved: true,
     });
+    requireCurrent(sameStorage);
     if (refresh.ok) global.showStatus?.(`${source.label}を${label}しました`);
     if (!executeOptions.skipHistory) {
       global.dispatchEvent?.(new CustomEvent('meldex:topic-placement-committed', {
@@ -1361,6 +1453,12 @@
     };
   }
 
+  function sheetRowContext(row) {
+    // 行チェックと表の dragstart は tbody の選択を使う。外側のエディタの選択とは異なることがある。
+    const table = row.closest?.('tbody')?._meldexCtx;
+    return table && !table.destroyed ? table : global._dbPaneContextFromEvent?.(row) || global.state;
+  }
+
   function sourceFromElement(element) {
     const boardCard = element?.closest?.('.bd-node');
     if (boardCard) {
@@ -1375,7 +1473,7 @@
     const row = element?.closest?.('[data-entity-name]');
     if (row) {
       const entityName = row.dataset.entityName;
-      const paneState = global._dbPaneContextFromEvent?.(row) || global.state;
+      const paneState = sheetRowContext(row);
       return sheetSource(
         paneState?.dbPath || global.state?.currentDbPath, entityName,
         paneState?.pivotData?.entities?.[entityName], paneState?.currentViewId,
@@ -1402,7 +1500,7 @@
     }
     const row = element?.closest?.('[data-entity-name]');
     if (row) {
-      const paneState = global._dbPaneContextFromEvent?.(row) || global.state;
+      const paneState = sheetRowContext(row);
       const entityName = row.dataset.entityName;
       const selected = paneState?._selectedEntities;
       const names = selected instanceof Set && selected.has(entityName) && selected.size > 1
@@ -1416,7 +1514,16 @@
       };
     }
     const source = sourceFromElement(element);
-    return { sources: source ? [source] : [], selectionCount: source ? 1 : 0 };
+    if (!source) return { sources: [], selectionCount: 0 };
+    // document の捕捉はツリー行の dragstart より先。未選択行をつかむと行側で単一選択に
+    // 切り替わる。選択済みなら、配置を持たない項目や仮想化で画面外の選択も件数に残す。
+    const treeNode = element?.closest?.('.tree-node');
+    let selectionCount = 1;
+    if (treeNode && typeof treeSelection !== 'undefined' && treeSelection.has(treeNode)) {
+      const paths = typeof _captureTreeClickSelection === 'function' ? _captureTreeClickSelection().paths : [];
+      selectionCount = Math.max(treeSelection.items.size, paths.length, 1);
+    }
+    return { sources: [source], selectionCount };
   }
 
   async function targetFromDrop(element) {
@@ -1435,7 +1542,7 @@
       }
     }
     const pane = element?.closest?.('.gb-pane');
-    const tab = pane?.dataset?.paneId ? global.GBTabs?.getActiveTab?.(pane.dataset.paneId) : null;
+    const tab = pane?.dataset?.paneId ? activePaneTab(pane.dataset.paneId) : null;
     if (tab && ['database', 'board'].includes(tab.type)) {
       const paneState = global.getPaneContext?.(pane.dataset.paneId);
       const boardContext = tab.type === 'board' ? boardContextForElement(element) : null;
@@ -1456,6 +1563,37 @@
     return global.MeldexDnD || (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null);
   }
 
+  // ドロップ先がトピックを配置できる面（シート・ボード）でないと確かめられた時だけ true。targetFromDrop と同じ順で見る。
+  // リンク付きトピックのドラッグは参照先（ファイル）も運ぶので、ノートを開いたサブパネルのタブ列などへのドロップは
+  // 参照先の受け口へ渡す（配置として受けると「移動先を確認できません」で失敗し、参照先も開かない）。
+  // ドラッグ中は同じ要素の上で dragover が続く。同じ要素なら短い間だけ前の判定を使い回す
+  // （タブの切替などで面が変わるので、長くは持たない）。
+  let offSurfaceElement = null, offSurfaceResult = false, offSurfaceAt = 0;
+  function dropIsOffPlacementSurface(element) {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (element && element === offSurfaceElement && now - offSurfaceAt < 200) return offSurfaceResult;
+    offSurfaceElement = element || null;
+    offSurfaceAt = now;
+    return (offSurfaceResult = computeOffPlacementSurface(element));
+  }
+
+  function computeOffPlacementSurface(element) {
+    if (typeof element?.closest !== 'function') return false;
+    const treeNode = element.closest('.tree-node')?._nodeData;
+    if (treeNode && ['database', 'board'].includes(treeNode.type)) return false;
+    const sheetTypes = new Set(['database', 'pivot', 'gallery', 'blog', 'kanban', 'timeline',
+      'calendar', 'tasks', 'shifts', 'chart', 'graph']);
+    if (element.closest('.gb-subpanel')) {
+      const current = global.GBSubPanel?.getCurrentTarget?.();
+      if ((current?.type === 'board' || sheetTypes.has(current?.type)) && current?.path) return false;
+    }
+    const pane = element.closest('.gb-pane');
+    const tab = pane?.dataset?.paneId ? activePaneTab(pane.dataset.paneId) : null;
+    // どのパネルの中かを確かめられない時は、従来どおり配置の受け口で扱う。
+    if (!tab) return !!element.closest('.gb-subpanel');
+    return !['database', 'board'].includes(tab.type);
+  }
+
   function topicDropMoves(event) {
     return event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
   }
@@ -1471,28 +1609,32 @@
       if (!nonce) return;
       event.dataTransfer.effectAllowed = 'all';
     }, true);
-    document.addEventListener('dragover', event => {
+    const previewTopicDrop = event => {
       if (!dndApi()?.hasDropKind?.(event, 'topic')) return;
       const route = dndApi()?.resolveTargetRoute?.(event);
-      if (route?.kind !== 'topic-placement') return;
+      if (route?.kind !== 'topic-placement' || dropIsOffPlacementSurface(event.target)) return;
       event.preventDefault();
       // ドロップ前に実行する操作を出す（M-024 段階2）。Shift で「配置を移動」に切り替わる
       const move = topicDropMoves(event);
       const operation = move ? 'topic-move' : 'topic-link';
       if (event.dataTransfer) event.dataTransfer.dropEffect = move ? 'move' : 'link';
       dndApi().showDropHint?.(event, { operation });
-    }, true);
+    };
+    if (typeof MeldexDnD !== 'undefined' && MeldexDnD.onDragOverCapture) MeldexDnD.onDragOverCapture(previewTopicDrop);
+    else document.addEventListener('dragover', previewTopicDrop, true);
     document.addEventListener('drop', async event => {
       if (!dndApi()?.hasDropKind?.(event, 'topic')) return;
       const route = dndApi()?.resolveTargetRoute?.(event);
       // note編集領域・linkセル・panel chromeは既存node receiverへ渡す。
-      if (route?.kind !== 'topic-placement') return;
+      if (route?.kind !== 'topic-placement' || dropIsOffPlacementSurface(event.target)) return;
       // MIMEと受け口が確定した時点で確保する。同じ入力を待機中に汎用ファイル移動へ流さない。
       event.preventDefault();
       event.stopImmediatePropagation();
       let resolved = null;
       try {
+        const { current } = placementConnection();
         resolved = await dndApi().resolveDropData(event, 'topic');
+        requireCurrent(current);
         if (!resolved) throw new Error('ドラッグしたトピックを読み取れません');
         const offered = Array.isArray(resolved.payload?.sources) ? resolved.payload.sources : [];
         // A legacy item without a placement can be selected with a migrated item.
@@ -1502,7 +1644,9 @@
           throw new Error(`複数選択${selectionCount}件の配置は安全な一括保存を利用できないため変更しませんでした`);
         }
         const source = await resolveTransferredSource(offered[0]);
+        requireCurrent(current);
         const target = await targetFromDrop(event.target);
+        requireCurrent(current);
         if (!source || !target) throw new Error('トピックの移動先を確認できません');
         if (target.surface === 'board' && typeof global.bdClientToCanvasLocal === 'function') {
           target.position = global.bdClientToCanvasLocal(event.clientX, event.clientY, target._dropCanvas);

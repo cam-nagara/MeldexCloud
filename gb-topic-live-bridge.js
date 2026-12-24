@@ -12,6 +12,7 @@
   const ownerStates = new WeakMap();
   let rootsCache = null;
   let rootsLoadedAt = 0;
+  let rootsCurrent;
   let generation = 0;
 
   function normalizePath(value) {
@@ -30,12 +31,24 @@
     return Array.isArray(value?.roots) ? value.roots : [];
   }
 
+  // パスが同じでも保存先や接続モードを切り替えたら以前の応答を使わない。
+  function storageGuard() {
+    const started = generation;
+    const vault = () => normalizePath((typeof state !== 'undefined' ? state : global.state)?.vaultPath);
+    const mode = () => global.MeldexRuntimeAdapter?.getMode?.();
+    const path = vault(), currentMode = mode();
+    return () => started === generation && path === vault() && currentMode === mode();
+  }
+
   async function registeredRoots(force) {
     const now = Date.now();
-    if (!force && rootsCache && now - rootsLoadedAt < ROOT_CACHE_MS) return rootsCache;
+    if (!force && rootsCache && rootsCurrent() && now - rootsLoadedAt < ROOT_CACHE_MS) return rootsCache;
     if (typeof global.apiFetch !== 'function') return [];
+    const current = storageGuard();
     const loaded = rootItems(await global.apiFetch('/outliner-roots', { silentError: true }));
+    if (!current()) return [];
     rootsCache = loaded.filter((root) => root && root.visible !== false && root.deleted !== true);
+    rootsCurrent = current;
     rootsLoadedAt = now;
     return rootsCache;
   }
@@ -91,10 +104,11 @@
     // IDs added for local portable archives must not opt existing folder/SQLite
     // sheets into automatic legacy migration. Dropbox's established IDs keep
     // their existing migration behavior.
+    // 新形式のボード（.mbrd）は .mel-board の後継の1ファイル形式なので、同じく対象に含める。
     roots = roots.filter((root) => {
       const id = sourceIdOf(root);
       const generatedLocal = !root.provider && (id === 'source' || /^local:[0-9a-f]{64}$/.test(id));
-      return !generatedLocal || /\.mel-(sheet|board)$/i.test(rawPath);
+      return !generatedLocal || /\.(mel-(sheet|board)|mbrd)$/i.test(rawPath);
     });
     const registry = global.MeldexSourceFolderRegistry;
     const parsed = registry?.parseSourcePath?.(rawPath);
@@ -127,7 +141,8 @@
     return Number(error?.status || error?.response?.status || error?.payload?.status || 0);
   }
 
-  async function requestMigration(target, previewOnly, options) {
+  async function requestMigration(target, previewOnly, options, current) {
+    if (!current()) throw new Error('保存先または表示が変わりました');
     const key = `${target.sourceId}\n${target.relativePath}\n${previewOnly ? 'preview' : 'commit'}`;
     const owner = options?.owner;
     const stamp = `${Number(owner?._topicMutationVersion || 0)}:${Number(owner?._openSeq || 0)}:${Number(owner?._topicSaveVersion || 0)}`;
@@ -137,7 +152,7 @@
       if (!owner || (started?.owner === owner && started?.stamp === stamp)) return pending;
       // 同じファイルでも、編集や開き直しを挟んだ要求は古い読込結果を共有しない。
       await pending.catch(() => {});
-      return requestMigration(target, previewOnly, options);
+      return requestMigration(target, previewOnly, options, current);
     }
     const request = global.apiPost('/topic-migrations/open', {
       sourceId: target.sourceId,
@@ -151,20 +166,20 @@
     return request;
   }
 
-  async function migrateTarget(target, options) {
+  async function migrateTarget(target, options, current) {
     if (typeof global.apiPost !== 'function') return { ok: false, status: 'offline', target };
     const previewOnly = options?.readOnly === true || options?.previewOnly === true;
     try {
-      const response = await requestMigration(target, previewOnly, options);
+      const response = await requestMigration(target, previewOnly, options, current);
       let archive = null;
       const archiveRelativePath = response?.migration?.archiveRelativePath;
-      if (!previewOnly && archiveRelativePath) {
+      if (current() && !previewOnly && archiveRelativePath) {
         archive = await global.apiPost('/topic-views/migration/open', {
           sourceId: target.sourceId,
           relativePath: archiveRelativePath,
           legacyPath: target.relativePath,
         }, { silentError: true });
-        if (archive?.documentId && typeof global.apiFetch === 'function') {
+        if (current() && archive?.documentId && typeof global.apiFetch === 'function') {
           archive = await global.apiFetch(
             `/topic-views/${encodeURIComponent(archive.documentId)}/snapshot`,
             { silentError: true },
@@ -175,7 +190,7 @@
     } catch (error) {
       if (!previewOnly && [403, 409].includes(statusOf(error))) {
         try {
-          const response = await requestMigration(target, true, options);
+          const response = await requestMigration(target, true, options, current);
           return { ok: true, mode: 'preview', response, target, error };
         } catch (previewError) {
           return { ok: false, status: 'fallback', error: previewError, target };
@@ -234,27 +249,57 @@
     return detail;
   }
 
-  async function migrateOpenedSheet(dbPath, options) {
+  async function runMigration(dbPath, options, flush) {
     const owner = options?.owner;
     const mutationVersion = Number(owner?._topicMutationVersion || 0);
     const openVersion = Number(owner?._openSeq || 0);
     const saveVersion = Number(owner?._topicSaveVersion || 0);
-    const startedGeneration = generation;
-    if (!ownerActive(owner, dbPath)) return { ok: false, status: 'destroyed' };
+    const sameStorage = storageGuard();
+    const active = () => sameStorage() && ownerActive(owner, dbPath);
+    const current = () => active() && owner?.dirty !== true
+      && mutationVersion === Number(owner?._topicMutationVersion || 0)
+      && openVersion === Number(owner?._openSeq || 0)
+      && saveVersion === Number(owner?._topicSaveVersion || 0);
+    const stale = target => ({ ok: false, status: active() ? 'superseded' : 'destroyed', target });
+    if (!current()) return stale();
     const target = await resolveRegisteredPath(dbPath, options);
+    if (!current()) return stale(target);
     if (!target) return { ok: false, status: 'unregistered' };
-    const result = await migrateTarget(target, options);
-    if (startedGeneration !== generation || !ownerActive(owner, dbPath)) {
-      return { ok: false, status: 'destroyed', target };
+    if (flush) {
+      if (options?.expectedSourceId && target.sourceId !== options.expectedSourceId) return stale(target);
+      // 同じ呼出し内で解決した対象だけを使う。別名の照合や先行保存を待った場合は再確認する。
+      const matched = [];
+      let waited = false;
+      for (const [path, pending] of saveTimers) {
+        let queued = target;
+        if (path !== target.dbPath) {
+          waited = true;
+          queued = await resolveRegisteredPath(path);
+          if (!current()) return stale(target);
+        }
+        if (queued?.sourceId !== target.sourceId || queued?.relativePath !== target.relativePath
+            || saveTimers.get(path) !== pending) continue;
+        matched.push([path, pending]);
+      }
+      const pending = inflight.get(`${target.sourceId}\n${target.relativePath}\ncommit`);
+      if (pending) {
+        waited = true;
+        await pending.catch(() => {});
+        if (!current()) return stale(target);
+      }
+      if (waited) {
+        const checked = await resolveRegisteredPath(dbPath, { refreshRoots: true });
+        if (!current() || checked?.sourceId !== target.sourceId
+            || checked.relativePath !== target.relativePath) return stale(target);
+      }
+      for (const [path, entry] of matched) {
+        if (saveTimers.get(path) !== entry) continue;
+        clearTimeout(entry.timer);
+        saveTimers.delete(path);
+      }
     }
-    // 編集後に始まった読込でも、未保存の間はディスク上の古い本文を返す。
-    // 保存要求の応答前にそれを描くと、新しい文字を古い文字で上書きしてしまう。
-    if (owner?.dirty === true
-        || mutationVersion !== Number(owner?._topicMutationVersion || 0)
-        || openVersion !== Number(owner?._openSeq || 0)
-        || saveVersion !== Number(owner?._topicSaveVersion || 0)) {
-      return { ok: false, status: 'superseded', target };
-    }
+    const result = await migrateTarget(target, options, current);
+    if (!current()) return stale(target);
     if (result.ok) result.detail = publish(result, options?.reason, options?.structural !== false);
     else if (result.status === 'fallback' && typeof global.dispatchEvent === 'function'
       && typeof global.CustomEvent === 'function') {
@@ -265,18 +310,12 @@
     return result;
   }
 
-  async function flushOpenedSheet(dbPath, options) {
-    const target = await resolveRegisteredPath(dbPath, options);
-    if (!target) return { ok: false, status: 'unregistered' };
-    for (const [path, pending] of saveTimers.entries()) {
-      const queued = await resolveRegisteredPath(path, { refreshRoots: false });
-      if (queued?.sourceId !== target.sourceId || queued?.relativePath !== target.relativePath) continue;
-      clearTimeout(pending.timer);
-      saveTimers.delete(path);
-    }
-    const pending = inflight.get(`${target.sourceId}\n${target.relativePath}\ncommit`);
-    if (pending) await pending.catch(() => {});
-    return migrateOpenedSheet(dbPath, { ...options, reason: options?.reason || 'before-transfer', refreshRoots: false });
+  function migrateOpenedSheet(dbPath, options) {
+    return runMigration(dbPath, options, false);
+  }
+
+  function flushOpenedSheet(dbPath, options) {
+    return runMigration(dbPath, { ...options, reason: options?.reason || 'before-transfer' }, true);
   }
 
   function scheduleAfterSave(dbPath, options) {
@@ -288,9 +327,10 @@
     const delay = Number.isFinite(options?.debounceMs) ? Math.max(0, options.debounceMs) : DEFAULT_DEBOUNCE_MS;
     // まとめた保存のどれか1つでも名前・構造を変えたら、通知は構造変更として扱う。
     const structural = options?.structural !== false || previous?.structural === true;
+    const current = storageGuard();
     const timer = setTimeout(() => {
       saveTimers.delete(key);
-      if (!ownerActive(owner, dbPath)) return;
+      if (!current() || !ownerActive(owner, dbPath)) return;
       void flushOpenedSheet(dbPath, { ...options, structural, reason: 'save', refreshRoots: false });
     }, delay);
     saveTimers.set(key, { timer, owner, structural });
@@ -316,13 +356,36 @@
     rootsLoadedAt = 0;
   }
 
+  // 一覧の再取得でも load が届く。同じ保存先の再通知で進行中の配置・履歴を中断しない。
+  function workspaceKey(activeId, workspaces) {
+    return JSON.stringify([activeId || '', (workspaces || []).map(workspace => [
+      workspace.id, workspace.dropboxPath, workspace.localPath, workspace.path,
+      (Array.isArray(workspace.roots) ? workspace.roots : []).map(root =>
+        [root?.id, root?.sourceId, root?.relPath, root?.localPath, root?.path, root?.deleted]),
+    ])]);
+  }
+
+  let workspace = workspaceKey(global.MeldexWorkspaces?.getActiveId?.(), global.MeldexWorkspaces?.getCached?.());
+  global.addEventListener?.('meldex:workspaces-changed', ({ detail }) => {
+    const next = workspaceKey(detail?.activeId ?? global.MeldexWorkspaces?.getActiveId?.(),
+      detail?.workspaces || global.MeldexWorkspaces?.getCached?.());
+    if (detail?.reason !== 'load' || workspace !== next) destroy();
+    workspace = next;
+  });
+
+  for (const event of ['meldex:mode-changed',
+    'meldex:dropbox-auth-session-changed', 'meldex:dropbox-registry-migrated']) {
+    global.addEventListener?.(event, destroy);
+  }
+
   global.GbTopicLiveBridge = Object.freeze({
+    storageGuard,
     resolveRegisteredPath,
     migrateOpenedSheet,
     flushOpenedSheet,
     scheduleAfterSave,
     destroyOwner,
-    clearRootsCache() { rootsCache = null; rootsLoadedAt = 0; },
+    clearRootsCache() { generation += 1; rootsCache = null; rootsLoadedAt = 0; inflight.clear(); },
     destroy,
   });
 })(window);

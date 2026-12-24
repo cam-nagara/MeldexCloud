@@ -439,6 +439,58 @@
     }
   }
 
+  async function repairBookmarks() {
+    if (syncInFlight || !await confirmCost(
+      '保存済みの投稿、リポスト・引用元、画像・動画、投稿者、フォルダを点検します。欠落した投稿・元投稿などを最大100件、全フォルダとその所属をXから取得します。\n' +
+      '投稿の再取得は最大100件で約75〜375円、投稿者と参照先を含めた概算は最大約675円です（1ドル＝150円換算）。フォルダ取得・税は別で、契約・件数により総額は変わります。\n' +
+      '削除・非公開の投稿などは戻せない場合があります。翻訳と返信の追加取得は行いません。続行しますか？'
+    )) return;
+    syncInFlight = true;
+    setSyncBusy(true);
+    try {
+      setStatus('ブックマークを点検しています…', false);
+      const result = await runBackgroundJob('/x-bookmarks/repair', {
+        ack_cost_notice: true, include_folders: true
+      }, { onProgress: p => setStatus(formatJobProgress(p, { unit: '件', defaultPhase: '修復中' }), false) });
+      await loadStatus({ preserveStatus: true });
+      const problems = [];
+      if (result.rate_limited) problems.push('Xの取得上限に達しました。時間を置いて再開してください');
+      else if (!result.membership_complete) problems.push('フォルダの確認は途中です');
+      if (result.remaining) problems.push('次回の取得対象 ' + result.remaining + '件');
+      if (result.missing_posts) problems.push('投稿情報の不足 ' + result.missing_posts + '件');
+      if (result.missing_references) problems.push('元投稿未取得（削除・非公開など） ' + result.missing_references + '件');
+      if (result.media_errors) problems.push('画像・動画・アイコンの取得失敗 ' + result.media_errors + '件');
+      if (result.translation_pending) problems.push('未翻訳 ' + result.translation_pending + '件は「翻訳を続ける」で処理できます');
+      setStatus(`点検${result.checked}件 / 投稿の更新${result.updated}件 / フォルダの反映${result.folder_updates}件。` +
+        problems.join('。'), problems.length > 0);
+    } catch (err) {
+      setStatus('修復は途中です。' + (err.userMessage || err.message || err), true);
+    } finally {
+      syncInFlight = false;
+      setSyncBusy(false);
+    }
+  }
+
+  async function restoreFetchedFolders() {
+    if (syncInFlight) return;
+    syncInFlight = true;
+    setSyncBusy(true);
+    try {
+      setStatus('取得済みのフォルダを確認しています…', false);
+      const data = await runBackgroundJob('/x-bookmarks/folders/local', {}, {
+        onProgress: p => setStatus(formatJobProgress(p, { unit: '件', defaultPhase: '空欄に反映中' }), false)
+      });
+      const pending = Number(data?.folder_pending || 0) + Number(data?.folder_failed || 0);
+      setStatus(`空欄に${data?.folder_updates || 0}件反映しました。Xへの通信はありません。` +
+        (pending ? `所属の確認が終わっていない投稿が${pending}件あります。反映済みの投稿も次のフォルダ取得で再確認します。` : ''), false);
+    } catch (err) {
+      setStatus('反映を完了できませんでした。' + (err.userMessage || err.message || err), true);
+    } finally {
+      syncInFlight = false;
+      setSyncBusy(false);
+    }
+  }
+
   async function syncFolders(dryRun = false) {
     if (syncInFlight) return;
     if (!await confirmCost('この操作では有料のX APIリクエストを使い、Xの全フォルダ一覧と各フォルダの投稿一覧を取得します。フォルダ数・投稿数・ページ数によりリクエスト数と実費が変わるため、事前の件数見積もりはできません。続行しますか？')) return;
@@ -690,6 +742,8 @@
       ['notes', 'ノートを作成・更新（X追加取得なし）', () => enrichSavedNotes(false)],
       ['replies', '返信を追加取得（有料）', () => enrichSavedNotes(true)],
       ['duplicates', '重複を整理', () => showDuplicateRepair({ returnFocus: button })],
+      ['repair', 'ブックマークを修復（有料）', repairBookmarks],
+      ['local-folders', '取得済みのフォルダを反映（通信なし）', restoreFetchedFolders],
       ['sync-folders', 'フォルダ列を修復（有料）', () => syncFolders()],
       ['preview-folders', '修復件数だけ確認（有料）', () => syncFolders(true)],
       ['undo-folders', 'フォルダ修復を取り消す', undoFolders],

@@ -1,3 +1,9 @@
+      alert(item.message);
+      item.resolve(true);
+    } else {
+      item.resolve(false);
+    }
+    _drainSaveDialogQueue();
     return;
   }
   _saveDialogActive = true;
@@ -843,16 +849,10 @@ async function loadThemeFromServer() {
   }
 }
 
-// ============================================================
-// 初期化ヘルパー
-// ============================================================
+// 既定テーマと保存値の復元は gb-theme-manager が DOMContentLoaded で
+// 一度だけ行う。ここで同じテーマを重ねると全パネルの配色・配置が二度走る。
 document.addEventListener('DOMContentLoaded', () => {
-  // 親がMeldexならテーマ継承、単独起動ならlocalStorageから復元
-  if (window.parent !== window) {
-    inheritParentTheme();
-  } else {
-    loadThemeFromServer();
-  }
+  if (window.parent !== window) inheritParentTheme();
   // アイコン置換
   replaceIcons();
 });

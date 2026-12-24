@@ -98,7 +98,7 @@ function _addMenuRenameInput(menu, currentValue, onRename, opts) {
   inp.placeholder = placeholder;
   inp.addEventListener('keydown', (e) => {
     e.stopPropagation();
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       const newVal = inp.value.trim();
       if (typeof closeColHeaderMenu === 'function') closeColHeaderMenu();
@@ -340,6 +340,10 @@ function _makeDbGlobalSortMenuItems(dbPath, ctx) {
 }
 
 function showDbSortMenu(e, ctxOverride, dbPathOverride) {
+  // ツールバーのボタンからは、共通の呼び出しが末尾にクリックのイベントを付けて来る。それを表示の文脈として
+  // 扱わない（扱うと、フィードで並び替えた時にギャラリーとして描き直されていた）。
+  if (typeof Event !== 'undefined' && ctxOverride instanceof Event) ctxOverride = null;
+  if (typeof dbPathOverride !== 'string') dbPathOverride = '';
   closeColHeaderMenu();
   const ctx = ctxOverride || (typeof _dbPaneContextFromEvent === 'function'
     ? _dbPaneContextFromEvent(e?.target || e?.currentTarget, { dbPath: dbPathOverride || state.currentDbPath })

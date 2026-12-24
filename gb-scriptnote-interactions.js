@@ -167,7 +167,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (row && targetRow && row.parentNode === targetRow.parentNode) {
       if (dir === -1) row.parentNode.insertBefore(row, targetRow);
       else row.parentNode.insertBefore(row, targetRow.nextSibling);
-      this._updateGuttersFrom(Math.min(idx, targetIdx), { movedRowIds: [rowId, targetRowId] });
+      // 同じ役割・同じ空行判定なら、各位置のページ／コマ番号と表示条件は変わらない。
+      const other = this.doc.rows[idx];
+      const sameCounts = tmp.role === other.role && !!tmp.text === !!other.text;
+      this._updateGuttersFrom(Math.min(idx, targetIdx), {
+        movedRowIds: [rowId, targetRowId], onlyMoved: sameCounts,
+      });
       row.classList.add('sn2-swap-highlight');
       setTimeout(() => row.classList.remove('sn2-swap-highlight'), 400);
     } else {

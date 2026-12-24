@@ -558,7 +558,12 @@ function startEntityInlineRename(td, nameSpan, oldName, dbPath) {
     if (_dbInlineIsComposing(e)) return;
     if (_dbInlineConsumeImeBoundaryKey(e)) return;
     if (e.key === 'Enter') { e.preventDefault(); commit(); }
-    if (e.key === 'Escape') { committed = true; restoreNameLabel(); restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx); }
+    if (e.key === 'Escape') {
+      committed = true;
+      restoreNameLabel();
+      // 仮想表の先頭位置は名前の編集中にも変わる。開いた時の表示行番号を別の行に適用しない。
+      restoreActiveCellByRow(rowIdx, 'entity', 0, _renCtx, undefined, table?._dbVirtualRows ? td.parentElement : null);
+    }
     if (e.key === 'Tab') {
       e.preventDefault();
       // Tab: 確定して同じ行の次のセルへ（エントリ名列の位置に関わらず「最初のプロパティ列」へ）
@@ -618,7 +623,7 @@ function restoreActiveCellByProp(propName, ctxOverride) {
   }, 30);
 }
 
-function restoreActiveCellByRow(rowIdx, colIdx, _attempt, ctxOverride, _seqAtSchedule) {
+function restoreActiveCellByRow(rowIdx, colIdx, _attempt, ctxOverride, _seqAtSchedule, retainedRow) {
   // 予約した後に利用者が別のセルを選んだら戻さない（2026-11-22）。名前の入力を Esc で閉じてすぐ値のセルを選ぶと、
   // 遅れて来た戻しが選択を名前の列へ奪い、続けて打った Tab が名前の列から動いていた。
   const seqAtSchedule = _seqAtSchedule !== undefined ? _seqAtSchedule
@@ -630,6 +635,10 @@ function restoreActiveCellByRow(rowIdx, colIdx, _attempt, ctxOverride, _seqAtSch
     const table = _currentPivotTable(ctxOverride);
     if (!table) return;
     const dataRows = _currentPivotRows(ctxOverride);
+    if (retainedRow) {
+      rowIdx = dataRows.indexOf(retainedRow);
+      if (rowIdx < 0) return;
+    }
     // Step 2: チャンク分割中で目的の rowIdx がまだ生成されていない可能性。
     // 進行中なら最大 30 回 (約1.5秒) リトライ
     const ctx = ctxOverride || ((typeof _currentPaneState === 'function') ? _currentPaneState() : null);

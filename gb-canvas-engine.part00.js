@@ -25,7 +25,7 @@ const BD_MANAGED_FRONTMATTER_KEYS = new Set([
   'balloons', 'containers', 'links', 'linkTypes', 'linkIds', 'imageIds', 'transforms', 'canvasBg', 'style',
   'numbering', 'xmind', 'statusDefs', 'groups', 'cardStyles', 'lineStyles',
   'depthStyles', 'boardUi', 'connections', 'llmSemantics', 'tails', 'topicRefs',
-  'topicViewDocument',
+  'topicViewDocument', 'boardTextFormats',
 ]);
 
 function bdPreserveUnknownFrontmatter(fm) {
@@ -781,4 +781,276 @@ function bdReferenceIdsBeforeExport(state) {
   let timer = 0;
   const timeout = new Promise(resolve => { timer = setTimeout(() => resolve([]), BD_REF_EXPORT_WAIT_MS); });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+// プレーン本文を正本にする。装飾は同じ文字列内の UTF-16 半開区間だけを持ち、
+// HTML・CSS・イベント属性はファイルから取り込まない。
+const BD_TEXT_BLOCKS = new Set(['p', 'h1', 'h2', 'h3', 'ul', 'ol', 'callout']);
+const BD_TEXT_INLINE = new Set(['b', 'i', 'u', 's', 'a', 'color', 'bg']);
+
+function bdTextSafeValue(kind, value) {
+  if (typeof value !== 'string') return false;
+  if (kind === 'a') {
+    if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(value) || /[\s\u0000-\u001f\u007f-\u009f<>"'\\]/.test(value)) return false;
+    try { return !!new URL(value).protocol; } catch { return false; }
+  }
+  return /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(value)
+    || /^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(value);
+}
+
+function bdTextBoundary(text, offset) {
+  return !(/[\ud800-\udbff]/.test(text[offset - 1]) && /[\udc00-\udfff]/.test(text[offset]));
+}
+
+function bdValidTextFormat(format, text) {
+  if (format?.v !== 1 || !text || typeof text !== 'string' || format.text !== text
+      || !Array.isArray(format.runs) || !format.runs.length || format.runs.length > text.length * 8) return false;
+  const ends = new Map();
+  for (const run of format.runs) {
+    if (!Array.isArray(run)) return false;
+    const [start, end, kind, value] = run;
+    const block = BD_TEXT_BLOCKS.has(kind), slot = block ? 'block' : kind;
+    if (!block && !BD_TEXT_INLINE.has(kind)) return false;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start
+        || end > text.length || !bdTextBoundary(text, start) || !bdTextBoundary(text, end)
+        || start < (ends.get(slot) || 0)) return false;
+    if (block && ((start && text[start - 1] !== '\n') || (end < text.length && text[end] !== '\n'))) return false;
+    if (kind === 'a' || kind === 'color' || kind === 'bg') {
+      if (run.length !== 4 || !bdTextSafeValue(kind, value)) return false;
+    } else if (run.length !== 3) return false;
+    ends.set(slot, end);
+  }
+  return true;
+}
+
+// 検索時は元の本文で確定した全一致位置を使う。通常の本文変更では
+// 共通の先頭・末尾を調べるが、サロゲートペアの途中を境界にしない。
+function bdRebaseTextFormat(format, before, text, edits) {
+  if (!bdValidTextFormat(format, before) || !text) return null;
+  if (text === before) return format;
+  if (!edits) {
+    let start = 0, end = before.length, next = text.length;
+    while (start < end && before[start] === text[start]) start++;
+    if (!bdTextBoundary(before, start) || !bdTextBoundary(text, start)) start--;
+    while (end > start && next > start && before[end - 1] === text[next - 1]) { end--; next--; }
+    if (!bdTextBoundary(before, end) || !bdTextBoundary(text, next)) { end++; next++; }
+    edits = { starts: [start], removed: end - start, inserted: next - start };
+  }
+  const { starts, removed, inserted } = edits;
+  const delta = inserted - removed;
+  // 置換のたびに全文を作り直さず、元の各端点までの増減だけを集計する。
+  // 色やリンクの境界をまたぐ場合、置換文字には片側だけの装飾を引き継がない。
+  function translate(offset, left) {
+    let lo = 0, hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const end = starts[mid] + removed;
+      if (end < offset || (end === offset && (removed || left))) lo = mid + 1;
+      else hi = mid;
+    }
+    const start = starts[lo];
+    if (offset > start) return start + lo * delta + (left ? inserted : 0);
+    return offset + lo * delta;
+  }
+  const runs = [];
+  for (const [a, b, ...style] of format.runs) {
+    const left = translate(a, true), right = translate(b, false);
+    if (right <= left) continue;
+    if (BD_TEXT_BLOCKS.has(style[0]) && ((left && text[left - 1] !== '\n')
+        || (right < text.length && text[right] !== '\n'))) continue;
+    runs.push([left, right, ...style]);
+  }
+  const result = { v: 1, text, runs };
+  return bdValidTextFormat(result, text) ? result : null;
+}
+
+function bdReadTextEdit(editor) {
+  if (!editor.querySelector?.('b,strong,i,em,s,strike,del,u,a[href],font[color],[style],p,h1,h2,h3,ul,ol,.callout-block')) {
+    return { text: editor.innerText.trim(), format: null };
+  }
+  let raw = '', afterBlock = false;
+  const spans = [], styles = new Map();
+  function append(value) {
+    if (!value) return;
+    if (afterBlock && raw && !raw.endsWith('\n')) raw += '\n';
+    afterBlock = false;
+    const from = raw.length;
+    raw += value;
+    if (styles.size) spans.push([from, raw.length, new Map(styles)]);
+  }
+  function visit(el) {
+    if (el.nodeType === 3) { append(el.nodeValue); return; }
+    if (el.nodeType !== 1) return;
+    const tag = el.localName;
+    if (tag === 'br') {
+      if (el.parentElement !== editor && el.parentElement?.childNodes.length === 1 && afterBlock) {
+        if (raw && !raw.endsWith('\n')) raw += '\n';
+        // <li><br></li> のような空段落も、前後と同じブロックなら連結する。
+        if (styles.has('block')) spans.push([raw.length, raw.length, new Map([['block', styles.get('block')]])]);
+        raw += '\n';
+        afterBlock = false;
+      } else append('\n');
+      return;
+    }
+    if (['script', 'style', 'template', 'noscript'].includes(tag)) return;
+    const block = el.classList.contains('callout-block') ? 'callout'
+      : tag === 'li' ? (el.parentElement?.localName === 'ol' ? 'ol' : 'ul')
+      : ['p', 'h1', 'h2', 'h3'].includes(tag) ? tag : '';
+    const boundary = !!block || tag === 'div';
+    if (boundary) afterBlock = true;
+    const saved = new Map(styles);
+    if (block && !styles.has('block')) styles.set('block', block);
+    const css = el.style;
+    if (tag === 'b' || tag === 'strong' || css.fontWeight === 'bold' || Number(css.fontWeight) >= 600) styles.set('b', true);
+    if (tag === 'i' || tag === 'em' || css.fontStyle === 'italic') styles.set('i', true);
+    const decoration = css.textDecorationLine || css.textDecoration || '';
+    if (tag === 'u' || decoration.includes('underline')) styles.set('u', true);
+    if (['s', 'strike', 'del'].includes(tag) || decoration.includes('line-through')) styles.set('s', true);
+    const color = css.color || (tag === 'font' && el.getAttribute('color'));
+    if (color && bdTextSafeValue('color', color)) styles.set('color', color);
+    if (css.backgroundColor && bdTextSafeValue('bg', css.backgroundColor)) styles.set('bg', css.backgroundColor);
+    if (tag === 'a' && bdTextSafeValue('a', el.getAttribute('href'))) styles.set('a', el.getAttribute('href'));
+    for (const child of el.childNodes) visit(child);
+    styles.clear();
+    saved.forEach((value, key) => styles.set(key, value));
+    if (boundary) afterBlock = true;
+  }
+  for (const child of editor.childNodes) visit(child);
+  const text = raw.trim(), offset = raw.length - raw.trimStart().length;
+  const runs = [], last = new Map();
+  let pendingBlock = null;
+  for (const [a, b, traits] of spans) {
+    const start = Math.max(0, a - offset);
+    for (const [slot, value] of traits) {
+      const kind = slot === 'block' ? value : slot;
+      let end = Math.min(text.length, b - offset);
+      const previous = last.get(kind);
+      // 末尾の br は次の段落との境界。区切りを次の段落の先頭まで延ばさない。
+      if (slot === 'block' && text[end - 1] === '\n' && text[end] !== '\n') end--;
+      const sameBlock = slot === 'block' && previous && previous[1] + 1 === start
+        && text[start - 1] === '\n';
+      // 先頭の空段落は同種の本文が直後に続いた場合だけ、その区間に含める。
+      // 通常の空行や別種の段落をまたがず、空行だけの区間は生成しない。
+      const followsEmpty = slot === 'block' && pendingBlock?.kind === kind && pendingBlock.next === start;
+      const from = followsEmpty ? pendingBlock.start : start;
+      if (slot === 'block' && start === end && text[start] === '\n' && !sameBlock) {
+        pendingBlock = { kind, start: from, next: start + 1 };
+        continue;
+      }
+      if (slot === 'block') pendingBlock = null;
+      if (start >= end && !(sameBlock && start === end && text[start] === '\n')) continue;
+      if (previous && (previous[1] === start || sameBlock)
+          && (previous[3] ?? true) === (slot === 'block' ? true : value)) {
+        previous[1] = end;
+      } else {
+        const run = value === true || slot === 'block' ? [from, end, kind] : [start, end, kind, value];
+        runs.push(run);
+        last.set(kind, run);
+      }
+    }
+  }
+  const format = { v: 1, text, runs };
+  return { text, format: bdValidTextFormat(format, text) ? format : null };
+}
+
+function bdFormattedTextHtml(node, options = {}) {
+  const format = node?.textFormat;
+  if (!format || !bdValidTextFormat(format, node.text)) return null;
+  const escape = globalThis.MeldexEscape?.html;
+  if (!escape) return null;
+  const source = options.firstLineOnly ? node.text.split('\n', 1)[0] : node.text;
+  if (!source) return null;
+  const starts = new Map(), stops = new Map(), ranges = new Set([0, source.length]);
+  const at = (map, pos, key, value) => {
+    ranges.add(pos);
+    if (!map.has(pos)) map.set(pos, new Map());
+    map.get(pos).set(key, value);
+  };
+  const add = (a, b, key, value) => {
+    if (a >= source.length) return;
+    at(starts, a, key, value);
+    at(stops, Math.min(b, source.length), key, null);
+  };
+  let blocks = false;
+  for (const [start, end, kind, value] of format.runs) {
+    if (BD_TEXT_BLOCKS.has(kind)) {
+      blocks = true;
+      add(start, end, 'block', kind);
+    } else add(start, end, kind, value || true);
+  }
+  if (options.query && typeof _bdFindOccurrences === 'function') {
+    _bdFindOccurrences(source, options.query).forEach((pos, index) => {
+      add(pos, pos + options.query.length, 'mark', index);
+    });
+  }
+  if (blocks || options.accent) {
+    for (let i = source.indexOf('\n'); i >= 0; i = source.indexOf('\n', i + 1)) {
+      ranges.add(i);
+      ranges.add(i + 1);
+    }
+  }
+  const points = [...ranges].sort((a,b) => a - b);
+  const active = new Map();
+  let html = '', line = '', block = '', list = '', first = true, mark = null;
+  const closeMark = () => {
+    if (mark !== null) line += '</mark>';
+    mark = null;
+  };
+  function flush(last) {
+    closeMark();
+    if (first && options.prefix) line = escape(options.prefix) + line;
+    const group = block === 'ul' || block === 'ol' ? block : '';
+    if (block && !line) line = '<br>';
+    if (group && first && options.accent) {
+      line = '<' + group + '><li>' + line + '</li></' + group + '>';
+    } else if (list !== group) {
+      if (list) html += '</' + list + '>';
+      if (group) html += '<' + group + '>';
+      list = group;
+    }
+    if (group) {
+      if (list) line = '<li>' + line + '</li>';
+    }
+    else if (block === 'callout') line = '<div class="callout-block">' + line + '</div>';
+    else if (block) line = '<' + block + '>' + line + '</' + block + '>';
+    else if (blocks) line = '<div>' + (line || '<br>') + '</div>';
+    if (options.accent) {
+      html += first ? '<span class="bd-text-title">' + line + '</span>' : line;
+      if (first && !last) html += '<span class="bd-text-body">';
+      else if (!last && !blocks) html += '<br>';
+    } else html += line + (!last && !blocks ? '<br>' : '');
+    if (last && list) html += '</' + list + '>';
+    if (last && options.accent && !first) html += '</span>';
+    line = block = '';
+    first = false;
+  }
+  for (let j = 0; j < points.length - 1; j++) {
+    const pos = points[j];
+    // 改行位置で終わるブロックの末尾の空行も、閉じる前の書式で描画する。
+    const endingBlock = active.get('block');
+    stops.get(pos)?.forEach((_, key) => active.delete(key));
+    starts.get(pos)?.forEach((value, key) => active.set(key, value));
+    if ((blocks || options.accent) && source[pos] === '\n') {
+      if (!line) block = active.get('block') || endingBlock || '';
+      flush(false);
+      continue;
+    }
+    block = active.get('block') || '';
+    const match = active.get('mark') ?? null;
+    if (match !== mark) {
+      closeMark();
+      mark = match;
+      if (match !== null) line += '<mark class="bd-find-hl' + (match === options.occurrence ? ' bd-find-hl-current' : '') + '">';
+    }
+    let segment = escape(source.slice(pos, points[j + 1])).replace(/\n/g, '<br>');
+    for (const tag of ['b', 'i', 'u', 's']) {
+      if (active.has(tag)) segment = '<' + tag + '>' + segment + '</' + tag + '>';
+    }
+    if (active.has('color')) segment = '<span style="color:' + active.get('color') + '">' + segment + '</span>';
+    if (active.has('bg')) segment = '<span style="background-color:' + active.get('bg') + '">' + segment + '</span>';
+    if (active.has('a')) segment = '<a href="' + escape(active.get('a')) + '" rel="noopener noreferrer">' + segment + '</a>';
+    line += segment;
+  }
+  flush(true);
+  return html;
 }

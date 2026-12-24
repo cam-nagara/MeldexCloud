@@ -234,7 +234,7 @@
     throw lastError || new Error('ファイルを取得できませんでした: ' + relativePath);
   }
 
-  async function providerResponse(url) {
+  async function providerResponse(url, method) {
     const provider = window.MeldexStorageAdapter?.getProvider?.();
     if (!provider) throw new Error('ブラウザの保存先が未初期化です');
     const relativePath = String(url.searchParams.get('path') || '').replace(/^\/+/, '');
@@ -273,7 +273,8 @@
         return new Response('', { status: 404 });
       }
     }
-    if (url.pathname.endsWith('/file-meta')) {
+    // 評価・メモの保存は通常の書き込み経路へ渡す。ファイルの情報を読んだだけで成功を返さない。
+    if (url.pathname.endsWith('/file-meta') && /^(GET|HEAD)$/i.test(method)) {
       for (const candidate of _mediaPathCandidates(relativePath)) {
         const stat = await provider.statPath(candidate).catch(() => null);
         if (stat) {
@@ -954,9 +955,9 @@
         return await canvasExportResponse(url, method, init);
       }
       if(isFolderExport)return await folderExportResponse(url,init?.method||(input instanceof Request?input.method:'GET'),init);
-      const rawResponse = await providerResponse(url);
-      if (rawResponse) return rawResponse;
       const method = init?.method || (input instanceof Request ? input.method : 'GET');
+      const rawResponse = await providerResponse(url, method);
+      if (rawResponse) return rawResponse;
       const body = await readRequestBody(input, init);
       const apiPath = apiRequestPath(url);
       const apiUrl = new URL('http://local' + apiPath);

@@ -211,11 +211,13 @@
   document.addEventListener('wheel', _onWheel, { capture: true, passive: false });
 
   // HTML5 DnD の自動追従
-  document.addEventListener('dragover', (e) => {
+  const trackHtml5Drag = e => {
     if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
     const target = e.isTrusted && e.target instanceof Element ? e.target : null;
     _ensureSession('html5', e.clientX, e.clientY, target);
-  }, true);
+  };
+  if (typeof MeldexDnD !== 'undefined' && MeldexDnD.onDragOverCapture) MeldexDnD.onDragOverCapture(trackHtml5Drag);
+  else document.addEventListener('dragover', trackHtml5Drag, true);
   const _endHtml5 = () => { if (_session?.kind === 'html5') _endSession(); };
   document.addEventListener('drop', _endHtml5, true);
   document.addEventListener('dragend', _endHtml5, true);

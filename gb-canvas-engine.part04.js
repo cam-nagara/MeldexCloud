@@ -112,6 +112,7 @@ function _bdBuildSnapshotObject(cloneRecords) {
   };
   const maybeClone = val => (cloneRecords ? _bdFastCloneDeepValue(val) : val);
   return {
+    historyPath: bd.path,
     nodes: mapList(bd.nodes),
     connections: mapList(bd.connections),
     groups: mapList(bd.groups),
@@ -233,9 +234,10 @@ function bdPushUndo(label) {
   if (_bdHasCommonHistory()) {
     const snap = _bdCaptureHistorySnapshot();
     historyPush(label || 'ボード編集', () => {
-      _bdApplySnapshot(_bdMaterializeHistorySnapshot(snap));
-      if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-common');
-      else if (typeof bdRender === 'function') bdRender();
+      if (_bdApplySnapshot(_bdMaterializeHistorySnapshot(snap), true) !== true) {
+        if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-common');
+        else if (typeof bdRender === 'function') bdRender();
+      }
       if (typeof bdDirty === 'function') bdDirty();
     }, null, _bdHistoryScope());
   } else {
@@ -252,7 +254,28 @@ function bdClearUndoStacks(path) {
   _bdUndoStack.length = 0; _bdRedoStack.length = 0;
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
 }
-function _bdApplySnapshot(rawSnap) {
+function _bdRestoreSnapshotSelection(s) {
+  bd.editing = null;
+  // 課題10-2: 選択集合をスナップショットから復元する。現存しなくなった (削除された等) IDは
+  // 除外する。旧スナップショット (selectedNodeIds 未保存) を undo/redo する場合は空扱いで
+  // 従来どおり全解除になる。
+  // 少数選択の復元で全カード分の一時配列・Setを作らない。選択順は履歴の順を保つ。
+  const selected = Array.isArray(s.selectedNodeIds) ? s.selectedNodeIds : [];
+  if (selected.length <= 4) {
+    bd.selected = new Set(selected.filter(id => bd.nodes.some(n => n.id === id)));
+  } else {
+    const existing = new Set(bd.nodes.map(n => n.id));
+    bd.selected = new Set(selected.filter(id => existing.has(id)));
+  }
+  bdEnsureConnectionRuntime(bd.connections);
+  if (typeof bdSetConnectionSelection === 'function') {
+    bdSetConnectionSelection(Array.isArray(s.selectedConnIds) ? s.selectedConnIds : []);
+  } else {
+    bdClearConnectionSelection();
+  }
+}
+
+function _bdApplySnapshot(rawSnap, renderHistory = false) {
   const s = (typeof rawSnap === 'string') ? JSON.parse(rawSnap) : rawSnap;
   // 課題8: undo/redo は bd.nodes を丸ごと差し替えるため、編集中のカードがあると
   // contentEditable 側にしか無い未確定のキー入力が確定される機会もないまま消える。
@@ -260,10 +283,27 @@ function _bdApplySnapshot(rawSnap) {
   // _bdCommitActiveBoardTextEditBeforeFind と同型のガード）。
   if (bd.editing && typeof bdFinishEdit === 'function') bdFinishEdit();
   const previousNodes = bd.nodes;
-  bd.nodes = s.nodes; bd.connections = s.connections; bd.groups = s.groups || [];
+  const plan = renderHistory && typeof bdPlanHistoryRender === 'function' ? bdPlanHistoryRender(s) : null;
+  if (plan) {
+    bd.nodes = plan.cards.items.map(node => {
+      if (!plan.moved.has(node.id)) return node;
+      const live = plan.cards.old.get(node.id);
+      live.x = node.x;
+      live.y = node.y;
+      return live;
+    });
+    bd.connections = plan.lines.items;
+  } else {
+    bd.nodes = s.nodes; bd.connections = s.connections; bd.groups = s.groups || [];
+  }
   if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
+  if (renderHistory && typeof bdPruneMissingHistoryUpdates === 'function') bdPruneMissingHistoryUpdates();
   if (typeof bdRestoreSnapshotNodeTextWrites === 'function') {
     bdRestoreSnapshotNodeTextWrites(previousNodes, bd.nodes);
+  }
+  if (plan) {
+    _bdRestoreSnapshotSelection(s);
+    return bdRenderHistoryChanges(plan);
   }
   if (s.topicViewDocument !== undefined) bd.topicViewDocument = s.topicViewDocument;
   if (s.activeBoardViewId !== undefined) bd.activeBoardViewId = s.activeBoardViewId || '';
@@ -302,36 +342,26 @@ function _bdApplySnapshot(rawSnap) {
   if (s._fileStyle !== undefined) bd._fileStyle = s._fileStyle || null;
   else if (s._fileTheme !== undefined) bd._fileStyle = s._fileTheme || null;
   if (typeof bdLoadBoardBackgroundFromStyle === 'function') bdLoadBoardBackgroundFromStyle();
-  const canvasEl = document.getElementById('bd-canvas');
-  if (typeof bdApplyBoardFileStyleAndTheme === 'function') {
+  const canvasEl = typeof document !== 'undefined' && document.getElementById('bd-canvas');
+  if (typeof document !== 'undefined' && typeof bdApplyBoardFileStyleAndTheme === 'function') {
     bdApplyBoardFileStyleAndTheme(canvasEl, document.getElementById('bd-world'));
   } else if (canvasEl) {
     if (typeof bdApplyCanvasBackground === 'function') bdApplyCanvasBackground(canvasEl);
     else canvasEl.style.background = bd._bgColor || '';
   }
-  bd.editing = null;
-  // 課題10-2: 選択集合をスナップショットから復元する。現存しなくなった (削除された等) IDは
-  // 除外する。旧スナップショット (selectedNodeIds 未保存) を undo/redo する場合は空扱いで
-  // 従来どおり全解除になる。
-  const existingNodeIds = new Set(bd.nodes.map(n => n.id));
-  const restoredNodeIds = Array.isArray(s.selectedNodeIds) ? s.selectedNodeIds.filter(id => existingNodeIds.has(id)) : [];
-  bd.selected = new Set(restoredNodeIds);
-  bdEnsureConnectionRuntime(bd.connections);
-  if (typeof bdSetConnectionSelection === 'function') {
-    bdSetConnectionSelection(Array.isArray(s.selectedConnIds) ? s.selectedConnIds : []);
-  } else {
-    bdClearConnectionSelection();
-  }
+  _bdRestoreSnapshotSelection(s);
   if (typeof MeldexBoardTopicIntegration !== 'undefined' && bd.topicViewDocument) {
     MeldexBoardTopicIntegration.teardownMixedSheetView(bd);
     MeldexBoardTopicIntegration.mountToolbar(bd);
   }
-  const depthPanel = document.getElementById('detail-tab-board-depth-style');
+  const depthPanel = typeof document !== 'undefined' && document.getElementById('detail-tab-board-depth-style');
   if (depthPanel?.childElementCount && typeof _bdRenderDepthStyleInPanel === 'function') {
-    _bdRenderDepthStyleInPanel(depthPanel, typeof _bdLastDepthEditIndex !== 'undefined' ? _bdLastDepthEditIndex : 0);
+    // 非表示時は通常の選択変更と同様、タブを開く処理で最新の内容を同期する。
+    if (renderHistory && depthPanel.hidden) depthPanel._bdDepthSelectionRefreshPending = true;
+    else _bdRenderDepthStyleInPanel(depthPanel, typeof _bdLastDepthEditIndex !== 'undefined' ? _bdLastDepthEditIndex : 0);
   }
   if (typeof bdTransform === 'function') bdTransform();
-  if (document.querySelector('.gb-tool-file-theme [data-file-theme-panel="board"]')
+  if (typeof document !== 'undefined' && document.querySelector('.gb-tool-file-theme [data-file-theme-panel="board"]')
     && typeof _fsRefreshThemePanels === 'function') _fsRefreshThemePanels('board');
 }
 async function _bdReplayLocalTitleCommand(from, to, kind) {
@@ -359,9 +389,10 @@ function bdUndo() {
     return _bdReplayLocalTitleCommand(_bdUndoStack, _bdRedoStack, 'undo');
   }
   _bdRedoStack.push(_bdCaptureHistorySnapshot());
-  _bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdUndoStack.pop()));
-  if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-local');
-  else bdRender();
+  if (_bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdUndoStack.pop()), true) !== true) {
+    if (typeof bdRunFullRender === 'function') bdRunFullRender('history-undo-local');
+    else bdRender();
+  }
   bdDirty();
   showStatus('\u5143\u306b\u623b\u3057\u307e\u3057\u305f');
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
@@ -373,9 +404,10 @@ function bdRedo() {
     return _bdReplayLocalTitleCommand(_bdRedoStack, _bdUndoStack, 'redo');
   }
   _bdUndoStack.push(_bdCaptureHistorySnapshot());
-  _bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdRedoStack.pop()));
-  if (typeof bdRunFullRender === 'function') bdRunFullRender('history-redo-local');
-  else bdRender();
+  if (_bdApplySnapshot(_bdMaterializeHistorySnapshot(_bdRedoStack.pop()), true) !== true) {
+    if (typeof bdRunFullRender === 'function') bdRunFullRender('history-redo-local');
+    else bdRender();
+  }
   bdDirty();
   showStatus('\u3084\u308a\u76f4\u3057\u307e\u3057\u305f');
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
@@ -383,7 +415,16 @@ function bdRedo() {
 
 function bdIsCurrentBoardOpenRequest(path) {
   if (typeof state === 'undefined') return true;
-  if (state.view && state.view !== 'board') return false;
+  if (state.view && state.view !== 'board') {
+    // メインのノートが表示状態を戻しても、サブパネル自身の読込は継続する。
+    // タブの交換・閉鎖、共有キャンバスの所有者交代後には古い応答を適用しない。
+    const owner = typeof CanvasComponent !== 'undefined' && CanvasComponent._runtimeOwner;
+    const pane = owner && typeof GBLayout !== 'undefined' && GBLayout.paneMap?.[owner.paneId];
+    const tab = pane?.node?.tabs?.[pane.node.activeTabIndex];
+    if (pane?.surface !== 'subpanel' || !owner.el?.isConnected || !path
+        || tab?.id !== owner.tabId || tab.type !== 'board' || tab.path !== path
+        || owner.state?.boardPath !== path) return false;
+  }
   const currentPath = typeof _bdNormalizePathForGuard === 'function'
     ? _bdNormalizePathForGuard(state.currentBoardPath || '')
     : String(state.currentBoardPath || '').replace(/\\/g, '/');
@@ -464,7 +505,8 @@ async function bdOpenBoard(label, path, opts) {
   const prevPath = rollback.path || '';
   const prevLoadedBoardPath = rollback.loadedBoardPath || '';
   const prevDump = rollback.dump || null;
-  bdClearUndoStacks();
+  // For a staged native open keep A's undo history intact until the host commits B.
+  if (!openOpts.commitSelection) bdClearUndoStacks();
   bd._historyScope = '';
   bd.selected = new Set();
   if (typeof bdCancelLinkedSelectionPreview === 'function') bdCancelLinkedSelectionPreview();
@@ -504,11 +546,14 @@ async function bdOpenBoard(label, path, opts) {
   bdTransform();
   try {
     const data = await _bdAwaitWithTimeout(
-      apiFetch('/file?path=' + encodeURIComponent(nextPath)),
+      openOpts.preloadedBoard || apiFetch('/file?path=' + encodeURIComponent(nextPath)),
       BD_BOARD_OPEN_IO_TIMEOUT_MS,
       'ボードファイル読み込み'
     );
     if (bd._openSeq !== openSeq || !bdIsCurrentBoardOpenRequest(nextPath)) return false;
+    if (openOpts.isDestinationCurrent && !openOpts.isDestinationCurrent()) {
+      throw new Error('ボードの読込中に保存先が変わりました');
+    }
     // 読込応答のasset/provider IDを文書キーへ束縛し、移動・改名の前後で
     // single-flight/競合世代が別文書として分裂しないようにする。
     if (coordinator) {
@@ -552,7 +597,7 @@ async function bdOpenBoard(label, path, opts) {
     // フェーズ3-3: 読み込み直後のパスで取り消し履歴スコープを確定させる
     // （読み込み前に呼んだ bdClearUndoStacks() は「切替前のボード」のスコープを掃除するだけ
     //  なので、ここで新パスのスコープも明示的に掃除し、履歴パネルのアクティブスコープを合わせる）。
-    if (typeof bdClearUndoStacks === 'function') bdClearUndoStacks(nextPath);
+    if (!openOpts.commitSelection && typeof bdClearUndoStacks === 'function') bdClearUndoStacks(nextPath);
     if (typeof historySetScope === 'function') {
       historySetScope(typeof _bdHistoryScope === 'function' ? _bdHistoryScope(nextPath) : ('board:' + String(nextPath || '').replace(/\\/g, '/')));
     }
@@ -616,6 +661,12 @@ async function bdOpenBoard(label, path, opts) {
     bd._showShadow = !!parsed.boardUi?.showShadow;
     bd._textRotateOnLine = !!parsed.boardUi?.textRotateOnLine;
     if (typeof bdEnsureBoardUiState === 'function') bdEnsureBoardUiState();
+    // 同一ボードの再読込では、直後の全描画で破棄する旧カードを先に外す。
+    // テーマ変更後の CSS 計測に旧 DOM を巻き込まない。仮想表示と編集中は対象外。
+    if (prevLoadedBoardPath === nextPath && !bd.editing && typeof bdIsMassiveBoardActive === 'function'
+        && !bdIsMassiveBoardActive() && typeof bdGetRenderableNodesContainer === 'function') {
+      bdGetRenderableNodesContainer()?.replaceChildren();
+    }
     // テーマ適用: クリア → ファイルテーマ
     bd._fileStyle = parsed.fileTheme || null;
     if (typeof clearFileStyleForPanel === 'function') clearFileStyleForPanel('bd-canvas');
@@ -669,7 +720,7 @@ async function bdOpenBoard(label, path, opts) {
       bd.nodes.forEach(n => { if (n._autoStyle) bdApplyAutoStyle(n.id); });
     }
     if (typeof bdRunFullRender === 'function') bdRunFullRender('board-open');
-    else bdRender();
+    else bdRender({ boardOpen: true });
     if (typeof bdSyncBoardUi === 'function') bdSyncBoardUi(true);
     if (typeof MeldexBoardTopicIntegration !== 'undefined') MeldexBoardTopicIntegration.mountToolbar(bd);
     // ノードが多い場合のみフィット（少ない場合はズーム100%で表示）
@@ -686,6 +737,15 @@ async function bdOpenBoard(label, path, opts) {
       // 再起動/再読込を跨いだ保留競合は、本文を自動送信せず非モーダル導線だけ復元する。
       _bdShowConflictPending(documentKeyAtOpen, nextPath);
     }
+    // A native selection stays provisional until parsing and rendering succeed.
+    if (openOpts.commitSelection) {
+      if (!isCurrentOpenRequest() || bd.dirty) throw new Error('ボードの切替を中止しました');
+      await openOpts.commitSelection();
+      bdClearUndoStacks(prevPath);
+      if (nextPath !== prevPath) bdClearUndoStacks(nextPath);
+    }
+    if (window.BoardStandaloneFS?._cloudAdapterInstalled) bd._cloudProviderId = String(data.provider_id || '');
+    if (data.board_file_revision) bd._nativeFileRevision = data.board_file_revision;
     _bdPendingOpenRollback = null;
     // M-026: 描いた後に、リンク・画像カードの番号を裏で確かめる（開いただけではファイルを書かない）。
     if (typeof bdReferenceIdsAfterOpen === 'function') {
@@ -761,7 +821,7 @@ function bdLoadState(dump) {
   // 既存プロパティを落とし、dump で作られた set のみにする
   for (const k of Object.keys(bd)) delete bd[k];
   for (const [k, v] of Object.entries(dump.bd)) {
-    if (k === 'selected' || k === 'selectedConnIds') {
+    if (k === 'selected' || k === 'selectedConnIds' || k === '_lastSavedNodeIds') {
       bd[k] = new Set(Array.isArray(v) ? v : []);
     } else {
       bd[k] = v;

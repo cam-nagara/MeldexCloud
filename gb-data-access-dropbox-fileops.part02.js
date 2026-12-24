@@ -507,6 +507,9 @@
       const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
       const fileName = _validateItemName(rawName || 'file', 'filename');
       const isImage = /\.(?:apng|jpe?g|png|webp)$/i.test(fileName);
+      // 取り込み（ドロップ・貼り付け）でも、シートの直下へトピック以外を作らない。書き込む前に断る。
+      // ノートやボードへ埋め込む画像は共有の置き場（Meldexファイル）へ入るので対象外（確認の通信を足さない。本体と同じ）。
+      if (!embeddedSources.has(String(body?.source || '')) && targetDir) await _rejectNonEntryIntoSheet(provider, targetDir, fileName, false);
       const reservations = uploadNameReservations.get(provider) || new Set();
       uploadNameReservations.set(provider, reservations);
       const createOnlyUpload = binaryUpload && typeof provider.uploadBytesConditional === 'function';
@@ -694,6 +697,12 @@
     if (pathname === '/backlinks' && method === 'GET' && url.searchParams.get('target')) {
       const provider = await _requirePwaProvider('read');
       return _queryBacklinks(provider, url.searchParams.get('target') || '');
+    }
+
+    if (pathname === '/backlinks/query' && method === 'POST') {
+      if (!Array.isArray(body?.targets)) throw Object.assign(new Error('参照先の一覧が必要です'), { status: 400 });
+      const provider = await _requirePwaProvider('read');
+      return _queryBacklinks(provider, '', body, onBacklinkProgress);
     }
 
     if (pathname === '/backlinks/rebuild' && method === 'POST') return { ok: true, mode: 'live-scan' };
@@ -985,32 +994,3 @@
       const provider = await _requirePwaProvider('read');
       return _buildCloudVersionTimeline(provider, url);
     }
-    if (pathname === '/version/restore' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _restoreFileVersion(provider, body?.path || '', body?.version || '', body || {});
-    }
-    if (pathname === '/version/delete' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _deleteFileVersion(provider, body?.path || '', body?.version || '');
-    }
-    if (pathname === '/version/undelete' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      return _undeleteFileVersion(provider, body?.path || '', body?.token || '');
-    }
-    if (/^\/cal(\/|$)/.test(pathname)) {
-      if (method === 'GET') {
-        if (pathname === '/cal/sync/status') return { enabled: false, configured: false, unsupported: true };
-        return [];
-      }
-      return _phaseUnsupported('カレンダー', 'Phase 3');
-    }
-    if (/^\/calendar-db(\/|$)/.test(pathname)) {
-      if (method === 'GET') return [];
-      return _phaseUnsupported('カレンダー', 'Phase 3');
-    }
-    if (/^\/chat\/(list|search)/.test(pathname) && method === 'GET') return [];
-    if (pathname === '/chat/load' && method === 'GET') return { messages: [], title: '', unsupported: true };
-    if (pathname === '/chat/save' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
-    if (pathname === '/chat/stream' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
-    if (/^\/collab\/(rooms|messages)/.test(pathname) && method === 'GET') return [];
-    if (/^\/collab\//.test(pathname)) return _phaseUnsupported('チャット', 'Phase 3');

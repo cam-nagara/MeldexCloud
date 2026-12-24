@@ -1551,6 +1551,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       this._showCellStylePopup(anchorEl, chara, colId, panelContainer, options);
     };
     const cellStylePopup = openFormatPopup(anchorEl, {
+      deferFontCatalog: true,
       values,
       fields,
       verticalWriting: this.doc.editor?.viewMode === 'vertical',

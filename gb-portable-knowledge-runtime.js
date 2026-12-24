@@ -23,10 +23,13 @@
   const systemStorage = () => global.MeldexSystemStorage;
   const managementResolver = () => global.MeldexDropboxManagementRootResolver;
   let initialized = false;
+  let awaitingFirstScreen = false;
   let initializing = null;
   let activeSync = null;
   let scheduledTimer = 0;
   let backgroundRetryAt = 0;
+  let reconnectPending = false;
+  let scanGeneration = 0;
   let worker = null;
   let workerSequence = 0;
   const workerRequests = new Map();
@@ -498,14 +501,18 @@
     // 保存やチャット検索が走行中の索引更新と重なった場合、現在処理だけを返すと
     // 直後の変更が次の定期実行まで残る。完了後にもう一度差分を確認する。
     if (activeSync) return activeSync.then(() => syncNow(options));
+    if (options.scan !== false) scanGeneration++;
     activeSync = (async () => {
       await _setJob('running');
       const provider = await _provider();
       if (!provider) throw new Error('保存先を開けません');
       await provider.restoreWorkspace?.();
       const dropboxMode = _runtimeMode() === 'dropbox';
+      const generation = publicationGeneration;
       const adapter = dropboxMode ? await _managementAdapter(provider) : null;
       const imported = await _importPortable(provider, adapter);
+      // フォーカス・再表示・モード切替が起動タイマーを置き換えても同じ端末一覧を取り込む。
+      if (dropboxMode && generation === publicationGeneration) initialized = true;
       let scan = null;
       let published = { published: 0, readonly: dropboxMode };
       if (options.scan !== false) {
@@ -540,15 +547,29 @@
 
   function schedule(reason = 'scheduled', delay = EDIT_DEBOUNCE_MS) {
     if (!isAvailable()) return;
+    // 明示的な検索・同期は直接実行し、予約分は初回表示後にまとめる。
+    if (awaitingFirstScreen) return;
     if ((reason === 'focus' || reason === 'visible' || reason === 'periodic') && typeof document !== 'undefined' && document.hidden) return;
-    if ((reason === 'focus' || reason === 'visible') && lastCompletedSyncAt && (Date.now() - lastCompletedSyncAt) < FOCUS_COOLDOWN_MS) return;
+    if (reason === 'online') reconnectPending = true;
+    if (!reconnectPending && (reason === 'focus' || reason === 'visible') && lastCompletedSyncAt && (Date.now() - lastCompletedSyncAt) < FOCUS_COOLDOWN_MS) return;
+    // 検索後の予約より新しい走査が始まっていれば、その検索のために再走査しない。
+    const generation = scanGeneration;
+    const superseded = () => reason === 'chat-query' && generation !== scanGeneration;
     clearTimeout(scheduledTimer);
     scheduledTimer = setTimeout(() => {
       if (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) return;
-      // Focus/visibility/chat events must not immediately repeat a failed
-      // background scan. Explicit syncNow/rebuild can still retry at once.
-      if (Date.now() < backgroundRetryAt) return schedule('retry', backgroundRetryAt - Date.now());
-      const run = () => syncNow({ reason }).catch(error => console.warn('[MeldexPortableKnowledge]', error));
+      if (superseded()) return;
+      // 復帰は一度だけ即時再試行する。非表示中は次に表示されるまで保留する。
+      if (!reconnectPending && Date.now() < backgroundRetryAt) return schedule('retry', backgroundRetryAt - Date.now());
+      // 起動時は他端末の索引を取り込む。ローカル文書の走査・発行は編集、検索、
+      // 定期同期、明示同期で行い、保存先を開いただけで全件を送信しない。
+      const importOnly = _runtimeMode() === 'dropbox' && (reason === 'startup' || reason === 'mode-change'
+        || (!initialized && ['focus', 'visible', 'online'].includes(reason)));
+      const run = () => {
+        if (superseded()) return;
+        reconnectPending = false;
+        return syncNow({ reason, scan: !importOnly }).catch(error => console.warn('[MeldexPortableKnowledge]', error));
+      };
       if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 5000 });
       else run();
     }, Math.max(0, Number(delay) || 0));
@@ -637,7 +658,9 @@
   }
 
   async function coverage() {
-    await initialize();
+    // 状態欄の初期描画は端末内の件数だけを使う。起動後の取込通知で再描画する。
+    // 検索・同期の明示要求は従来どおり初画面を待たずに実行する。
+    if (!waitingForStartupScreen()) await initialize();
     return store().coverage();
   }
 
@@ -669,6 +692,7 @@
     _invalidatePublication();
     lastCompletedSyncAt = 0;
     initialized = false;
+    reconnectPending = false;
     schedule('mode-change', 500);
   });
   global.addEventListener?.('meldex:dropbox-auth-session-changed', () => {
@@ -700,6 +724,22 @@
     rebuild,
   });
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => initialize().catch(() => {}), { once: true });
-  else initialize().catch(() => {});
+  function waitingForStartupScreen() {
+    return !global._meldexStartupReady && _runtimeMode() === 'dropbox'
+      && (global.document?.readyState === 'loading' || !!global.document?.getElementById?.('gb-splash'));
+  }
+
+  function startBackgroundImport() {
+    if (waitingForStartupScreen()) {
+      awaitingFirstScreen = true;
+      // syncNow 自体が端末一覧を取り込む。画面表示の直後と起動時同期で二度読まない。
+      // 検索などが明示的に呼ぶ initialize() は画面の準備やタイマーを待たない。
+      global.addEventListener('meldex-startup-ready', () => {
+        awaitingFirstScreen = false;
+        schedule('startup', 1200);
+      }, { once: true });
+    } else initialize().catch(() => {});
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startBackgroundImport, { once: true });
+  else startBackgroundImport();
 })(window);

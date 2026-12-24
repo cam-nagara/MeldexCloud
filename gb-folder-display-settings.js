@@ -10,9 +10,9 @@
 (function (global) {
   'use strict';
   const LAYOUTS = ['grid', 'waterfall', 'hflow', 'vflow', 'list', 'list-small'];
-  const BOOL_KEYS = ['showThumb', 'showName', 'showSize', 'showDate', 'showType', 'showDimensions', 'showRating', 'showTags'];
+  const BOOL_KEYS = ['showThumb', 'allowThumbResize', 'showName', 'showSize', 'showDate', 'showType', 'showDimensions', 'showRating', 'showTags'];
   const DISPLAY_KEYS = BOOL_KEYS.concat(['tagDisplayLimit']);
-  const DISPLAY_DEFAULTS = { showThumb: true, showName: true, showDate: true, showType: true, showSize: false,
+  const DISPLAY_DEFAULTS = { showThumb: true, allowThumbResize: true, showName: true, showDate: true, showType: true, showSize: false,
     showDimensions: false, showRating: false, showTags: false };
   const FIELD = 'folder_display';
   const cache = new Map();          // key -> { settings, etag, sessionOnly }

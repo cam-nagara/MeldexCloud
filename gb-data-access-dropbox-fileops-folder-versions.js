@@ -12,6 +12,77 @@ async function _countFolderEntriesIncludingTrash(provider, folderPath) {
   return size;
 }
 
+// ---- 場所だけで結び付いた古い版の持ち主（versions.js の1000行上限のためここに置く。同じ関数スコープ）----
+// 識別番号を持たない古い版は、その場所にあったファイルのもの。旧パス対応表が「この場所から別のファイルが
+// 移動していった」と示す時は、今その場所にあるファイルの版として扱わない（一覧・読み取り・復元・削除で同じ）。
+async function _legacyVersionPathIsReused(provider, path, providerId) {
+  return !!providerId && !!await window.MeldexCloudPathAlias?.hasDifferentIdentity?.(provider, path, providerId);
+}
+
+function _isPathOnlyVersion(payload) {
+  return payload?.object_type === 'text-file' && !payload.target_provider_id && !payload.stable_document_id;
+}
+
+const LEGACY_VERSION_OWNER_LOOKUPS = 24;
+const LEGACY_VERSION_OWNER_TTL_MS = 60000;
+const _legacyVersionOwners = new WeakMap();
+
+// 旧パス対応表が記録している「その場所から移動していったファイル」の識別番号。通信は版の一覧に古い版が
+// 残っている場所の分だけで、移動の時には何も読まない。結果は保存先ごとに、対応表が変わるまで（長くて1分）覚える。
+async function _legacyVersionFormerOwners(provider, path, budget) {
+  const alias = window.MeldexCloudPathAlias;
+  if (typeof alias?.formerIdentities !== 'function') return null;
+  let known = _legacyVersionOwners.get(provider);
+  const stamp = String(alias.formerGeneration?.() ?? 0);
+  if (!known || known.stamp !== stamp) {
+    known = { stamp, paths: new Map() };
+    _legacyVersionOwners.set(provider, known);
+  }
+  const cached = known.paths.get(path);
+  if (cached && Date.now() - cached.at < LEGACY_VERSION_OWNER_TTL_MS) return cached.ids;
+  if (budget.left <= 0) return null;
+  budget.left -= 1;
+  let ids;
+  try { ids = [...new Set(await alias.formerIdentities(provider, path))]; }
+  catch (_) { return null; }
+  known.paths.set(path, { ids, at: Date.now() });
+  return ids;
+}
+
+// 移動の時に版の付け替えをしないので、識別番号を持たない古い版は元の場所の名前のまま残る。
+// 対応表が「その場所から移動していったのはこのファイルだけ」と示す場所を返す（曖昧な場所は返さない）。
+async function _movedLegacyVersionPaths(provider, path, providerId, records) {
+  const accepted = new Set();
+  if (!providerId) return accepted;
+  const budget = { left: LEGACY_VERSION_OWNER_LOOKUPS };
+  const seen = new Set([path]);
+  for (const row of records || []) {
+    const payload = row?.payload;
+    if (!_isPathOnlyVersion(payload)) continue;
+    const oldPath = _normalizeFolderPath(payload.original_relative_path || '');
+    if (!oldPath || seen.has(oldPath)) continue;
+    seen.add(oldPath);
+    const owners = await _legacyVersionFormerOwners(provider, oldPath, budget);
+    if (owners?.length === 1 && owners[0] === providerId) accepted.add(oldPath);
+  }
+  return accepted;
+}
+
+// 持ち主が分かった古い版へ識別番号を刻む（以後は場所に関係なくそのファイルの版として引ける）。
+// 失敗しても一覧は変えない（読み取り専用の共有では書けない。次に開いた時にまた引き当てる）。
+async function _bindLegacyVersions(adapter, rows, providerId, path) {
+  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
+  for (const row of rows) {
+    try {
+      const saved = await adapter.save(kind, row.documentId,
+        { ...row.payload, target_provider_id: providerId, ...(path ? { original_relative_path: path } : {}) },
+        { expectedRevision: row.revision });
+      row.payload = { ...row.payload, target_provider_id: providerId, ...(path ? { original_relative_path: path } : {}) };
+      if (saved?.revision) row.revision = saved.revision;
+    } catch (_) { return; }
+  }
+}
+
 async function _deleteFileVersion(provider, path, version) {
   const { adapter, storageKind, record, name } = await _findFileVersionRecord(provider, path, version, false, true);
   if (!record) throw new Error('バージョンが見つかりません');
@@ -41,7 +112,7 @@ async function _undeleteFileVersion(provider, path, token) {
   const record = matching.find(row => row.payload.target_provider_id)
     || matching.find(row => row.payload.stable_document_id)
     || matching[0];
-  if (!record) {
+  if (!record || (_isPathOnlyVersion(record.payload) && await _legacyVersionPathIsReused(provider, normalized, subject))) {
     throw new Error('削除済みバージョンが見つかりません');
   }
   await adapter.save(
@@ -158,10 +229,13 @@ async function _listFolderVersions(provider, folderPath) {
     const adapter = await _managementAdapterForProvider(provider, storageKind, normalized);
     const entries = await adapter.listDocuments(storageKind);
     const versions = [];
+    let reused;
     for (const entry of entries) {
       const meta = entry?.payload || {};
       if (meta.object_type !== 'folder' || meta.deleted_at) continue;
       if (meta.target_provider_id ? meta.target_provider_id !== subject : meta.original_relative_path !== normalized) continue;
+      // 識別番号を持たない古い版は場所だけで結び付いている（ファイルの版と同じ扱い: 使い直した場所には出さず、残りは印を付ける）
+      if (!meta.target_provider_id && (reused ??= await _legacyVersionPathIsReused(provider, normalized, subject))) continue;
       const files = Array.isArray(meta.files) ? meta.files : [];
       versions.push({
         name: meta.version_name,
@@ -170,6 +244,7 @@ async function _listFolderVersions(provider, folderPath) {
         auto: !!meta.auto,
         file_count: files.length,
         total_size: files.reduce((sum, file) => sum + Number(file?.size || 0), 0),
+        ...(!meta.target_provider_id && subject ? { owner_unverified: true } : {}),
         ...Object.fromEntries(Object.entries(meta).filter(([key]) =>
           key === 'event_id' || key === 'snapshot_reason' || key.startsWith('content_last_editor_')
           || key.startsWith('snapshot_created_by_') || key.startsWith('next_editor_'))),
@@ -195,7 +270,9 @@ async function _listFolderVersions(provider, folderPath) {
         && payload.version_name === safeVersion
         && (includeDeleted || !payload.deleted_at);
     }) || null;
-    return { adapter, storageKind, record };
+    const pathOnly = !!record && !record.payload.target_provider_id;
+    if (pathOnly && await _legacyVersionPathIsReused(provider, normalized, subject)) return { adapter, storageKind, record: null };
+    return { adapter, storageKind, record, effectivePath: normalized, subject, ownerUnverified: pathOnly && !!subject };
   }
 
   async function _folderRestoreBaseline(provider, folderPath, files) {
@@ -220,13 +297,25 @@ async function _listFolderVersions(provider, folderPath) {
   }
 
   async function _readFolderVersion(provider, folderPath, version, includeRevision = false) {
-    const { record } = await _findFolderVersionRecord(provider, folderPath, version, false);
+    const found = await _findFolderVersionRecord(provider, folderPath, version, false);
+    const { record } = found;
     if (!record) throw new Error('フォルダバージョンが見つかりません');
-    const effectivePath = _normalizeFolderPath(record.payload.original_relative_path || folderPath);
-    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,effectivePath)};
+    // 復元先は「今そのフォルダがある場所」。保存した時の場所（移動・改名の前）を基準にすると、確認の時と復元の時で照合が食い違う。
+    const effectivePath = found.effectivePath || _normalizeFolderPath(folderPath);
+    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,effectivePath),
+      ...(found.ownerUnverified ? { owner_unverified: true } : {})};
     if (!includeRevision) return payload;
     const baseline = await _folderRestoreBaseline(provider, effectivePath, record.payload.files || []);
-    return { ...payload, restore_revision: baseline.token };
+    if (!found.ownerUnverified) return { ...payload, restore_revision: baseline.token };
+    // 持ち主未確認の版は、復元の確認に「今の内容との違い」を添える（ここで既に読んだ現在の内容で判定。追加の通信なし）
+    const stored = new Map((record.payload.files || []).map(file => [file.rel_path, file.content_base64]));
+    const restore_preview = baseline.plans.map(plan => {
+      if (plan.bytes === null) return { rel_path: plan.relPath, state: 'missing' };
+      let binary = '';
+      for (let i = 0; i < plan.bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, plan.bytes.subarray(i, i + 0x8000));
+      return { rel_path: plan.relPath, state: btoa(binary) === stored.get(plan.relPath) ? 'same' : 'different' };
+    });
+    return { ...payload, restore_revision: baseline.token, restore_preview };
   }
 
   async function _readFolderVersionFile(provider, folderPath, version, file) {
@@ -245,6 +334,10 @@ async function _listFolderVersions(provider, folderPath) {
     if (!folder || folder.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${normalized}`);
     const safeVersion = _safeVersionName(version);
     const meta = await _readFolderVersion(provider, normalized, safeVersion);
+    if (meta.owner_unverified && options.confirm_unverified_owner !== true) {
+      throw Object.assign(new Error('この版は持ち主を確認できていません（別のフォルダの版の可能性があります）。現在のフォルダは変更していません'),
+        { status: 409, code: 'version_owner_unverified' });
+    }
     const protectedFile = (Array.isArray(meta.files) ? meta.files : []).find(file => {
       const relPath = _normalizeFolderPath(file?.rel_path || '');
       return relPath && _isProductionFolderNotePath(_joinPath(normalized, relPath));
@@ -297,6 +390,17 @@ async function _listFolderVersions(provider, folderPath) {
       throw Object.assign(new Error(incomplete.length
         ? `復元を完了できませんでした。元データは復元前版「${backup.version}」に保持しています。再読込してください。`
         : '復元を完了できなかったため、変更したファイルを元に戻しました。' + (error?.message || '')), { status: Number(error?.status || 500) });
+    }
+    if (meta.owner_unverified) {
+      // 利用者が確かめて復元した版だけ、このフォルダのものとして識別番号を刻む（失敗しても復元は済んでいる）
+      try {
+        const found = await _findFolderVersionRecord(provider, normalized, safeVersion, false);
+        if (found.record && found.subject && !found.record.payload.target_provider_id) {
+          await found.adapter.save(found.storageKind, found.record.documentId,
+            { ...found.record.payload, target_provider_id: found.subject, original_relative_path: normalized },
+            { expectedRevision: found.record.revision });
+        }
+      } catch (_) {}
     }
     return { ok: true, restored_count: baseline.plans.length, restored_files: baseline.plans.map(plan => plan.relPath) };
   }

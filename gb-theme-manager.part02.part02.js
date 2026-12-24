@@ -344,6 +344,7 @@
     setDefaultThemeId,
     applyThemeToDocument,
     applyDefaultTheme,
+    restoreStartupTheme,
     applyPaletteTargets,
     getThemeColorSet,
     getThemeAccentPolicy,
@@ -408,10 +409,16 @@
   global.MeldexThemeManager = api;
   migrateStoredThemeColorSet();
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => applyDefaultTheme(getDefaultThemeId(), { silent: true, preserveStoredThemeUi: true, skipHistory: true }), { once: true });
-  } else {
+  let startupThemeRestored = false;
+  function restoreStartupTheme() {
+    if (startupThemeRestored) return;
     applyDefaultTheme(getDefaultThemeId(), { silent: true, preserveStoredThemeUi: true, skipHistory: true });
+    startupThemeRestored = true;
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', restoreStartupTheme, { once: true });
+  } else {
+    restoreStartupTheme();
   }
 })(window);
 
@@ -467,7 +474,11 @@
   document.addEventListener('meldex-cloud-mobile-viewport', schedule);
   document.addEventListener('visibilitychange', schedule);
   // 画面の切替（フォルダツリーの画面・ダイアログ等）で上端の帯が変わる。操作の後に1回だけ読み直す。
-  document.addEventListener('pointerup', () => setTimeout(schedule, 300), true);
+  document.addEventListener('pointerup', event => {
+    // 境界線の移動では上端の配色は変わらない。elementFromPoint による
+    // 同期レイアウトを次の境界入力に重ねない。テーマ・画面幅変更は上で扱う。
+    if (!event.target?.closest?.('.gb-split-handle')) setTimeout(schedule, 300);
+  }, true);
   // 操作を伴わない画面の切替（読み込み後に開くパネル等）にも追従する。上端の帯が出る狭い画面で、表示中だけ。
   // 読むのは上端の1点だけで、色が変わった時しか書かない。
   const topEdgeTimer = setInterval(() => {

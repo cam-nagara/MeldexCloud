@@ -948,7 +948,7 @@ function bdScheduleRenderRetry() {
   }, BD_RENDER_RETRY_INTERVAL_MS);
 }
 
-function bdRender() {
+function bdRender(options) {
   const _bdRenderPerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdRender') : 0;
   const container = bdGetRenderableNodesContainer();
   if (!container) {
@@ -957,12 +957,12 @@ function bdRender() {
     return false;
   }
   bdCancelRenderRetry();
-  const draw = () => _bdRenderNodes(container, _bdRenderPerf);
+  const draw = () => _bdRenderNodes(container, _bdRenderPerf, options?.boardOpen === true);
   if (typeof bdWithNormalizedBoardUiState === 'function') return bdWithNormalizedBoardUiState(draw);
   return draw();
 }
 
-function _bdRenderNodes(container, _bdRenderPerf) {
+function _bdRenderNodes(container, _bdRenderPerf, boardOpen) {
   // 全再描画時はミニマップキャッシュも無効化 (ノード数/スタイルが変わっている可能性)
   if (typeof bdInvalidateMinimapCache === 'function') bdInvalidateMinimapCache();
   if (typeof bdInvalidateFastBoardIndexes === 'function') bdInvalidateFastBoardIndexes();
@@ -1045,10 +1045,19 @@ function _bdRenderNodes(container, _bdRenderPerf) {
     if (typeof bdScheduleBoardUpdates === 'function') bdScheduleBoardUpdates();
     else if (typeof bdRequestBoardExtras === 'function') bdRequestBoardExtras();
   } else {
-    bdSyncResizeHandles();
-    bdDrawConns();
+    // 通常の全描画では選択枠を配置した直後に同じカードを接続線用に再計測しない。
+    const measurements = !isMassiveBoard && bd.connections?.length ? new Map() : undefined;
+    bdSyncResizeHandles(measurements);
+    bdDrawConns(measurements ? { measurements } : undefined);
     bdDrawFrames();
-    if (typeof bdSyncBoardUi === 'function') bdSyncBoardUi();
+    // 読込時は bdOpenBoard が描画直後に空選択の詳細欄まで同期する。
+    if (!boardOpen && typeof bdSyncBoardUi === 'function') {
+      // キャンバスの再描画でも同じカードの詳細欄なら、再選択時と同じ照合を通す。
+      // 履歴で実体が替わった場合や、本文・書式・表示先が違う場合は再生成する。
+      const single = !bd.editing && bd.selected?.size === 1 && bd.selected.has(bd._activeNode)
+        && !bd.selectedConnId && !bd.selectedConnIds?.size;
+      bdSyncBoardUi(undefined, single);
+    }
     if (typeof CommentBadges !== 'undefined' && bd.path) {
       try { CommentBadges.refreshBoard(bd.path, container); } catch {}
     }

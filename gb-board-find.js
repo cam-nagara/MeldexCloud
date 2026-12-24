@@ -107,13 +107,21 @@ function _bdCreateFindBar() {
   bar.querySelector('#bd-find-replace-all').addEventListener('click', _bdFindReplaceAll);
   return bar;
 }
+function _bdFindNodeElement(id, root) {
+  const domId = 'bdn-' + id;
+  const el = document.getElementById(domId);
+  if (!el || !root || root.contains(el)) return el;
+  // 複製したボードを並べた場合、同じトピックIDが別ペインにも存在する。
+  return Array.from(root.querySelectorAll('[id]')).find(node => node.id === domId) || null;
+}
 function _bdFindUpdateMatches(query) {
   bd._findQuery = query || '';
   bd._findMatches = [];
   bd._findIndex = 0;
   if (!query) { _bdFindUpdateUI(); _bdApplyFindHighlight(''); return; }
+  const root = typeof bdGetActiveBoardRoot === 'function' ? bdGetActiveBoardRoot() : null;
   bd.nodes.forEach(n => {
-    if (!n.text || !document.getElementById('bdn-' + n.id)) return;
+    if (!n.text || !_bdFindNodeElement(n.id, root)) return;
     _bdFindOccurrences(n.text, query).forEach((start, occurrence) => {
       bd._findMatches.push({ type: 'node', id: n.id, occurrence, start });
     });
@@ -155,7 +163,7 @@ function _bdFindScrollToCurrent() {
   const n = bd.nodes.find(x => x.id === cur.id);
   if (!n) return;
   const canvasEl = document.getElementById('bd-canvas');
-  const el = document.getElementById('bdn-' + n.id);
+  const el = _bdFindNodeElement(n.id, typeof bdGetActiveBoardRoot === 'function' ? bdGetActiveBoardRoot() : null);
   if (!canvasEl || !el) return;
   const nw = el.offsetWidth, nh = el.offsetHeight;
   const pos = typeof bdAbsolutePosition === 'function' ? bdAbsolutePosition(n) : { x: n.x, y: n.y };
@@ -219,12 +227,21 @@ function _bdApplyFindHighlight(q) {
     return;
   }
   const cur = bd._findMatches && bd._findMatches[bd._findIndex];
+  const root = typeof bdGetActiveBoardRoot === 'function' ? bdGetActiveBoardRoot() : null;
   bd.nodes.forEach(n => {
-    const el = document.getElementById('bdn-' + n.id);
-    if (!el) return;
-    const txt = el.querySelector('.bd-text');
+    const el = _bdFindNodeElement(n.id, root);
+    if (!el || n.id === bd.editing || el.classList?.contains('bd-editing')) return;
+    const txt = el.querySelector(':scope > .bd-text');
     if (!txt) return;
     const currentOccurrence = cur && cur.type === 'node' && cur.id === n.id ? cur.occurrence : -1;
+    if (typeof bdFillNodeText === 'function' && (n.textFormat || n.link || n.img ||
+        n.minimized || bd._numbering || el.dataset?.shape === 'accent-card')) {
+      bdFillNodeText(txt, n, el.dataset?.shape, {
+        showImageNames: bd.displayFilters?.showImageNames ?? !txt._bdImageNameHidden,
+        fastCardRender: !n.textFormat,
+      }, q, currentOccurrence);
+      return;
+    }
     txt.innerHTML = _bdRenderTextWithHighlight(n.text || '', q, currentOccurrence);
   });
   bd.connections.forEach(c => {
@@ -372,7 +389,7 @@ function _bdReplaceFindOccurrence(text, query, replacement, occurrence) {
   if (index == null) return { text: source, count: 0 };
   return {
     text: source.slice(0, index) + String(replacement || '') + source.slice(index + needle.length),
-    count: 1,
+    count: 1, starts: [index],
   };
 }
 function _bdReplaceFindOccurrencesByIndex(text, query, replacement, occurrenceIndexes) {
@@ -392,7 +409,18 @@ function _bdReplaceFindOccurrencesByIndex(text, query, replacement, occurrenceIn
   });
   if (!count) return { text: source, count: 0 };
   result += source.slice(cursor);
-  return { text: result, count };
+  const selected = count === starts.length ? starts : starts.filter((_, i) => wanted.has(i));
+  return { text: result, count, starts: selected };
+}
+function _bdApplyFindNodeReplacement(node, beforeText, beforeFormat, result, query, replacement) {
+  const edits = { starts: result.starts, removed: query.length, inserted: replacement.length };
+  if (beforeFormat && typeof bdRebaseTextFormat === 'function') {
+    const format = bdRebaseTextFormat(beforeFormat, beforeText, result.text, edits);
+    if (format) node.textFormat = format;
+    else delete node.textFormat;
+  }
+  node.text = result.text;
+  void bdPersistEditedNodeText(node, beforeText, undefined, beforeFormat, edits);
 }
 function _bdFindReplaceOne() {
   _bdFindCommitQueryFromInput();
@@ -422,9 +450,8 @@ function _bdFindReplaceOne() {
   }
   if (!target || !replacementResult?.count) return;
   bdPushUndo();
-  const beforeText = target[field];
-  target[field] = replacementResult.text;
-  if (field === 'text') void bdPersistEditedNodeText(target, beforeText);
+  if (field === 'text') _bdApplyFindNodeReplacement(target, target.text, target.textFormat, replacementResult, q, r);
+  else target.label = replacementResult.text;
   bdRender(); bdDirty();
   // 再検索後も同じ位置 (置換したマッチの位置) を維持し、そこから次のマッチを表示。
   // 置換で件数が減っていた場合は循環させて先頭に戻す。
@@ -456,11 +483,8 @@ function _bdFindReplaceAll() {
     if (!n.text) return;
     const result = _bdReplaceFindOccurrencesByIndex(n.text, q, r, nodeOccurrences.get(n.id));
     if (result.count) {
-      const beforeText = n.text;
-      updates.push(() => {
-        n.text = result.text;
-        void bdPersistEditedNodeText(n, beforeText);
-      });
+      const beforeText = n.text, beforeFormat = n.textFormat;
+      updates.push(() => _bdApplyFindNodeReplacement(n, beforeText, beforeFormat, result, q, r));
       count += result.count;
     }
   });
@@ -468,7 +492,8 @@ function _bdFindReplaceAll() {
     if (!c.label) return;
     const result = _bdReplaceFindOccurrencesByIndex(c.label, q, r, connOccurrences.get(c.id));
     if (result.count) {
-      updates.push(() => { c.label = result.text; });
+      const nextLabel = result.text;
+      updates.push(() => { c.label = nextLabel; });
       count += result.count;
     }
   });

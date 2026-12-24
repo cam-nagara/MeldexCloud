@@ -81,12 +81,9 @@ CalendarComponent.prototype._eventIntersectsDay = function(ev, dateStr) {
   return range.start < dayEnd && range.end > dayStart;
 };
 
-CalendarComponent.prototype._eventSegmentForDay = function(ev, dateStr) {
-  const range = _calEventRange(ev);
+CalendarComponent.prototype._eventSegmentForDay = function(ev, dateStr, range = _calEventRange(ev),
+  dayStart = new Date(dateStr + 'T00:00'), dayEnd = _calDateAddDays(dayStart, 1)) {
   if (!range) return null;
-  const dayStart = new Date(dateStr + 'T00:00');
-  const dayEnd = new Date(dayStart);
-  dayEnd.setDate(dayEnd.getDate() + 1);
   if (!(range.start < dayEnd && range.end > dayStart)) return null;
   const segStart = range.start > dayStart ? range.start : dayStart;
   const segEnd = range.end < dayEnd ? range.end : dayEnd;
@@ -498,11 +495,19 @@ CalendarComponent.prototype._onMonthDayDrop = async function(e, dateStr) {
 };
 
 // === 週表示 ===
-CalendarComponent.prototype._timedEventSegmentsForDay = function(dateStr) {
+// 表示のたびに作り直す。同じ週の各列で全予定の日時を再解析しない。
+function _calTimedRanges(component) {
+  return (component._events || [])
+    .filter(ev => ev.start && !ev.all_day && component._isCalVisible(ev))
+    .map(ev => ({ ev, range: _calEventRange(ev) }));
+}
+
+CalendarComponent.prototype._timedEventSegmentsForDay = function(dateStr, ranges = _calTimedRanges(this)) {
   const segments = [];
-  (this._events || []).forEach(ev => {
-    if (!ev.start || ev.all_day || !this._isCalVisible(ev)) return;
-    const seg = this._eventSegmentForDay(ev, dateStr);
+  const dayStart = new Date(dateStr + 'T00:00');
+  const dayEnd = _calDateAddDays(dayStart, 1);
+  ranges.forEach(({ ev, range }) => {
+    const seg = this._eventSegmentForDay(ev, dateStr, range, dayStart, dayEnd);
     if (!seg) return;
     segments.push({
       ev,
@@ -654,18 +659,29 @@ CalendarComponent.prototype._layoutTimedEventSegments = function(segments) {
   return out;
 };
 
-CalendarComponent.prototype._renderTimedEventSegmentsForDay = function(rootEl, dateStr) {
-  const segments = this._layoutTimedEventSegments(this._timedEventSegmentsForDay(dateStr));
-  const placed = [];
+CalendarComponent.prototype._renderTimedEventSegmentsForDay = function(rootEl, dateStr, batch, ranges) {
+  const placed = batch || [];
+  const segments = this._layoutTimedEventSegments(this._timedEventSegmentsForDay(dateStr, ranges));
+  const cells = new Map();
   segments.forEach(seg => {
-    const cell = rootEl.querySelector(`.gb-cal-week-cell[data-date="${dateStr}"][data-hour="${Math.floor(seg.startH)}"]`);
+    const hour = Math.floor(seg.startH);
+    if (!cells.has(hour)) cells.set(hour, rootEl.querySelector(`.gb-cal-week-cell[data-date="${dateStr}"][data-hour="${hour}"]`));
+    const cell = cells.get(hour);
     if (!cell) return;
     const card = this._createEventCard(seg.ev, seg.segStart, seg.startH, seg.endH, seg);
     cell.appendChild(card);
     placed.push({ card, cell });
   });
-  _calFitTimedCardsToCells(placed);
+  if (!batch) _calFitTimedCardsToCells(placed);
 };
+
+function _calRenderTimedDays(component, rootEl, dateStrs) {
+  // 全日分を配置してから幅を測り、日ごとのレイアウト再計算を避ける。
+  const placed = [];
+  const ranges = _calTimedRanges(component);
+  dateStrs.forEach(ds => component._renderTimedEventSegmentsForDay(rootEl, ds, placed, ranges));
+  _calFitTimedCardsToCells(placed);
+}
 
 // 列が狭い時、カードの右の余白（「…」の場所。スマホでは広い）が中身の最小の幅になってカードを押し広げ、
 // 日の列からはみ出していた。描いた後に一度だけ測り（読み取りをまとめてから書き込む）、はみ出す分だけ右の余白を縮める。
@@ -709,10 +725,7 @@ CalendarComponent.prototype._renderWeek = function() {
   }
   html += '</div></div>';
   el.innerHTML = html;
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(start); d.setDate(d.getDate() + i);
-    this._renderTimedEventSegmentsForDay(el, this._localDateStr(d));
-  }
+  _calRenderTimedDays(this, el, dateStrs);
   this._bindAllDayStripEvents(el);
   this._initWeekDrag(el);
   this._syncNowLineTimer();
@@ -756,7 +769,7 @@ CalendarComponent.prototype._renderMultiDays = function() {
   }
   html += '</div></div>';
   el.innerHTML = html;
-  dateStrs.forEach(ds => this._renderTimedEventSegmentsForDay(el, ds));
+  _calRenderTimedDays(this, el, dateStrs);
   this._bindAllDayStripEvents(el);
   this._initWeekDrag(el);
   this._syncNowLineTimer();

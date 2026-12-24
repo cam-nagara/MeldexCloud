@@ -67,7 +67,7 @@
   let lastInputAt = 0;
   let scanTimer = 0;
   let dbPromise = null;
-  let cssCache = { sig: '', text: '' };
+  let cssCache = { sig: '', rules: [] };
   const stats = { captures: 0, offscreen: 0, skippedBusy: 0, skippedInput: 0, lastMs: 0, failures: 0 };
 
   function pathKey(value) {
@@ -335,23 +335,23 @@
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
   }
 
-  function sheetText(sheet, depth) {
+  // 画面の CSS 全文（約160万文字）を画像へ入れると、画像の読込と描画だけで100msを超える。
+  // 規則の一覧だけを控え（文字列化しない）、撮る文書に当たる規則だけを小分けに選んで入れる。
+  function sheetRules(sheet, depth, out) {
     let rules;
-    try { rules = sheet.cssRules; } catch { return ''; }
-    if (!rules) return '';
-    let out = '';
+    try { rules = sheet.cssRules; } catch { return; }
+    if (!rules) return;
     for (const rule of rules) {
       if (rule.type === 3 /* IMPORT */) {
-        if (rule.styleSheet && depth < 8) out += sheetText(rule.styleSheet, depth + 1);
+        if (rule.styleSheet && depth < 8) sheetRules(rule.styleSheet, depth + 1, out);
         continue;
       }
       if (rule.type === 5 /* FONT_FACE */) continue; // 画像の中では外部フォントを読めない
-      out += rule.cssText + '\n';
+      out.push(rule);
     }
-    return out;
   }
 
-  function collectCss() {
+  function collectRules() {
     const sheets = [...document.styleSheets];
     let sig = String(sheets.length);
     for (const sheet of sheets) {
@@ -359,10 +359,52 @@
       try { count = sheet.cssRules?.length ?? -1; } catch {}
       sig += '|' + (sheet.href || '') + ':' + count + ':' + (sheet.ownerNode?.textContent?.length || 0) + ':' + (sheet.disabled ? 0 : 1);
     }
-    if (cssCache.sig === sig) return cssCache.text;
-    const text = sheets.filter(sheet => !sheet.disabled).map(sheet => sheetText(sheet, 0)).join('\n');
-    cssCache = { sig, text };
-    return text;
+    if (cssCache.sig === sig) return cssCache.rules;
+    const rules = [];
+    for (const sheet of sheets) if (!sheet.disabled) sheetRules(sheet, 0, rules);
+    cssCache = { sig, rules };
+    return rules;
+  }
+
+  const PSEUDO_ELEMENT = /::?(?:before|after|first-line|first-letter|placeholder|marker|selection|backdrop|file-selector-button|-webkit-[\w-]+|-moz-[\w-]+)(?:\([^)]*\))?/gi;
+  // 撮る文書のどの要素にも当たらない規則は見た目に影響しない。判定できない書き方は残す。
+  function ruleApplies(scope, selector) {
+    try { return !!scope.querySelector(String(selector).replace(PSEUDO_ELEMENT, '')); } catch { return true; }
+  }
+
+  function groupPrelude(rule) {
+    const name = rule.constructor?.name;
+    if (name === 'CSSMediaRule') return '@media ' + rule.media.mediaText;
+    if (name === 'CSSSupportsRule') return '@supports ' + rule.conditionText;
+    if (name === 'CSSLayerBlockRule') return '@layer ' + (rule.name || '');
+    return '';
+  }
+
+  // scope: 撮る文書（html・body の属性と入れ物を写したもの）。手を止めない長さで区切って進める。
+  async function collectCss(scope) {
+    let deadline = performance.now() + 6;
+    const pause = async () => {
+      if (performance.now() < deadline) return;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      deadline = performance.now() + 6;
+    };
+    const walk = async rules => {
+      let out = '';
+      for (const rule of rules) {
+        await pause();
+        if (rule.type === 1 /* STYLE */) {
+          if (ruleApplies(scope, rule.selectorText)) out += rule.cssText + '\n';
+          continue;
+        }
+        if (rule.type === 7 /* KEYFRAMES */) continue; // 画像の中ではアニメーションを止める
+        const prelude = rule.cssRules ? groupPrelude(rule) : '';
+        if (!prelude) { out += rule.cssText + '\n'; continue; }
+        const inner = await walk(rule.cssRules);
+        if (inner) out += prelude + '{' + inner + '}\n';
+      }
+      return out;
+    };
+    return walk(collectRules());
   }
 
   function attrString(el, skipStyle) {
@@ -461,6 +503,15 @@
     return '';
   }
 
+  // 次の描画まで譲る（裏のタブでは描画が来ないので、短い待ちで先へ進む）。
+  function nextFrame() {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, 60);
+      if (typeof requestAnimationFrame !== 'function') return;
+      requestAnimationFrame(() => { clearTimeout(timer); setTimeout(resolve, 0); });
+    });
+  }
+
   // chain: 外側から内側への入れ物（属性だけ写した複製）、target: 撮る本文の複製。
   async function renderFrame({ chain, target, width, height, background }) {
     const scale = Math.min(OUT_MAX / width, OUT_MAX / height, 1);
@@ -483,7 +534,14 @@
     body.setAttribute('style', (document.body.getAttribute('style') || '') + ';' + FRAME_STYLE
       + `width:${viewW}px!important;height:${viewH}px!important;`);
     body.append(inner);
-    const css = collectCss() + '\n*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}'
+    // 規則が当たるかどうかは、html・body の属性を写した別の文書の中で確かめる（画面には触れない）。
+    const scope = document.implementation.createHTMLDocument('');
+    for (const attr of document.documentElement.attributes) {
+      if (/^on/i.test(attr.name)) continue;
+      try { scope.documentElement.setAttribute(attr.name, attr.value); } catch {}
+    }
+    scope.documentElement.replaceChild(scope.adoptNode(body), scope.body);
+    const css = await collectCss(scope) + '\n*{scrollbar-width:none!important}*::-webkit-scrollbar{display:none!important}'
       + '*{caret-color:transparent!important;animation:none!important;transition:none!important}';
     const htmlStyle = (document.documentElement.getAttribute('style') || '') + ';' + FRAME_STYLE
       + `width:${viewW}px!important;height:${viewH}px!important;zoom:1!important;`;
@@ -507,6 +565,8 @@
       image.onerror = () => reject(new Error('snapshot image'));
       image.src = url;
     });
+    // 画像の読込（配置）と、続く描画を同じフレームに積まない。
+    await nextFrame();
     const canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
@@ -545,7 +605,61 @@
     return copy(target);
   }
 
-  async function rasterizeLive(target) {
+  // 縦書きの折り返しは段が上から下に並ぶ。見本の下端より先の段まで
+  // SVG化すると、シートとの同時復元直後に文書全体をもう一度配置してしまう。
+  function cloneVerticalTiers(target, rect, height) {
+    const scroll = target.matches('.sn2-scroll') ? target : target.querySelector('.sn2-scroll');
+    const editor = scroll?.querySelector(':scope > .sn2-editor');
+    if (!scroll?.matches('.sn2-vertical.sn2-wrap') || !editor?.firstElementChild) return null;
+    const scale = rect.height / target.offsetHeight;
+    if (!(scale > 0)) return null;
+    const copy = editor.cloneNode(false);
+    for (const tier of editor.children) {
+      if (!tier.classList.contains('sn2-column-group')) return null;
+      if (copy.firstChild && (tier.getBoundingClientRect().top - rect.top) / scale + scroll.scrollTop > height + 80) break;
+      copy.append(tier.cloneNode(true));
+    }
+    // 入力値・画像の対応を保つため、複製は先頭から連続する部分だけにする。
+    let node = editor, child = copy;
+    while (node !== target) {
+      if (node.previousElementSibling || !node.parentElement) return null;
+      node = node.parentElement;
+      const shell = node.cloneNode(false);
+      shell.append(child);
+      child = shell;
+    }
+    return child;
+  }
+
+  // 複製のうち画像に写らない部分を集める: 表示されていない部品（display:none）と、縦に送る一覧の中で
+  // 見本の枠より下に並ぶ項目。要素そのものは残して中身だけを省くので、並び順で決まる見た目は変わらない。
+  // （3万行シートの表は1行に約170要素あり、その4割が隠れたメニュー用の部品。画像の読込は要素数に比例する。）
+  function collectUnseen(target, clone, rect, height) {
+    const scale = (rect.height / Math.max(1, target.offsetHeight)) || 1;
+    const limit = height + 80;
+    const unseen = [];
+    const walk = (live, copy) => {
+      let scrollTop = null;
+      if (live.childElementCount > 8 && live.scrollHeight > live.clientHeight + 200
+        && /auto|scroll/.test(getComputedStyle(live).overflowY)) scrollTop = live.scrollTop;
+      for (let a = live.firstElementChild, b = copy.firstElementChild; a && b; a = a.nextElementSibling, b = b.nextElementSibling) {
+        if (a.tagName !== b.tagName) return;
+        if (!a.firstChild || a.namespaceURI !== 'http://www.w3.org/1999/xhtml') continue;
+        if (a.getClientRects().length === 0 && getComputedStyle(a).display === 'none') {
+          unseen.push([b, true]);
+        } else if (scrollTop !== null && (a.getBoundingClientRect().top - rect.top) / scale + scrollTop > limit) {
+          unseen.push([b, false]);
+        } else if (a.firstElementChild) {
+          walk(a, b);
+        }
+      }
+    };
+    try { walk(target, clone); } catch { return []; }
+    return unseen;
+  }
+
+  // options.whole: 中身を省かずに全体を写す（省いた画像と見た目が同じことを確かめる比較用）。
+  async function rasterizeLive(target, options) {
     // 画面の倍率（html の zoom）に左右されない配置上の寸法で組む。
     const rect = target.getBoundingClientRect();
     const width = Math.round(target.offsetWidth || rect.width), height = Math.round(target.offsetHeight || rect.height);
@@ -554,8 +668,19 @@
     // 長いノートは、見本に写る上端の範囲だけを複製する（全体を複製すると、1,000段落で約0.4秒画面が止まる）。
     // 撮る・撮らないの基準（要素数の上限）は変えない。
     if (target.getElementsByTagName('*').length > MAX_NODES) return null;
-    const clone = cloneVisibleTop(target, rect, height) || target.cloneNode(true);
+    let clone = cloneVisibleTop(target, rect, height)
+      || (target.matches('.sn2-main, #scenario-note-surface, .sn2-scroll') && cloneVerticalTiers(target, rect, height));
+    let unseen = [];
+    if (!clone) {
+      clone = target.cloneNode(true);
+      unseen = collectUnseen(target, clone, rect, height);
+    }
     inlineLiveState(target, clone);
+    for (const [node, hidden] of unseen) {
+      if (!options?.whole) node.textContent = '';
+      // 画面で隠れている部品は、画像の中でも必ず隠す（画像の中では隠す規則が効かない部品がある）。
+      if (hidden) node.style.setProperty('display', 'none', 'important');
+    }
     clone.querySelectorAll(STRIP).forEach(node => node.remove());
     frameStyle(clone, width, height, true);
     const chain = [];
@@ -789,7 +914,8 @@
 
   if (typeof window.addEventListener === 'function') {
     const markInput = () => { lastInputAt = Date.now(); };
-    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+    // 支援技術からの確定や長押し後のクリックでも、確定した時点から撮影を控える。
+    for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'click']) {
       window.addEventListener(type, markInput, { capture: true, passive: true });
     }
     document.addEventListener('scroll', markInput, { capture: true, passive: true });

@@ -447,6 +447,7 @@
   function _bindSplitHandleAnchor(handle, direction) {
     handle.addEventListener('pointerenter', (e) => {
       if (handle.classList.contains('active')) return;
+      _prioritizeSplitPaint();
       _setSplitHandleAnchor(handle, direction, e.clientX, e.clientY);
     });
   }
@@ -629,17 +630,20 @@
     const coordKey = direction === 'horizontal' ? 'clientX' : 'clientY';
     const zoom = _splitZoom();
     const startPos = e[coordKey];
+    // 押しただけで全ペインを % → px に変えると、本文の配置までやり直す。
+    // 両子の変位がゼロの分割は親の寸法も変わらないため、現在の比率を保てる。
     let delta = 0;
-    _applyAxisResizeTree(splits, axisKey, delta, 'px');
+    let moved = false;
     return {
       move(ev) {
         const next = Math.max(MIN_PANE_SIZE - leftStart, Math.min(rightStart - MIN_PANE_SIZE, (ev[coordKey] - startPos) / zoom));
         if (next === delta) return;
+        moved = true;
         delta = next;
         _applyAxisResizeTree(movingSplits, axisKey, delta, 'px');
       },
       finish() {
-        _applyAxisResizeTree(splits, axisKey, delta, '%');
+        if (moved) _applyAxisResizeTree(movingSplits, axisKey, delta, '%');
       },
     };
   }
@@ -653,8 +657,11 @@
     let fallbackResize = null;
     let resizeFrame = null;
     let pendingMove = null;
+    // 本文側は押下中でも、境界の移動が反映されたフレームから描画できる。
+    handle._gbHasPendingMove = () => pendingMove !== null;
     // 境界線の操作の前のサイドバーの幅（操作で変わったものを利用者が調節した幅として記録する）。
     let fixedDockWidthsBefore = null;
+    let previousBodyStyle = null;
     const _setChildPxSizes = (firstSize, secondSize) => {
       const secondEl = _getSecondEl();
       if (!secondEl) return;
@@ -774,8 +781,10 @@
       if (resizeFrame !== null) cancelAnimationFrame(resizeFrame);
       flushResize();
       handle.classList.remove('active');
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
+      if (previousBodyStyle) {
+        Object.assign(document.body.style, previousBodyStyle);
+        previousBodyStyle = null;
+      }
       document.querySelectorAll('iframe').forEach(f => f.style.pointerEvents = '');
       if (e && handle.hasPointerCapture?.(e.pointerId)) {
         try { handle.releasePointerCapture(e.pointerId); } catch {}
@@ -830,8 +839,14 @@
         try { handle.setPointerCapture(e.pointerId); } catch {}
       }
       handle.classList.add('active');
-      document.body.style.cursor = node.direction === 'horizontal' ? 'col-resize' : 'row-resize';
-      document.body.style.userSelect = 'none';
+      // 捕捉中はハンドル自身のカーソルが有効で、選択開始も preventDefault 済み。
+      // body の継承スタイルを往復させると、長い縦書きの全セルまで再計算される。
+      if (!handle.hasPointerCapture?.(e.pointerId)) {
+        const { cursor, userSelect } = document.body.style;
+        previousBodyStyle = { cursor, userSelect };
+        document.body.style.cursor = node.direction === 'horizontal' ? 'col-resize' : 'row-resize';
+        document.body.style.userSelect = 'none';
+      }
       // iframeがマウスイベントを奪うのを防止
       document.querySelectorAll('iframe').forEach(f => f.style.pointerEvents = 'none');
       document.addEventListener('pointermove', onMouseMove);

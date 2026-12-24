@@ -24,12 +24,12 @@
     complete(key) { if (key) pendingStableCopies.delete(key); },
   });
   const PREBUILT_SPLIT_BUNDLES = {
-    'meldex-core.js': { file: 'meldex-core.bundle.js', hash: '5f01b21079fb', parts: { 'meldex-core.bundle.part01.js': '8be53b9bbccb', 'meldex-core.bundle.part02.js': '3be58486912b', 'meldex-core.bundle.part03.js': '7ba41d8a4ac0', 'meldex-core.bundle.part04.js': 'c0cab36a3679', 'meldex-core.bundle.part05.js': '22a5d8798854', 'meldex-core.bundle.part06.js': '063c0bbbb376' } },
-    'gb-app.js': { file: 'gb-app.bundle.js', hash: 'd858c22f2dcc', parts: { 'gb-app.bundle.part01.js': 'f6fcc76d9c36', 'gb-app.bundle.part02.js': '4339e4bb6520', 'gb-app.bundle.part03.js': '913d239191fb', 'gb-app.bundle.part04.js': '0138cb3471ef', 'gb-app.bundle.part05.js': 'e9c00347987c', 'gb-app.bundle.part06.js': 'dfe91436f95a', 'gb-app.bundle.part07.js': '2d862e93198c', 'gb-app.bundle.part08.js': '0f5ad3cffe08' } },
-    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'ebd3b68bc2c2', parts: { 'gb-theme-manager.bundle.part01.js': '9c027d3aed81', 'gb-theme-manager.bundle.part02.js': '5c83c4d06e18', 'gb-theme-manager.bundle.part03.js': 'a3abefd24487', 'gb-theme-manager.bundle.part04.js': '9d9b2eb7ee4d' } },
-    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: '6a2ace8f820d', parts: { 'gb-outliner.bundle.part01.js': 'd5a1b800ae6f', 'gb-outliner.bundle.part02.js': 'c2aea9d02562', 'gb-outliner.bundle.part03.js': 'c64199d44f81', 'gb-outliner.bundle.part04.js': 'd742a912fde7', 'gb-outliner.bundle.part05.js': 'd4ef43165d53', 'gb-outliner.bundle.part06.js': 'f2b255dd8676', 'gb-outliner.bundle.part07.js': '9d54200397bf', 'gb-outliner.bundle.part08.js': '027879a3bbaf', 'gb-outliner.bundle.part09.js': '9666492f643c', 'gb-outliner.bundle.part10.js': '2420c4f50840' } },
-    'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: 'f0bd7dbecf48', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'c34e1189c7d6', 'gb-data-access-dropbox-fileops.bundle.part02.js': '5d1f8b835f36', 'gb-data-access-dropbox-fileops.bundle.part03.js': '840d509eca63', 'gb-data-access-dropbox-fileops.bundle.part04.js': 'e5448bfd12a5', 'gb-data-access-dropbox-fileops.bundle.part05.js': '1b69c8ee0d5a', 'gb-data-access-dropbox-fileops.bundle.part06.js': 'cd9fab7b043a', 'gb-data-access-dropbox-fileops.bundle.part07.js': 'e2208d04be73', 'gb-data-access-dropbox-fileops.bundle.part08.js': 'fb424a004754', 'gb-data-access-dropbox-fileops.bundle.part09.js': '39baed0fe6cf', 'gb-data-access-dropbox-fileops.bundle.part10.js': '95c5d0a53aae', 'gb-data-access-dropbox-fileops.bundle.part11.js': 'e35faea12653', 'gb-data-access-dropbox-fileops.bundle.part12.js': 'e25e05fe41d6', 'gb-data-access-dropbox-fileops.bundle.part13.js': '05a47a38a3a8' } },
-    'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: '109c706651e4', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': '72fccde3f468', 'gb-cloud-mobile-editbar.bundle.part02.js': '528fdd7215c2', 'gb-cloud-mobile-editbar.bundle.part03.js': '1be197338027' } },
+    'meldex-core.js': { file: 'meldex-core.bundle.js', hash: 'ac07cc6fb629', parts: { 'meldex-core.bundle.part01.js': '2e9239cc1f19', 'meldex-core.bundle.part02.js': '610aa830ca36', 'meldex-core.bundle.part03.js': '2de7f2fb1244', 'meldex-core.bundle.part04.js': 'f068e93637d3', 'meldex-core.bundle.part05.js': '07e6522451dd', 'meldex-core.bundle.part06.js': '4370cb92aeaf' } },
+    'gb-app.js': { file: 'gb-app.bundle.js', hash: '0b6ea1397241', parts: { 'gb-app.bundle.part01.js': 'b96a3a4fdd8d', 'gb-app.bundle.part02.js': '3268f9746292', 'gb-app.bundle.part03.js': 'f87915569fa7', 'gb-app.bundle.part04.js': '57b648acf058', 'gb-app.bundle.part05.js': '7b835aff64d0', 'gb-app.bundle.part06.js': '3b84b57f6971', 'gb-app.bundle.part07.js': 'ff3f2b750d4f', 'gb-app.bundle.part08.js': 'c4233bebac8a' } },
+    'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'c155d919ffa5', parts: { 'gb-theme-manager.bundle.part01.js': '9c027d3aed81', 'gb-theme-manager.bundle.part02.js': '61d54831e439', 'gb-theme-manager.bundle.part03.js': '6179dc2d75d8', 'gb-theme-manager.bundle.part04.js': 'b3dc0388db97' } },
+    'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: '9db4fc5c4479', parts: { 'gb-outliner.bundle.part01.js': 'd5a1b800ae6f', 'gb-outliner.bundle.part02.js': '43fc117388b2', 'gb-outliner.bundle.part03.js': 'c16b22a48a9e', 'gb-outliner.bundle.part04.js': 'ef58e2dff7a4', 'gb-outliner.bundle.part05.js': '415e4e12c664', 'gb-outliner.bundle.part06.js': '2f85718c2b4d', 'gb-outliner.bundle.part07.js': '49091ca7bacd', 'gb-outliner.bundle.part08.js': '4a65cdafda3f', 'gb-outliner.bundle.part09.js': '0c0b768f2d8a', 'gb-outliner.bundle.part10.js': '6be42e2519c5' } },
+    'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: '3a2cb9573f40', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'b9b094d362e9', 'gb-data-access-dropbox-fileops.bundle.part02.js': '61223d451c30', 'gb-data-access-dropbox-fileops.bundle.part03.js': '09d37c010e35', 'gb-data-access-dropbox-fileops.bundle.part04.js': '7ad9be8b3bf6', 'gb-data-access-dropbox-fileops.bundle.part05.js': '784dc4043463', 'gb-data-access-dropbox-fileops.bundle.part06.js': '1f6aa0e50ce3', 'gb-data-access-dropbox-fileops.bundle.part07.js': '4d21d76e317d', 'gb-data-access-dropbox-fileops.bundle.part08.js': '42a997e9d0d4', 'gb-data-access-dropbox-fileops.bundle.part09.js': 'f6d0a8308d83', 'gb-data-access-dropbox-fileops.bundle.part10.js': '7c2e9ebd359f', 'gb-data-access-dropbox-fileops.bundle.part11.js': 'fc0f9483910b', 'gb-data-access-dropbox-fileops.bundle.part12.js': '1f82a3048978', 'gb-data-access-dropbox-fileops.bundle.part13.js': '7745b53f8cc0', 'gb-data-access-dropbox-fileops.bundle.part14.js': '379c4190be7b' } },
+    'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: 'b4ebc42b9f61', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': 'c3f38eb9d1b5', 'gb-cloud-mobile-editbar.bundle.part02.js': '980b062b37e9', 'gb-cloud-mobile-editbar.bundle.part03.js': '4e17784638a4' } },
   };
 
   function _resolveChunkUrl(currentScript, chunkName) {
@@ -809,10 +809,17 @@
     } catch {}
   }
 
+  // ロック・閲覧専用の判定はドラッグ中にも繰り返す。起動URLの解析だけを再利用し、
+  // 保存したモード・セーフモード・現在のホストは毎回確認する。
+  let launchQuery = null;
   function getMode() {
     const storedMode = _normalizeMode(_safeGetItem(MODE_KEY));
     try {
-      const params = new URLSearchParams(window.location.search);
+      const search = window.location.search;
+      if (!launchQuery || launchQuery.search !== search) {
+        launchQuery = { search, params: new URLSearchParams(search) };
+      }
+      const params = launchQuery.params;
       const requestedMode = params.get('dataAccessMode');
       if (MODES.has(requestedMode)) return requestedMode;
       if (params.get('safeMode') === '1') return 'legacy';
@@ -850,7 +857,8 @@
   }
 
   function isBrowserDataMode() {
-    return isBrowserMode() || isDropboxMode();
+    const mode = getMode();
+    return mode === 'browser' || mode === 'dropbox';
   }
 
   function isServerMode() {
@@ -1135,6 +1143,33 @@
     }
   }
 
+  // 「Googleで画像検索」へ渡してよい画像の場所だけを返す（ビューワー・ノート・フォルダパネル共通）。
+  // 端末内の画像、このアプリ自身のURL、家庭内・社内ネットワークの場所は外へ渡さない。
+  // 外（画像検索）へ場所を渡してよい画像か。端末内・アプリ内・社内網・Dropboxの一時リンク・認証つきURLは渡さない。
+  function publicImageUrl(raw) {
+    try {
+      const url = new URL(String(raw || ''), location.href), host = url.hostname.toLowerCase().replace(/\.+$/, '');
+      if (!['http:', 'https:'].includes(url.protocol) || url.origin === location.origin || url.username || url.password) return '';
+      if (!host.includes('.') || /\.(?:localhost|local|lan|home|internal|localdomain)$/.test(host)
+        || host.includes(':') || /^(?:0|10|127)\./.test(host) || /^169\.254\./.test(host)
+        || /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
+        || /^192\.168\./.test(host) || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+        || /^198\.(?:18|19)\./.test(host) || /^(?:22[4-9]|2[3-5]\d)\./.test(host)) return '';
+      // 利用者本人のファイルへの一時的な直リンク（Dropbox）と、認証情報を含むURLは公開された画像ではない。
+      if (/(?:^|\.)(?:dropbox\.com|dropboxusercontent\.com|dropboxapi\.com|db\.tt)$/.test(host)) return '';
+      for (const name of url.searchParams.keys()) {
+        if (/^(?:access[_-]?token|id[_-]?token|token|auth|authorization|sig|signature|key|api[_-]?key|rlkey|policy|key-pair-id|expires|se|sp|sv|sr|st|x-(?:amz|goog)-.+)$/i.test(name)) return '';
+      }
+      return url.href;
+    } catch { return ''; }
+  }
+
+  // 公開された画像はその画像で検索し、それ以外は場所を渡さずに画像検索のページだけを開く。
+  function imageSearchUrl(raw) {
+    const url = publicImageUrl(raw);
+    return url ? 'https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(url) : 'https://images.google.com/';
+  }
+
   window.MeldexResourceUrl = {
     api: _apiPath,
     apiUrl: _apiUrl,
@@ -1152,6 +1187,8 @@
     authAvatar: _authAvatarPath,
     isFileRawUrl,
     rewriteInternalUrl,
+    publicImageUrl,
+    imageSearchUrl,
   };
 })();
 
@@ -1160,7 +1197,7 @@
 /* === gb-cloud-asset-loader.js === */
 ;
 (function(){
-const groups={"icons": ["meldex-cloud-feature-icons-01.js?v=92ffe74af959a5cd"], "scenario": ["meldex-cloud-feature-scenario-01.js?v=e11b3e8329f330f6", "meldex-cloud-scenario.css?v=6eaa2d25cb2d3b9e"], "capture": ["meldex-cloud-feature-capture-01.js?v=ec657d96b990c537"]}, pending=new Map();
+const groups={"icons": ["meldex-cloud-feature-icons-01.js?v=92ffe74af959a5cd"], "scenario": ["meldex-cloud-feature-scenario-01.js?v=e423a8446fcb7ec4", "meldex-cloud-scenario.css?v=41380215a7f7ce5e"], "capture": ["meldex-cloud-feature-capture-01.js?v=ec657d96b990c537"]}, pending=new Map();
 window.MeldexCloudAssets={load(name){
  if(!groups[name])return Promise.resolve();
  if(pending.has(name))return pending.get(name);

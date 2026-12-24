@@ -202,9 +202,13 @@
     return store;
   }
 
-  async function readTargetAssignment(provider, path) {
+  async function readTargetAssignment(provider, path, legacyDefault = undefined) {
     const scoped = await activeAssignmentLedger(provider);
-    if (!scoped) return null;
+    if (!scoped) {
+      // 索引の有無はこの操作で確認済み。読み込みと保存、再試行の間では共有しない。
+      if (legacyDefault === undefined) return null;
+      return { legacyStore: await readLegacyManagedJson(provider, ASSIGNMENTS_PATH, legacyDefault) };
+    }
     const providerId = await targetProviderId(provider, path);
     const selection = await assignmentSelection(scoped.ledger, scoped.record, path, providerId);
     const store = projectTargetPath(await scoped.ledger.slice(scoped.record, selection.keys), selection);
@@ -226,9 +230,13 @@
     return providerId;
   }
 
-  async function writeTargetAssignment(provider, path, updater) {
+  async function writeTargetAssignment(provider, path, updater, legacyDefault = undefined) {
     const scoped = await activeAssignmentLedger(provider);
-    if (!scoped) return null;
+    if (!scoped) {
+      // 索引の有無はこの操作で確認済み。読み込みと保存、再試行の間では共有しない。
+      if (legacyDefault === undefined) return null;
+      return { store: await writeLegacyManagedJsonMerged(provider, ASSIGNMENTS_PATH, updater, legacyDefault) };
+    }
     const providerId = await targetProviderId(provider, path);
     let selection;
     const store = await scoped.ledger.update(async record => {

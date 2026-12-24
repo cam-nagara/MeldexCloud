@@ -783,10 +783,11 @@
       return false;
     }
     if (items.length > 0) {
-      await showGroup(idx);
-      // 1枚目を表示し終えた。同じフォルダの一覧を差し替えてよい（古い読み込みは一覧側の照合で捨てる）。
+      // 描画中に同じ iframe で別の読み込みが始まることがある。
+      // 古い描画の完了で次の一覧が先に差し替わらないよう、この回の待機だけを解除する。
       const releaseFolderItems = deferredSingleFileFolderRefresh;
       deferredSingleFileFolderRefresh = null;
+      await showGroup(idx);
       releaseFolderItems?.();
       if (generation !== targetGeneration) return false;
       updateHud();
@@ -2922,4 +2923,5 @@
     // iframe再利用（項目7。プロトコルはviewer-open-request.jsが担当し、本APIは判定/実行のみ）
     canReopenWithUrl: Utils.canReopenWithUrl, reopenWithUrl, reloadPdfDocument,
   };
+  window.MeldexViewerOpenRequest?.watchReady(ready);
 })();

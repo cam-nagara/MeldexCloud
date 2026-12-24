@@ -469,7 +469,7 @@
       const rowCalc = calc[docIdx];
       if (!rowCalc) continue;
       const prevCalc = prevVisibleCalc;
-      if (docIdx >= startIdx) {
+      if (docIdx >= startIdx && (!options.onlyMoved || moved?.has(rowId))) {
         let changed = !moved || moved.has(rowId);
         const gutter = rowEl.querySelector('.sn2-gutter:not(.sn2-gutter2)');
         const gutter2 = rowEl.querySelector('.sn2-gutter2');

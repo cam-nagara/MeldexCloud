@@ -64,7 +64,9 @@
     try { _syncBadge(titleEl, normalized); } catch (_) {}
     // ロックキャッシュが未ロードの場合、ロード完了後に全バッジを再評価する。
     if (typeof _ensureLocksLoaded === 'function') {
-      Promise.resolve(_ensureLocksLoaded()).then(refreshAll).catch(() => {});
+      // Dropbox の起動時は同じ保存先の検証中・検証済みの読取を先読みと共有する。
+      const reuseVerified = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
+      Promise.resolve(_ensureLocksLoaded({ reuseVerified })).then(refreshAll).catch(() => {});
     }
   }
 
@@ -78,6 +80,30 @@
       window.dispatchEvent(new CustomEvent('meldex:file-locks-updated'));
     }
   }
+
+  // 保存先の変更は検証済み台帳だけでなく、表示用の一覧にも反映する。
+  // 同じターンの通知をまとめ、台帳側の無効化が済んでから現在の保存先を読む。
+  let pendingWorkspaceRefresh = false;
+  function refreshWorkspace() {
+    if (!pendingWorkspaceRefresh || document.hidden) return;
+    pendingWorkspaceRefresh = false;
+    const reuseVerified = window.MeldexRuntimeAdapter?.isDropboxMode?.() === true;
+    _ensureLocksLoaded({ force: true, reuseVerified }).then(() => {
+      window.refreshVisibleOutlinerLockState?.();
+      window.refreshVisibleFolderLockState?.();
+      refreshAll();
+    }).catch(() => {});
+  }
+
+  for (const name of ['meldex:workspaces-changed', 'meldex:mode-changed', 'meldex:dropbox-auth-session-changed']) {
+    window.addEventListener?.(name, () => {
+      if (!window._meldexStartupReady || typeof _ensureLocksLoaded !== 'function' || pendingWorkspaceRefresh) return;
+      if (typeof _fileLockLoaded === 'undefined' || (!_fileLockLoaded && !_fileLockLoadPromise)) return;
+      pendingWorkspaceRefresh = true;
+      queueMicrotask(refreshWorkspace);
+    });
+  }
+  document.addEventListener?.('visibilitychange', refreshWorkspace);
 
   window.MeldexFileLockBadge = { apply, refreshAll };
 })();

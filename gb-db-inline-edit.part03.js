@@ -403,7 +403,14 @@ let activeCell = null;
 let rangeAnchorCell = null;
 let dbCellClipboard = null;
 let dbCellClipboardAt = 0;
-const DB_CELL_INTERNAL_CLIPBOARD_TTL_MS = 30 * 60 * 1000;
+// コピーしたセルの情報（ステータス・メモ・複数セルの並び）を貼り付けに使ってよいのは、OSのクリップボードの中身が
+// 「そのセルをコピーした時に書いた文字」と同じままの間だけ（2026-12-23 利用者決定: ほかのアプリやシート以外の場所で
+// 新しくコピーしたら、そちらを優先する）。時間だけで前のセルを優先する判定はしない。
+// OSのクリップボードを読めない環境（権限なし・読み取りを断られる）では新しいコピーを見分けられないので、
+// 従来どおりコピーしたセルを使う。その時だけ、古いコピーをいつまでも貼らないための上限として30分を残す。
+const DB_CELL_UNVERIFIED_CLIPBOARD_LIMIT_MS = 30 * 60 * 1000;
+let dbCellClipboardSystemWritten = false;
+let dbCellSystemClipboardReadable = null;
 let dbCellBulkBarRaf = 0;
 let dbActiveCellSeq = 0;
 
@@ -604,9 +611,49 @@ function _clearDbCellSelection(table) {
 }
 
 function _dbHasInternalCellClipboard() {
+  // キー入力の時点（同期）の入口判定。実際にコピーしたセルを使うかどうかは、貼り付けの中でOSのクリップボードと
+  // 照らして決める（_dbResolvePasteClipboard）。読めないと分かっている環境だけ、上限の30分をここでも見る。
   return !!(dbCellClipboard && Array.isArray(dbCellClipboard.cells)
     && dbCellClipboard.cells.length
-    && Date.now() - dbCellClipboardAt < DB_CELL_INTERNAL_CLIPBOARD_TTL_MS);
+    && (dbCellSystemClipboardReadable !== false || _dbCellClipboardWithinUnverifiedLimit()));
+}
+
+function _dbCellClipboardWithinUnverifiedLimit() {
+  return Date.now() - dbCellClipboardAt < DB_CELL_UNVERIFIED_CLIPBOARD_LIMIT_MS;
+}
+
+function _dbClipboardSameText(a, b) {
+  const plain = value => String(value ?? '').replace(/\r\n?/g, '\n');
+  return plain(a) === plain(b);
+}
+
+// 貼り付けに使う中身を決める。OSのクリップボードの読み取りは1回だけ（一致の比較は文字列1本）。
+async function _dbResolvePasteClipboard(propName) {
+  let systemText = '';
+  let systemRead = false;
+  try {
+    if (typeof navigator.clipboard?.readText === 'function') {
+      systemText = await navigator.clipboard.readText() || '';
+      systemRead = true;
+    }
+  } catch {}
+  dbCellSystemClipboardReadable = systemRead;
+  let clipboard = dbCellClipboard && Array.isArray(dbCellClipboard.cells) && dbCellClipboard.cells.length ? dbCellClipboard : null;
+  if (clipboard) {
+    if (systemRead && dbCellClipboardSystemWritten) {
+      // 読めて、コピーの時に書けていた: 中身が変わっていたら、ほかで新しくコピーされている。
+      if (!_dbClipboardSameText(systemText, clipboard.text)) {
+        if (dbCellClipboard === clipboard) dbCellClipboard = null;
+        clipboard = null;
+      }
+    } else if (!_dbCellClipboardWithinUnverifiedLimit()) {
+      // 照らせない（読めない／コピーの時に書けなかった）: コピーしたセルを使うが、30分を過ぎたものは使わない。
+      if (dbCellClipboard === clipboard) dbCellClipboard = null;
+      clipboard = null;
+    }
+  }
+  if (!clipboard && systemText) clipboard = _dbClipboardFromText(systemText, propName);
+  return clipboard;
 }
 
 function _dbCellBulkPaneHostFrom(el) {
@@ -1037,6 +1084,75 @@ function _dbResolveActiveCellIdentity(table) {
   return tr.querySelector(`td[data-prop-name="${escape(identity.propName)}"]`);
 }
 
+// 選択中のセルの行が、行の仮想表示で画面の外へ出て取り外された後の扱い。
+// 以前は、離れた位置へスクロールすると選択の印とキー入力の受け手が失われ、元の位置へ戻っても
+// 選択が戻らなかった（300行でも3万行でも。選択を要素だけで持っていたため）。
+// 選択は行（トピック名）と列で覚えてあるので（_dbActiveCellIdentity）、行が描き直された時に同じセルへ印を戻す。
+// 1回の描画あたりの仕事は、選択中のセルが外れている間の1行の検索だけ（全行は見ない）。
+let _dbActiveCellTableEl = null;
+
+// 描画の前に呼ぶ: 選択中のセル自身（または外れている間の代わりの受け手＝表）がキー入力を受けているか。
+function _dbActiveCellHoldsFocus(table) {
+  if (!activeCell || !table || _dbActiveCellTableEl !== table) return false;
+  const focused = document.activeElement;
+  if (!activeCell.isConnected) return focused === table && !!_dbActiveCellIdentity;
+  return focused === activeCell;
+}
+
+// 描画の後に呼ぶ: 外れていた選択の行が戻っていれば印を戻し、まだ画面の外なら表をキー入力の受け手にする。
+// 利用者が表の外の入力欄などへ移っている時は、印だけ戻してフォーカスは奪わない。
+function _dbKeepActiveCellAcrossVirtualRender(table, heldFocus) {
+  try {
+    if (!activeCell || activeCell.isConnected || !_dbActiveCellIdentity) return;
+    if (!table?.isConnected || _dbActiveCellTableEl !== table) return;
+    const focused = document.activeElement;
+    const focusFree = !focused || focused === document.body || focused === document.documentElement;
+    const cell = _dbResolveActiveCellIdentity(table);
+    if (cell?.isConnected) {
+      const seq = Number(activeCell.dataset?.dbActiveSeq || 0);
+      if (heldFocus || focused === table) {
+        setActiveCell(cell, { scroll: false, preserveRange: true, preserveSeq: seq });
+        return;
+      }
+      activeCell = cell;
+      cell.classList.add('active-cell');
+      cell.dataset.dbActiveSeq = String(seq > 0 ? seq : ++dbActiveCellSeq);
+      cell.tabIndex = 0;
+      _scheduleDbCellBulkBarUpdate(table);
+      return;
+    }
+    if (heldFocus && focusFree) {
+      if (!table.hasAttribute('tabindex')) table.tabIndex = -1;
+      table.focus?.({ preventScroll: true });
+    }
+  } catch {}
+}
+
+// 画面の外にある選択へキーが来た時: 選択中の行を見える所へ出して印を戻し、そのセルを返す（続きは通常のキー処理）。
+function _dbRevealOffscreenActiveCellForKey(table, e) {
+  try {
+    if (!table || !activeCell || activeCell.isConnected || !_dbActiveCellIdentity) return null;
+    if (_dbActiveCellTableEl !== table) return null;
+    const key = String(e?.key || '');
+    if (!key || ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'NumLock', 'ScrollLock', 'ContextMenu', 'Dead', 'Process', 'Unidentified'].includes(key)) return null;
+    // コピーや元に戻すなどの組み合わせでは表示位置を動かさない。移動のキーは修飾つきでも選択から続ける。
+    const moves = key.startsWith('Arrow') || key === 'Home' || key === 'End';
+    if ((e.ctrlKey || e.metaKey || e.altKey) && !moves) return null;
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && focused !== document.documentElement && focused !== table && !table.contains(focused)) return null;
+    const virtual = table._dbVirtualRows;
+    if (!virtual?.ctx || typeof _dbRevealVirtualEntityRow !== 'function') return null;
+    const seq = Number(activeCell.dataset?.dbActiveSeq || 0);
+    if (!_dbRevealVirtualEntityRow(virtual.ctx, _dbActiveCellIdentity.entityName)) return null;
+    const cell = _dbResolveActiveCellIdentity(table);
+    if (!cell?.isConnected) return null;
+    if (cell !== activeCell || !cell.classList.contains('active-cell') || document.activeElement !== cell) {
+      setActiveCell(cell, { scroll: false, preserveRange: true, preserveSeq: seq });
+    }
+    return cell;
+  } catch { return null; }
+}
+
 function setActiveCell(td, options = {}) {
   const table = td?.closest?.('table') || activeCell?.closest?.('table') || null;
   if (!options.preserveRange) {
@@ -1062,6 +1178,7 @@ function setActiveCell(td, options = {}) {
   });
   activeCell = td;
   _dbActiveCellIdentity = _dbCellIdentityOf(td, table);
+  _dbActiveCellTableEl = td ? (td.closest?.('table') || null) : null;
   if (td) {
     _dbRestoreCellAddButtonsIfIdle(td);
     td.classList.add('active-cell');
@@ -1339,8 +1456,11 @@ function _dbKeyboardActiveTable(options = {}) {
   const visualCell = _dbCurrentVisualActiveCell();
   const focusedTable = document.activeElement?.closest?.('table');
   const selectedCell = document.querySelector('tbody td.db-range-selected[data-prop-name]');
-  if (state.view !== 'pivot' && !activeCell?.closest?.('table') && !visualCell?.closest?.('table') && !selectedCell?.closest?.('table')) return null;
-  let table = visualCell?.closest?.('table') || focusedTable || activeCell?.closest?.('table') || selectedCell?.closest?.('table') || _currentPivotTable();
+  // 選択中の行がスクロールで画面の外へ出ている間（要素は外れている）も、その表を選択の持ち主として扱う。
+  const heldTable = (activeCell && !activeCell.isConnected && _dbActiveCellIdentity && _dbActiveCellTableEl?.isConnected)
+    ? _dbActiveCellTableEl : null;
+  if (state.view !== 'pivot' && !activeCell?.closest?.('table') && !visualCell?.closest?.('table') && !selectedCell?.closest?.('table') && !heldTable) return null;
+  let table = visualCell?.closest?.('table') || focusedTable || activeCell?.closest?.('table') || heldTable || selectedCell?.closest?.('table') || _currentPivotTable();
   if (table && !table.isConnected) table = _currentPivotTable();
   return table || null;
 }

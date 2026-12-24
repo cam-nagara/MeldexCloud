@@ -1,3 +1,175 @@
+    const matches = recordPaths.some(path => _annotationPathMatches(path, oldPath, isFolder));
+    if (!matches) continue;
+
+    if (action === 'delete') {
+      const saved = await _annotationTargetResolver().markStoredRecordOrphan({
+        adapter: prepared.scope.adapter,
+        kind: window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS,
+        documentId: String(record.id), oldPath: record.target_path,
+      });
+      await _annotationTargetResolver().indexUpsert(
+        prepared.scope.adapter, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, saved.payload,
+      );
+      Object.assign(record, saved.payload);
+      changed = true;
+    } else if (action === 'rename' || action === 'move') {
+      if (record.target_path) {
+        const nextTargetPath = _rewriteAnnotationPath(record.target_path, oldPath, newPath, isFolder);
+        if (nextTargetPath !== _normalizeFolderPath(record.target_path)) {
+          if (record.target_identity) {
+            const resolver = _annotationTargetResolver();
+            const key = JSON.stringify([prepared.boundary, record.target_identity, resolver.sourcePath(record.target_path),
+              resolver.sourcePath(nextTargetPath), prepared.oldProviderIdentity]);
+            if (!rebound.has(key)) {
+              await resolver.rebindClaimAfterMove({
+                provider, adapter: prepared.scope.adapter, boundary: prepared.boundary,
+                targetIdentity: record.target_identity, oldPath: record.target_path,
+                newPath: nextTargetPath, oldProviderIdentity: prepared.oldProviderIdentity,
+              });
+              rebound.add(key);
+            }
+          }
+          const saved = await _annotationTargetResolver().rewriteStoredRecordAfterMove({
+            adapter: prepared.scope.adapter,
+            kind: window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS,
+            documentId: String(record.id), oldPath: record.target_path, newPath: nextTargetPath,
+            targetId: nextTargetPath ? _fnvFileId(nextTargetPath) : '',
+            operationId: `annotation-${action}:${record.id}:${oldPath}`,
+          });
+          await _annotationTargetResolver().indexUpsert(
+            prepared.scope.adapter, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, saved.payload,
+          );
+          Object.assign(record, saved.payload);
+          changed = true;
+        }
+      }
+      ['file', 'path', 'targetPath', 'target_path'].forEach((key) => {
+        if (!ref[key]) return;
+        const rewritten = _rewriteAnnotationPath(ref[key], oldPath, newPath, isFolder);
+        if (rewritten !== _normalizeFolderPath(ref[key])) {
+          ref[key] = rewritten;
+          changed = true;
+        }
+      });
+      if (changed) record.target_ref = ref;
+    }
+    if (!changed) continue;
+    record.modified = now;
+    record.modified_at = now;
+    updated += 1;
+  }
+  return { ok: true, updated };
+}
+
+async function _prepareAnnotationsForPathMutation(provider, event) {
+  const oldPath = _normalizeFolderPath(event?.oldPath || event?.path || '');
+  const newPath = _normalizeFolderPath(event?.newPath || '');
+  const action = String(event?.action || 'move');
+  const isFolder = !!event?.isFolder;
+  if (!oldPath) return [];
+  const records = await _listAnnotationRecords(provider, {
+    targetPath: oldPath, folderPrefix: isFolder, includePdfPages: true, allMatches: true,
+  });
+  const plan = [];
+  const scopesBySource = new Map(), proofsBySource = new Map();
+  for (const record of records) {
+    if (!_annotationPathMatches(record.target_path, oldPath, isFolder)) continue;
+    const resolver = _annotationTargetResolver();
+    const source = resolver.sourcePath(record.target_path);
+    let scope;
+    try {
+      scope = scopesBySource.get(source);
+      if (!scope) {
+        scope = await window.MeldexDropboxManagementRootResolver.resolveManagementScopeForPath(provider, source);
+        scopesBySource.set(source, scope);
+      }
+    } catch (error) { throw _annotationUnavailable(error, '移動scope解決'); }
+    const boundary = scope.adapter?.describe?.().boundary;
+    if (!boundary) throw _annotationUnavailable(new Error('adapter boundary missing'), '移動scope解決');
+    const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
+    let stored = await scope.adapter.load(kind, String(record.id));
+    if (!stored) {
+      if (!newPath || !new Set(['rename', 'move', 'delete']).has(action)) {
+        throw Object.assign(new Error('legacyアノテートを安全に移行できません'), { status: 409 });
+      }
+      const nextTargetPath = _rewriteAnnotationPath(record.target_path, oldPath, newPath, isFolder);
+      stored = await _annotationTargetResolver().prepareLegacyRecordForMove({
+        provider, adapter: scope.adapter, boundary, kind, record,
+        oldPath: record.target_path, newPath: nextTargetPath,
+        operationId: `annotation-${action}:${record.id}:${record.target_path}:${nextTargetPath}`,
+      });
+      await _annotationTargetResolver().indexUpsert(scope.adapter, kind, stored.payload);
+      Object.assign(record, stored.payload);
+    }
+    if (!proofsBySource.has(source)) {
+      proofsBySource.set(source, await resolver.freshProviderIdentity(provider, source));
+    }
+    const oldProviderIdentity = proofsBySource.get(source);
+    plan.push({ record, scope, boundary, oldProviderIdentity });
+  }
+  return plan;
+}
+/* gb-data-access-dropbox-fileops-edit-history.js: versions.js から分けた共有編集履歴（操作者・復元点・編集記録の署名と確定）。
+ * 分割: 2026-12-01（ソース1ファイル1000行の上限のため。動作は変えない）。
+ * core.js の続きの継続ファイル（IIFEは開かない・閉じない）。版の保存・一覧・復元は直後の versions.js が担当する。
+ */
+
+const SHARED_EDIT_SIGNATURE_SCOPE = 'shared-edit-history';
+
+function _versionActor(url, body) {
+  const query = url?.searchParams;
+  const snapshot = window.MeldexProfileIdentity?.getActorSnapshot?.() || {};
+  return {
+    actor_id: String(query?.get('_actor_id') || body?._actor_id || snapshot.actorId || '').trim(),
+    user: String(query?.get('_user') || body?._user || snapshot.displayName || 'anonymous').trim() || 'anonymous',
+    actor_kind: String(query?.get('_actor_kind') || body?._actor_kind || snapshot.kind || 'human'),
+    actor_model: String(query?.get('_actor_model') || body?._actor_model || ''),
+    actor_provider: String(query?.get('_actor_provider') || body?._actor_provider || ''),
+    chat_session_id: String(query?.get('_chat_session_id') || body?._chat_session_id || ''),
+    tool_name: String(query?.get('_tool_name') || body?._tool_name || 'cloud_file'),
+  };
+}
+
+function _actorMetadata(actor, prefix) {
+  return {
+    [`${prefix}_id`]: String(actor?.actor_id || ''),
+    [`${prefix}_display_name`]: String(actor?.user || 'anonymous'),
+    [`${prefix}_kind`]: String(actor?.actor_kind || 'human'),
+    [`${prefix}_model`]: String(actor?.actor_model || ''),
+    [`${prefix}_provider`]: String(actor?.actor_provider || ''),
+    [`${prefix}_session_id`]: String(actor?.chat_session_id || ''),
+    [`${prefix}_tool`]: String(actor?.tool_name || ''),
+  };
+}
+
+function _snapshotActorMetadata(previous, creator, reason, eventId, nextEditor, sourceRevision) {
+  return {
+    metadata_schema_version: 2,
+    restore_point_kind: _restorePointKind(reason, true),
+    snapshot_reason: String(reason || ''),
+    source_revision: String(sourceRevision || ''),
+    event_id: String(eventId || ''),
+    ..._actorMetadata(previous, 'content_last_editor'),
+    ..._actorMetadata(creator, 'snapshot_created_by'),
+    ...(nextEditor ? _actorMetadata(nextEditor, 'next_editor') : {}),
+  };
+}
+
+function _restorePointKind(labelOrReason, auto, metadata) {
+  const explicit = String(metadata?.restore_point_kind || '');
+  const allowed = new Set([
+    'manual', 'periodic', 'before_restore', 'before_llm', 'before_editor_transition',
+    'before_migration', 'before_bulk_operation', 'before_external_sync',
+    'before_permanent_delete', 'before_conflict_resolution', 'disaster_recovery', 'legacy',
+  ]);
+  if (allowed.has(explicit)) return explicit;
+  const text = `${labelOrReason || ''} ${metadata?.snapshot_reason || ''}`.toLowerCase();
+  const rules = [
+    ['before_editor_transition', ['before_editor_transition', '編集者交代']],
+    ['before_restore', ['before_restore', 'pre_restore', '復元前', '復元直前']],
+    ['before_llm', ['before_llm', 'llm', 'ai編集']],
+    ['before_migration', ['before_migration', '移行前', '変換前', '取り込み前']],
+    ['before_bulk_operation', ['before_bulk', '一括', 'bulk', 'replace']],
     ['before_external_sync', ['before_external_sync', '同期前', '取得前']],
     ['before_permanent_delete', ['before_permanent_delete', '完全削除前', '空にする前']],
     ['before_conflict_resolution', ['before_conflict', '競合解決前']],
@@ -726,175 +898,3 @@ function _commitCloudFileEdit(prepared, committedRevision) {
       showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
     }
     return pending;
-  }).catch(() => true).finally(() => {
-    _pendingEditFinalizations.delete(finalization);
-    _pendingEditFinalizationScopes.delete(finalization);
-  });
-  _pendingEditFinalizationScopes.set(finalization, {provider:prepared.provider,
-    path:_normalizeFolderPath(prepared.payload?.original_relative_path || '')});
-  _pendingEditFinalizations.add(finalization);
-  return Promise.resolve(false);
-}
-
-async function _finalizeCloudFileEdit(prepared, committedRevision) {
-  if (!prepared || prepared.skipped) return false;
-  try {
-    const accountOpts = await _editHistorySaveAccountOpts();
-    await _markSharedEditMutationPending(prepared.provider, prepared.adapter, prepared.intentRecord).catch(() => null);
-    const saved = await prepared.adapter.save(prepared.kind, prepared.documentId, {
-      ...prepared.payload, committed: true, committed_at: _nowIso(),
-      committed_revision: String(committedRevision || ''),
-    }, {
-      expectedRevision: prepared.intentRevision || undefined,
-      baseRecord: prepared.intentRecord,
-      ...accountOpts,
-    });
-    await _protectSharedEditRevision(prepared.provider, prepared.adapter, saved);
-    return false;
-  } catch {
-    return true;
-  }
-}
-
-async function _abortCloudFileEdit(prepared) {
-  if (!prepared || prepared.skipped || prepared.deferredSameActor || !prepared.documentId) return;
-  const accountOpts = await _editHistorySaveAccountOpts();
-  await _markSharedEditMutationPending(prepared.provider, prepared.adapter, prepared.intentRecord).catch(() => null);
-  const saved = await prepared.adapter.save(prepared.kind, prepared.documentId, {
-    ...prepared.payload, aborted: true, aborted_at: _nowIso(), abort_reason: 'content_write_failed',
-  }, {
-    expectedRevision: prepared.intentRevision || undefined,
-    baseRecord: prepared.intentRecord,
-    ...accountOpts,
-  }).catch(() => null);
-  if (saved) await _protectSharedEditRevision(prepared.provider, prepared.adapter, saved).catch(() => null);
-}
-
-async function _trackCloudEdit(provider, options, mutation) {
-  if (typeof mutation !== 'function') throw new Error('編集処理が指定されていません');
-  const actor = options.actor || _versionActor(null, {});
-  const prepared = await _prepareCloudFileEdit(
-    provider,
-    options.path,
-    options.currentContent,
-    options.nextContent,
-    actor,
-    options.sourceRevision || '',
-    options.exists !== false,
-    options,
-  );
-  let result;
-  try {
-    result = await mutation();
-  } catch (error) {
-    await _abortCloudFileEdit(prepared);
-    throw error;
-  }
-  const pending = await _commitCloudFileEdit(prepared, options.committedRevision || '');
-  if (result && typeof result === 'object') {
-    result.history_recorded = !pending;
-    result.history_sync_pending = pending;
-  }
-  return result;
-}
-
-window.MeldexSharedEditHistory = {
-  actor: _versionActor,
-  prepare: _prepareCloudFileEdit,
-  commit: _commitCloudFileEdit,
-  settled: _awaitPendingEditFinalizations,
-  abort: _abortCloudFileEdit,
-  track: _trackCloudEdit,
-  fileKind: _historyFileKind,
-  stableContent: _stableHistoryContent,
-};
-/* gb-data-access-dropbox-fileops-versions.js
- *
- * gb-data-access-dropbox-fileops-core.js の続き(同じ関数スコープに連結される継続ファイル。IIFEは開かない・閉じない)。
- * 版クラスタ(ファイル版の自動作成・一覧・復元・論理削除/復元)。共有編集履歴は直前の
- * gb-data-access-dropbox-fileops-edit-history.js、フォルダ版は直後の gb-data-access-dropbox-fileops-folder-versions.js。
- * 版履歴は共通ストレージ層（種別 versions）へ保存し、`_meldex/versions/files` / `_meldex/versions/folders` は
- * 移行時の読取・照合・検証済み削除にのみ使用する。
- *
- * 版の定数（旧パス・フォルダ版の除外）はフォルダ版の folder-versions.js とも共有する。
- */
-
-const LEGACY_VERSION_FILE_DIR = '_meldex/versions/files';
-const LEGACY_VERSION_FOLDER_DIR = '_meldex/versions/folders';
-const FOLDER_VERSION_EXCLUDE = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.svg',
-  '.mp4', '.avi', '.mov', '.wmv', '.mkv', '.webm',
-  '.mp3', '.wav', '.ogg', '.flac', '.aac',
-  '.zip', '.rar', '.7z', '.tar', '.gz',
-  '.exe', '.dll', '.so', '.dylib', '.psd', '.ai', '.sketch',
-]);
-const FOLDER_VERSION_EXCLUDE_PREFIXES = ['_meldex/', '_events/', '_trash/', 'node_modules/'];
-
-function _versionTimestamp() {
-  const d = new Date();
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  const ss = String(d.getSeconds()).padStart(2, '0');
-  const ms = String(d.getMilliseconds()).padStart(3, '0');
-  return `${y}${m}${day}T${hh}${mm}${ss}_${ms}_${_randomId('v').replace(/[^a-z0-9]/gi, '').slice(-6)}`;
-}
-
-function _fileVersionDir(path) {
-  const normalized = _normalizeFolderPath(path);
-  return _joinPath(LEGACY_VERSION_FILE_DIR, _fnvFileId(normalized));
-}
-
-function _folderVersionDir(path) {
-  const normalized = _normalizeFolderPath(path);
-  return _joinPath(LEGACY_VERSION_FOLDER_DIR, _fnvFileId(normalized || '.'));
-}
-
-async function _fileEtag(provider, path, entry, writeMeta) {
-  const meta = writeMeta?.meta || writeMeta || {};
-  const metaToken = meta.rev || meta.revision || meta.content_hash || meta.etag || '';
-  if (metaToken) return String(metaToken);
-  if (window.MeldexRuntimeAdapter?.isBrowserMode?.() && typeof provider.getMetadata === 'function') {
-    const browserMeta = await provider.getMetadata(path);
-    return String(browserMeta?.revision || '');
-  }
-  const stat = typeof provider.statPath === 'function' ? await provider.statPath(path).catch(() => null) : null;
-  const statMeta = stat?.meta || {};
-  const statToken = statMeta.rev || statMeta.revision || statMeta.content_hash || statMeta.etag || '';
-  if (statToken) return String(statToken);
-  const handle = entry?.handle || (await _resolveEntryHandle(provider, path))?.handle;
-  const stats = handle ? await _fileStats(handle).catch(() => null) : null;
-  return stats ? `${Number(stats.modifiedMs || 0)}:${Number(stats.size || 0)}` : '';
-}
-
-function _throwEtagConflict(path, expected, current) {
-  const error = new Error('他のタブまたは別プロセスで更新されたため保存を中止しました');
-  error.status = 409;
-  error.code = 'etag_conflict';
-  error.detail = {
-    code: 'etag_conflict',
-    path: _normalizeFolderPath(path),
-    expected_etag: String(expected || ''),
-    current_etag: String(current || ''),
-  };
-  throw error;
-}
-
-async function _relocateVersionHistory(provider, oldPath, newPath, isFolder, { providerId = '' } = {}) {
-  const normalizedOld = _normalizeFolderPath(oldPath);
-  const normalizedNew = _normalizeFolderPath(newPath);
-  if (!normalizedOld || normalizedOld === normalizedNew) return false;
-  await _awaitPendingEditFinalizations({ provider, moves: [{ oldPath: normalizedOld, newPath: normalizedNew, isFolder }] });
-  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
-  const adapter = await _managementAdapterForProvider(provider, kind, normalizedOld);
-  const scope = await adapter.describe?.();
-  const accountId = window.MeldexRuntimeAdapter?.isBrowserMode?.() ? ''
-    : String((await window.MeldexDropboxAuth?.getCurrentAccount?.(false))?.account_id || '');
-  const scopeKey = _relocationVersionScopeKey(scope, accountId);
-  const projected = await _relocationVersionCandidates(adapter, kind, scopeKey, accountId,
-    current => current === normalizedOld || (isFolder && current.startsWith(normalizedOld + '/')));
-  const records = projected || await adapter.listDocuments(kind);
-  const legacyIdentityChecks = new Map();
-  let moved = 0;

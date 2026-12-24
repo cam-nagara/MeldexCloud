@@ -459,7 +459,12 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   // 操作した面をつなぐ。カードやツールバーの処理より先に動くよう、キャプチャで受ける。
   // dragover は同じ要素の上で毎フレーム届く。対象の要素と面の状態が前回と同じなら、祖先の探索をやり直さない（M-027）。
   const overMemo = { target: null, interaction: undefined, override: undefined, size: -1 };
+  let dragOrigin = null;
   const activate = event => {
+    if (event.type === 'dragstart') {
+      const grid = event.target?.closest?.('.fv-item')?.closest('#folder-grid, .gb-subpanel-folder-root');
+      dragOrigin = grid ? { grid, path: grid._folderRenderedPath, x: grid.scrollLeft, y: grid.scrollTop } : null;
+    }
     if (!_folderSurfaceStates.size && !_folderRenderContainerOverride) return; // 面が1つだけの間は何もしない
     const dragging = event.type === 'dragover' || event.type === 'dragenter';
     if (dragging && overMemo.target === event.target && overMemo.interaction === (_folderInteractionSurface || null)
@@ -477,9 +482,28 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
     } else overMemo.target = null;
   };
   ['pointerdown', 'mousedown', 'click', 'dblclick', 'contextmenu', 'dragstart', 'dragenter', 'dragover', 'drop', 'focusin', 'touchstart']
-    .forEach(type => document.addEventListener(type, activate, true));
+    .forEach(type => {
+      if (type === 'dragover' && typeof MeldexDnD !== 'undefined' && MeldexDnD.onDragOverCapture) {
+        MeldexDnD.onDragOverCapture(activate);
+      } else document.addEventListener(type, activate, true);
+    });
   // ドラッグ中に後回しにした表示の更新は、ドロップ・ドラッグの終了で行う
-  const endSurfaceDrag = () => { overMemo.target = null; _folderFlushDeferredSurfaceUi(); };
+  const endSurfaceDrag = event => {
+    const origin = dragOrigin;
+    dragOrigin = null;
+    overMemo.target = null;
+    _folderFlushDeferredSurfaceUi();
+    // タブまで上端を横切ると自動スクロールが続く。元の一覧で作業を続けられる位置に戻す。
+    if (origin?.grid.isConnected && event.type === 'drop' && event.target?.closest?.('.gb-subpanel-tab-strip')
+        && origin.grid._folderRenderedPath === origin.path) {
+      origin.grid.scrollLeft = origin.x;
+      origin.grid.scrollTop = origin.y;
+      // scroll イベントが届く前に再マウントが走っても、途中の位置を再適用させない。
+      if (origin.grid.id === 'folder-grid' && typeof GBPaneBridge !== 'undefined') {
+        GBPaneBridge.rememberFolderViewport?.();
+      }
+    }
+  };
   document.addEventListener('drop', endSurfaceDrag, true);
   document.addEventListener('dragend', endSurfaceDrag, true);
 }
@@ -999,7 +1023,8 @@ async function _folderCreateLinksFromDrop(event, targetItem, payloadOverride) {
 function _folderCanAcceptOsDrop(event, targetItem) {
   if (!event?.dataTransfer || !targetItem?.path) return false;
   if (targetItem.type !== 'folder' && targetItem.type !== 'database') return false;
-  const advertised = event.dataTransfer.types || [];
+  const advertised = (typeof MeldexDnD !== 'undefined' && MeldexDnD.transferTypes?.(event))
+    || event.dataTransfer.types || [];
   const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
   if (!types.includes('Files') || types.includes('application/x-meldex-node')) return false;
   return typeof isItemLocked !== 'function' || !isItemLocked(targetItem.path);
@@ -1354,7 +1379,7 @@ async function _folderImportOsDrop(event, targetItem) {
     onStage: (name, stage) => progress?.updateOperation?.(doneCount, `ファイルを取り込み中（${name}: ${stage}）`, progressToken),
   });
   const boundProgress = { updateOperation: count => { doneCount = count; progress?.updateOperation?.(count, null, progressToken); } };
-  const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: ファイル取り込み', '') : null;
+  const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: ファイル取り込み', '', null, { preserveRedoOnCancel: true }) : null;
   try {
     await _folderImportOsFiles(nodes.filter(node => node.kind === 'file'), targetItem.path, result, boundProgress);
     for (const node of nodes.filter(item => item.kind === 'folder')) {
@@ -1404,7 +1429,7 @@ function _folderCanAcceptMoveDrop(event, targetItem) {
 // 実行できない時は blocked と理由を返し、ほかの操作へ黙って切り替えない。
 // dragover で使うドラッグ内容。ドラッグ開始時の内容（同じ文字列・同じ保持オブジェクト）なら、読み直さずに使い回す（M-027）。
 // ブラウザのドラッグでは dragover 中に getData が空になり、保持オブジェクトが使われる。drop では実データが読めるため読み直す。
-const _folderOverSourcesMemo = { raw: null, payload: null, sources: null };
+const _folderOverSourcesMemo = { raw: null, payload: null, sources: null, direct: null };
 function _folderDragSourcesForOver(event) {
   const activePayload = window._gbOutlinerDragPayload || window._gbFolderViewDragPayload || null;
   // A trusted dragover exposes types, but the browser protects their values.
@@ -1420,13 +1445,14 @@ function _folderDragSourcesForOver(event) {
   let parsed = null;
   if (raw) { try { parsed = JSON.parse(raw); } catch { parsed = null; } }
   const sources = Object.freeze(_folderDragPayloadItemsFromEvent(event, parsed || payload));
-  memo.raw = raw; memo.payload = payload; memo.sources = sources;
+  memo.raw = raw; memo.payload = payload; memo.sources = sources; memo.direct = null;
   return sources;
 }
 function _folderForgetDragSources() {
   _folderOverSourcesMemo.raw = null;
   _folderOverSourcesMemo.payload = null;
   _folderOverSourcesMemo.sources = null;
+  _folderOverSourcesMemo.direct = null;
   _folderDecisionMemo.key = '';
   _folderDecisionMemo.sources = null;
   _folderDecisionMemo.decision = null;
@@ -1445,9 +1471,12 @@ function _folderDropDecision(event, targetItem, options = {}) {
   if (typeof isItemLocked === 'function' && isItemLocked(targetItem.path)) return blocked('編集ロック中のため、ここには置けません');
   const sources = Array.isArray(options.sources) ? options.sources : _folderDragSourcesForOver(event);
   // 同じドロップ先・修飾キー・ドラッグ内容なら前回の判定を使う（dragover のたびに全件を調べ直さない）
-  const memoKey = `${targetItem.type}|${targetItem.path}|${shift ? 1 : 0}|${alt ? 1 : 0}`;
+  const attachment = !isSheet && !alt && ((typeof MeldexDnD !== 'undefined' && MeldexDnD.transferTypes?.(event))
+    || event.dataTransfer?.types)?.includes?.('application/x-meldex-sheet-attachment');
+  const memoKey = `${targetItem.type}|${targetItem.path}|${shift ? 1 : 0}|${alt ? 1 : 0}|${attachment ? 1 : 0}`;
   if (_folderDecisionMemo.key === memoKey && _folderDecisionMemo.sources === sources) return _folderDecisionMemo.decision;
   const decision = _folderDropDecisionFor(targetItem, isSheet, shift, alt, sources, blocked);
+  if (attachment && decision.operation === 'move') decision.operation = 'copy';
   _folderDecisionMemo.key = memoKey;
   _folderDecisionMemo.sources = sources;
   _folderDecisionMemo.decision = decision;
@@ -1459,16 +1488,22 @@ const _folderDecisionMemo = { key: '', sources: null, decision: null };
 
 function _folderDropDecisionFor(targetItem, isSheet, shift, alt, sources, blocked) {
   const targetKey = _folderMembershipKey(targetItem.path);
+  // Desktop の一覧は項目を保存先からの相対の場所で持ち、開いているフォルダは絶対の場所のことがある。
+  // 同じ基準へ直した値でも比べる（同じフォルダへ戻しただけで移動の要求と一覧の描き直しを起こさない）。
+  const targetLocal = _folderLocalPathKey(targetItem.path);
   if (sources.some(source => {
     const key = _folderMembershipKey(source?.path || '');
-    return key && (key === targetKey || targetKey.startsWith(key + '/'));
+    if (key && (key === targetKey || targetKey.startsWith(key + '/'))) return true;
+    const local = key ? _folderLocalPathKey(key) : '';
+    return !!local && (local === targetLocal || targetLocal.startsWith(local + '/'));
   })) return blocked('フォルダをそれ自身の中へは置けません');
   if (!isSheet && sources.some(source => source?.type === 'entity')) return blocked('シートのトピックはフォルダへ移動できません（シート・ボードへドロップすると配置できます）');
   if (alt) return { operation: 'link' };
   // シートへ置くフォルダ・シート・トピックは従来どおり移動（参照トピックにできるのはファイルだけ）
   if (isSheet) return { operation: shift || _folderDropHasStructuralSource(sources) ? 'sheet-move' : 'sheet-reference' };
   if (sources.some(source => source?.linked)) return blocked('リンクファイルは移動できません（Alt＋ドラッグで別のフォルダにもリンクファイルを作れます）');
-  if (sources.length && sources.every(source => _folderMembershipKey(_folderParentPath(source.path)) === targetKey)) {
+  if (sources.length && sources.every(source => _folderMembershipKey(_folderParentPath(source.path)) === targetKey
+      || (!!source?.path && _folderParentPath(_folderLocalPathKey(source.path)) === targetLocal))) {
     return blocked('すでにこのフォルダにあります');
   }
   return { operation: 'move' };
@@ -1485,10 +1520,11 @@ function _folderShowDropDecision(event, element, decision) {
   if (event.dataTransfer) {
     event.dataTransfer.dropEffect = decision.blocked ? 'none'
       : decision.operation === 'link' || decision.operation === 'sheet-reference' ? 'link'
-        : decision.operation === 'import' ? 'copy' : 'move';
+        : decision.operation === 'import' || decision.operation === 'copy' ? 'copy' : 'move';
   }
   const label = decision.blocked ? decision.reason : MeldexDnD.dropOperationLabel(decision.operation);
-  if (element) MeldexDnD.showDropIndicator(element, { label, blocked: !!decision.blocked });
+  // 呼び出し元がカードか一覧自体を渡すので、共通枠の描画時に祖先を探し直さない。
+  if (element) MeldexDnD.showDropIndicator(element, { label, blocked: !!decision.blocked, _resolvedNode: true });
   MeldexDnD.showDropHint(event, decision);
 }
 
@@ -1554,10 +1590,13 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
       });
     }
   };
+  const copying = items.every(source => source.sourceSurface === 'sheet-image');
+  const action = copying ? 'コピー' : '移動';
+  const copies = [];
   const progress = window.MeldexImportProgress;
-  const progressToken = progress?.beginOperation?.('ファイルを移動中', items.length, { delayMs: 0, kind: 'file-move' });
+  const progressToken = progress?.beginOperation?.(`ファイルを${action}中`, items.length, { delayMs: 0, kind: copying ? 'file-copy' : 'file-move' });
   // 通信の調査記録は完了時の詳細に添える。処理中の見出しには表示しない。
-  const moveTrace = window.MeldexIntakeTrace?.begin?.('ファイルの移動');
+  const moveTrace = window.MeldexIntakeTrace?.begin?.(`ファイルの${action}`);
   const pendingPaths = items.filter(source => source.sourceSurface !== 'sheet-image' && _folderIsDirectChildOfCurrent(source.path))
     .map(source => _folderMembershipKey(source.path));
   const pendingSelection = _folderSelectedItems.map(item => item.path);
@@ -1569,9 +1608,10 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   // 取り消しの枠はドロップの時点で取る（画面の読み直しの後に記録していたので、その間の Ctrl+Z が
   // 前の操作を取り消していた。フォルダツリーの削除・改名と同じ型: 2026-11-22 M-014 フォルダパネル網羅テスト）。
   const moveReservation = typeof historyReserve === 'function'
-    ? historyReserve(`フォルダパネル: ${items.length} 件を移動`, '', `→ ${targetPath}`, { preserveRedoOnCancel: true })
+    ? historyReserve(`フォルダパネル: ${items.length} 件を${action}`, '', `→ ${targetPath}`, { preserveRedoOnCancel: true })
     : null;
   try {
+  if (typeof _folderCancelPendingSelection === 'function') _folderCancelPendingSelection(items);
   pendingPaths.forEach(path => _folderPendingMovePaths.add(path));
   if (pendingPaths.length) renderFolderGrid({ preserveSelectedPaths: pendingSelection });
   // 移動先のフォルダの名前の変更がまだ保存中なら、終わるのを待って新しい場所へ移動する。
@@ -1616,6 +1656,11 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
         // The move is committed. A detached view cannot turn it into a failed
         // file operation or keep the other editors bound to the old path.
         const oldPath = source.path;
+        if (copySource) {
+          if (!res?.new_path || _folderDropPathsEqual(res.new_path, oldPath)) throw new Error('コピー先を確認できません');
+          copies.push({ path: res.new_path, name: res.new_name || source.name, type: source.type,
+            kind: 'file', file_id: res.file_id, provider_id: res.provider_id });
+        }
         ok += 1;
         if (!copySource) movedItems.push({
           oldPath,
@@ -1681,7 +1726,7 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     });
     if (unappliedMoves.length) reflectMoves(unappliedMoves);
   } finally {
-    if (!movedItems.length) moveReservation?.cancel();
+    if (!movedItems.length && !copies.length) moveReservation?.cancel();
     const destLabel = targetItem?.name || String(targetPath).split('/').pop() || targetPath;
     const traced = moveTrace?.finish?.();
     const keepTrace = !!traced && (failures.length > 0 || traced.slow);
@@ -1689,11 +1734,11 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
     progress?.finishOperation?.(progressToken, {
       failed: failures.length,
       label: failures.length
-        ? `「${destLabel}」への移動`
+        ? `「${destLabel}」への${action}`
         : ok > 0
-          ? `${ok}件を「${destLabel}」へ移動しました${skipNote}`
+          ? `${ok}件を「${destLabel}」へ${action}しました${skipNote}`
           : `同名の項目をスキップしました（${skippedCount}件）`,
-      summary: failures.length ? _folderMoveFailureSummary(ok, failures) : '',
+      summary: failures.length ? (copying ? `${ok}件コピー・${failures.length}件失敗` : _folderMoveFailureSummary(ok, failures)) : '',
       details: keepTrace ? [...failures, ...moveTrace.details()] : failures,
       ...(keepTrace && !failures.length ? { dismissMs: 120000 } : {}),
     });
@@ -1720,11 +1765,28 @@ async function _folderMoveItemsFromDrop(event, targetItem, payloadOverride) {
   if (failures.length) {
     const first = failures[0];
     const reason = String(first.error?.userMessage || first.error?.message || '');
-    showStatus(`${ok}件を移動、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
+    showStatus(`${ok}件を${action}、${failures.length}件は失敗しました${reason ? `（${reason}）` : ''}`, true);
   } else if (ok > 0) {
-    showStatus(`${ok}件を「${targetItem.name || targetPath}」へ移動しました` + (skippedCount ? `（${skippedCount}件スキップ）` : ''));
+    showStatus(`${ok}件を「${targetItem.name || targetPath}」へ${action}しました` + (skippedCount ? `（${skippedCount}件スキップ）` : ''));
   } else if (skippedCount > 0) {
     showStatus(`同名の項目をスキップしました（${skippedCount}件）`);
+  }
+  if (copies.length) {
+    // 元に戻す・やり直しの後の一覧の更新。共通の更新は「メインがフォルダ表示で、いま操作中のフォルダパネル」しか
+    // 合わせない。落とした先がサブパネルのフォルダで、メインがシートの時などは、その面の一覧をここで合わせる
+    // （元に戻してコピーを消しても、サブパネルにカードが残っていた）。
+    const refreshCopies = async () => {
+      const parents = copies.map(item => _outlinerParentPath(item.path));
+      const covered = (surface || null) === (_folderInteractionSurface || null)
+        && typeof _outlinerFolderPanelShows === 'function' && _outlinerFolderPanelShows(parents);
+      await _outlinerSyncFoldersOrReload(parents);
+      if (covered) return;
+      try { await onDropSurface(() => _folderRefreshCurrentFolder()); }
+      catch (error) { console.warn('[Meldex] コピー先の一覧の更新に失敗しました', error); }
+    };
+    const registerCopies = () => _pushCreatedOutlinerItemsHistory(copies, 'フォルダパネル: 添付をコピー', '', { refresh: refreshCopies });
+    if (moveReservation && !movedItems.length) moveReservation.capture(registerCopies); else registerCopies();
+    onDropSurface(() => _folderApplySavedDropResults(targetPath, copies.map(item => ({ item })), []));
   }
   if (!movedItems.length) return ok;
   const registerMoves = () => window.MeldexFileMoveHistory?.register?.(movedItems, {
@@ -2187,11 +2249,24 @@ function _folderIsDirectChildOfCurrent(path) {
   return current.endsWith('/' + parent) || parent.endsWith('/' + current);
 }
 
-function _folderManualDropIntent(event, targetElement, targetItem) {
+// 同じ一覧を横切る間、選択元のうちこのフォルダ直下の項目だけを一度選ぶ。
+// 面を移ると入れ替え、ドラッグ元が変わるか操作が終わると内容と共に捨てる。
+function _folderDirectDragSourcesForOver(event) {
+  const sources = _folderDragSourcesForOver(event);
+  const memo = _folderOverSourcesMemo;
+  if (!memo.direct || memo.direct.folder !== _folderPath) {
+    memo.direct = { folder: _folderPath, items: sources.filter(source => _folderIsDirectChildOfCurrent(source.path)) };
+  }
+  return memo.direct.items;
+}
+
+function _folderManualDropIntent(event, targetElement, targetItem, directSources = null) {
   if (!event || !targetElement || !targetItem?.path || event.altKey) return null;
-  const sources = _folderDragSourcesForOver(event).filter(source => (
-    _folderIsDirectChildOfCurrent(source.path) && source.path !== targetItem.path
-  ));
+  const sources = directSources
+    ? directSources.filter(source => source.path !== targetItem.path)
+    : _folderDragSourcesForOver(event).filter(source => (
+      _folderIsDirectChildOfCurrent(source.path) && source.path !== targetItem.path
+    ));
   if (!sources.length || !_folderIsDirectChildOfCurrent(targetItem.path)) return null;
   // 矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む（M-027）
   const rect = typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect

@@ -383,6 +383,10 @@ class ScriptNoteEditor {
       this._updateTextCellSelectionUI?.();
       this._updateRowSelectionUI?.();
       this._applyReadOnlyDom?.();
+    } else if (!previousDocument && options?.prepareRows && (this.doc.rows.length >= 200 || window._meldexStartupRestoring)
+        && this.doc.editor?.viewMode === 'vertical' && this.doc.editor.wrapMode) {
+      // 新規の非アクティブ面だけ。編集中の再読込・競合解決は同期のままにする。
+      options.prepareRows(this._renderSteps(true));
     } else this._render();
     this._pushUndo('初期状態');
     if (coordinator && path && conflictGeneration != null) {
@@ -606,7 +610,8 @@ class ScriptNoteEditor {
         const localJson = this.collectDocJson();
         await window.MeldexDraftRecovery?.saveDraft?.(path, localJson, this._lastSavedEtag || '');
         const fallback = path.replace(/\.scriptnote\.json$/i, '_copy.scriptnote.json')
-          .replace(/\.mel-scenario$/i, '_copy.mel-scenario');
+          .replace(/\.mel-scenario$/i, '_copy.mel-scenario')
+          .replace(/\.mscn$/i, '_copy.mscn');
         const nextPath = typeof cfPrompt === 'function'
           ? await cfPrompt('別名保存', fallback === path ? path + '_copy' : fallback)
           : '';
@@ -1219,7 +1224,7 @@ class ScriptNoteEditor {
     rowEl.style.background = '';
     // キャラ列。キャラ固有の名前書式だけを適用し、本文書式とは分離する。
     if (characterBtn) {
-      const nameStyle = character ? character.roleStyle || {} : this._emptyCharacterStyle(chara);
+      const nameStyle = character ? character.roleStyle || {} : GBScriptNoteRoleModel.emptyCharacterStyle(this.doc, chara);
       const characterStyle = {
         bgColor: nameStyle.bgColor || character?.bgColor,
         textColor: nameStyle.textColor || character?.nameColor || character?.textColor,
@@ -1469,13 +1474,23 @@ class ScriptNoteEditor {
     let lastSize = Number.isFinite(measuredSize) && measuredSize > 0 ? Math.round(measuredSize) : readSize();
     this._wrapResizeLastSize = lastSize;
     const scheduleRender = () => {
-      if (this._wrapResizeTimer != null) return;
+      // 境界を動かす間だけ連続する通知をまとめる。最後の通知の実寸で段を確定する。
+      const resizing = isVertical && scroll.ownerDocument.querySelector('.gb-split-handle.active');
+      if (this._wrapResizeTimer != null) {
+        if (!isVertical) return;
+        clearTimeout(this._wrapResizeTimer);
+      }
       this._wrapResizeTimer = setTimeout(() => {
         this._wrapResizeTimer = null;
         if (!this.host || !this.doc || !scroll.isConnected || !this.host.contains(scroll)) return;
         const state = this.doc.editor || {};
         const currentMode = state.viewMode || 'horizontal';
         if (!state.wrapMode || currentMode !== viewMode) return;
+        // 分割中にタイマーから矩形を読むと、書換え直後のシートも同期配置される。
+        if (isVertical && scroll.ownerDocument.querySelector('.gb-split-handle.active')) {
+          scheduleRender();
+          return;
+        }
         // 予約から実行までに隠れた場合も、次の表示時まで段組みを保留する。
         if (readSize() <= 0) {
           lastSize = 0;
@@ -1483,9 +1498,10 @@ class ScriptNoteEditor {
           return;
         }
         this._repackWrapForResize?.();
+        if (typeof GBLayout !== 'undefined') GBLayout.noteHeavyLayout?.();
         const editor = scroll.querySelector?.('.sn2-editor');
         if (editor) this._setupPanSpacer?.(scroll, editor, currentMode);
-      }, 0);
+      }, resizing ? 80 : 0);
     };
     const checkSize = () => {
       const nextSize = readSize();
@@ -1512,7 +1528,11 @@ class ScriptNoteEditor {
       this._wrapResizeWindowHandler = checkSize;
       window.addEventListener('resize', this._wrapResizeWindowHandler);
     }
-    this._wrapResizeInterval = setInterval(checkSize, 180);
+    // ResizeObserver がある時も倍率変更等の見落としを補う。ドラッグ中の
+    // ポーリングだけを省き、通常の寸法通知と最終幅の検査は維持する。
+    this._wrapResizeInterval = setInterval(() => {
+      if (!isVertical || !scroll.ownerDocument.querySelector('.gb-split-handle.active')) checkSize();
+    }, 180);
   }
 
   _getCustomColumns() {
@@ -1580,7 +1600,12 @@ class ScriptNoteEditor {
   }
 
   _render() {
+    this._renderSteps(false).next();
+  }
+
+  *_renderSteps(cooperative) {
     if (!this.host || !this.doc) return;
+    const renderId = this._renderId = (this._renderId || 0) + 1;
     this._repackWrapForResize = null;
     this._wrapRowSizeUnchanged = null;
     this._prepareWrapRowHeights = null;
@@ -1596,7 +1621,9 @@ class ScriptNoteEditor {
     const savedScrollLeft = prevScroll ? prevScroll.scrollLeft : 0;
     // 初回の段分けの目安だけを旧領域から読む。新しい本文を置いた後に
     // settleWrapPackingが現在の実寸で全行の収まりを確定する。
-    const previousViewportRect = prevScroll?.getBoundingClientRect();
+    const previousViewportRect = prevScroll?.getBoundingClientRect()
+      ?? (this.doc.editor?.wrapMode && this.doc.editor.viewMode === 'vertical'
+        ? this.host.getBoundingClientRect() : null);
     this._calcCache = null;
     const calc = this._calcPagePanel();
     const viewMode = this.doc.editor?.viewMode || 'horizontal';
@@ -1914,7 +1941,8 @@ class ScriptNoteEditor {
       h.appendChild(spacer);
       return h;
     };
-    const header = buildHeader(true);
+    // 折り返しでは段ごとに見出しを作る。通常表示用の未使用のイベント付き見出しは作らない。
+    const header = wrapMode ? null : buildHeader(true);
 
     // CSS変数で列幅/高さを設定
     const setColVars = (el) => {
@@ -1937,9 +1965,16 @@ class ScriptNoteEditor {
     const sb = this.doc.editor?.spreadBorder;
     const allRowEls = [];
     const allRowCalcs = []; // 見開き区切り判定用
+    // DOMに接続する前の生成だけを小分けにする。表示・保存の対象に部分的な本文を渡さない。
+    let sliceStart = cooperative ? performance.now() : 0;
     let prevVisibleRow = null;
     let prevVisibleCalc = null;
     for (let i = 0; i < this.doc.rows.length; i++) {
+      if (cooperative && performance.now() - sliceStart >= 12) {
+        yield;
+        if (this._renderId !== renderId) return;
+        sliceStart = performance.now();
+      }
       // フィルタで非表示
       if (!this._isRoleVisible(this.doc.rows[i])) continue;
       const prevRow = prevVisibleRow;

@@ -677,7 +677,12 @@
   function applyDefaultTheme(id, options = {}) {
     const before = _captureThemeSettingsStorage(THEME_SETTINGS_HISTORY_KEYS);
     const stored = _withThemeSettingsHistorySuppressed(() => {
-      const nextId = setDefaultThemeId(id, { skipHistory: true });
+      // テーマ未選択の旧配色は editor-theme だけにある。起動時の既定色を選択として
+      // 保存すると、直後の loadColorSettings がその配色を古い写しとして削除してしまう。
+      const restoringUnnamed = options.preserveStoredThemeUi && options.silent && options.skipHistory
+        && id === 'builtin-dark' && !localStorage.getItem(DEFAULT_THEME_KEY)
+        && !localStorage.getItem('editor-theme-name') && localStorage.getItem('editor-theme');
+      const nextId = restoringUnnamed ? id : setDefaultThemeId(id, { skipHistory: true });
       const shouldResetColorSet = options.resetThemeColorSet === true || (!options.silent && options.resetThemeColorSet !== false);
       if (shouldResetColorSet) {
         cancelThemeColorSetCommit();

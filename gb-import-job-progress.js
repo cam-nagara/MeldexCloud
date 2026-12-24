@@ -16,6 +16,7 @@
   'use strict';
 
   const JOB_POLL_INTERVAL_MS = 1200;
+  const LOCAL_SEARCH_INITIAL_DELAYS = [80, 240, 400];
   // Worker completion, not elapsed time, determines when observation ends.
   // A caller may still request an explicit diagnostic polling limit.
   const JOB_MAX_POLLS = Infinity;
@@ -95,7 +96,11 @@
       await cancelIfRequested();
       let job;
       try {
-        job = await apiFetch('/jobs/' + encodeURIComponent(jobId), { silentError: true });
+        // 最初の確認だけ、完了を本体側で短く待って受け取る（短い処理を次の確認の間隔まで待たせない）。
+        // 待ち時間を解釈しない旧バックエンドは即時に状態を返し、以後は通常の間隔で確認する。
+        const waitMs = i === 0 ? Math.min(Math.max(Number(options.initialStatusWaitMs) || 0, 0), 1000) : 0;
+        job = await apiFetch('/jobs/' + encodeURIComponent(jobId) + (waitMs ? '?wait_ms=' + waitMs : ''),
+          { silentError: true });
       } catch (err) {
         // 一時的な通信タイムアウトはポーリングを継続する（処理はサーバ側で継続中）
         const status = Number(err?.status || err?.statusCode || 0);
@@ -134,7 +139,16 @@
         error.errorStatus = job.error_status || null;
         throw error;
       }
-      await delay(pollIntervalMs);
+      // ローカル全文検索では、すぐ終わる検索も最初の進捗取得で実行中だと
+      // 次の確認まで丸1.2秒待っていた。先頭だけ早く確認し、長い処理は通常の間隔へ戻す。
+      const fastSearch = options.startMethod === 'GET' && String(startPath).startsWith('/search?')
+        && options.pollIntervalMs === undefined && !hasPollLimit;
+      // 被リンクの再構築では、150ms直後に完了した場合も短い間隔で再確認。
+      // 指定の回数を過ぎた処理、待機中の処理、再試行には通常の間隔を使う。
+      const initial = options.initialRunningPollMs?.[i];
+      const interval = job.status === 'running' && Number.isFinite(initial) && initial > 0
+        ? Math.min(initial, pollIntervalMs) : pollIntervalMs;
+      await delay(fastSearch ? (LOCAL_SEARCH_INITIAL_DELAYS[i] ?? pollIntervalMs) : interval);
     }
     const error = new Error('処理が長時間続いています。保存処理は裏側で続いている可能性があります。');
     error.name = 'LongRunningJobError';

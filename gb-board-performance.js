@@ -87,7 +87,7 @@ function bdMarkFastCardRenderUsed() {
   _bdFastCardRenderUsed = true;
 }
 
-function bdAppendFastNode(node) {
+function bdAppendFastNode(node, appendResult) {
   if (!node || !node.id || typeof document === 'undefined') return false;
   const container = document.getElementById('bd-nodes');
   if (!container) return false;
@@ -96,6 +96,13 @@ function bdAppendFastNode(node) {
   const ok = typeof bdReplaceNodeElement === 'function'
     ? bdReplaceNodeElement(node, { fastCardRender })
     : false;
+  // true には非表示・内包先の描画も含む。通常の実体を配置・計測できた時だけ通知する。
+  if (appendResult && ok === true && fastCardRender === false && !bdIsMassiveBoardActive()
+      && typeof bdGetBoardElement === 'function' && bdGetBoardElement('nodes') === container) {
+    const el = document.getElementById('bdn-' + node.id);
+    appendResult.rendered = el?.isConnected === true && el.parentNode === container
+      && el.dataset?.cardId === node.id && node._rw > 0 && node._rh > 0;
+  }
   if (ok && fastCardRender) {
     bdMarkFastCardRenderUsed();
     // 軽量DOMは入力直後だけに限定し、呼び出し元が予約を忘れても次のflushで必ず
@@ -388,12 +395,12 @@ function bdResolveSelectionUiContext(nodeId, preferredNodeEl) {
   return { root, layer, nodeEl };
 }
 
-function bdSyncSelectionRectForNode(nodeOrId, preferredNodeEl, measuredSize) {
+function bdSyncSelectionRectForNode(nodeOrId, preferredNodeEl, measuredSize, resolvedContext) {
   const node = typeof nodeOrId === 'string'
-    ? (typeof bd !== 'undefined' ? bd.nodes.find(n => n.id === nodeOrId) : null)
+    ? bdFastNodeById(nodeOrId)
     : nodeOrId;
   if (!node || !node.id || node.contained || typeof document === 'undefined') return false;
-  const { layer, nodeEl: el } = bdResolveSelectionUiContext(node.id, preferredNodeEl);
+  const { layer, nodeEl: el } = resolvedContext || bdResolveSelectionUiContext(node.id, preferredNodeEl);
   if (!layer || !el || !el.isConnected) return false;
   const started = bdPerfStart('bdSyncSelectionRectForNode');
   const isSelected = typeof bd !== 'undefined' && bd.selected && bd.selected.has(node.id);
@@ -441,19 +448,23 @@ function bdPositionResizeHandles(layer, node, width, height, selected, handles) 
   }
 }
 
-function bdSyncResizeHandleForNode(nodeOrId, preferredNodeEl) {
+function bdSyncResizeHandleForNode(nodeOrId, preferredNodeEl, measurements, recordMeasurements) {
   const node = typeof nodeOrId === 'string'
-    ? (typeof bd !== 'undefined' ? bd.nodes.find(n => n.id === nodeOrId) : null)
+    ? bdFastNodeById(nodeOrId)
     : nodeOrId;
   if (!node || !node.id || node.contained || typeof document === 'undefined') return false;
-  const { layer, nodeEl: el } = bdResolveSelectionUiContext(node.id, preferredNodeEl);
+  const context = bdResolveSelectionUiContext(node.id, preferredNodeEl);
+  const { layer, nodeEl: el } = context;
   if (!layer || !el || !el.isConnected) return false;
   const started = bdPerfStart('bdSyncResizeHandleForNode');
-  const measuredSize = node.minimized ? null : { width: el.offsetWidth, height: el.offsetHeight };
-  bdSyncSelectionRectForNode(node, el, measuredSize);
+  const isSelected = typeof bd !== 'undefined' && bd.selected?.has(node.id);
+  const measuredSize = isSelected ? measurements?.get(el) ?? { width: el.offsetWidth, height: el.offsetHeight } : null;
+  if (measuredSize && recordMeasurements) recordMeasurements.set(el, measuredSize);
+  // 埋め込み先が別ルートなら、枠のレイヤーは従来どおりカード側から引き直す。
+  const sameRoot = context.root !== document && el.closest?.('.gb-canvas-root') === context.root;
+  bdSyncSelectionRectForNode(node, el, measuredSize, sameRoot ? context : null);
   const safeId = MeldexEscape.cssIdent(node.id);
   const handles = layer.querySelectorAll('.bd-resize[data-node-id="' + safeId + '"]');
-  const isSelected = typeof bd !== 'undefined' && bd.selected?.has(node.id);
   bdPositionResizeHandles(layer, node, measuredSize?.width, measuredSize?.height, isSelected, handles);
   bdPerfEnd('bdSyncResizeHandleForNode', started);
   return true;
@@ -739,6 +750,7 @@ let _bdMassiveMountedIds = new Set();
 let _bdMassivePinnedOrder = [];
 let _bdMassiveViewportRaf = 0;
 let _bdMassiveCanvasRaf = 0;
+let _bdOverviewRevision = 0;
 let _bdMassiveLastViewportKey = '';
 
 function bdFastCollectCollapsedHiddenIds(targetNodes) {
@@ -992,6 +1004,8 @@ function bdHideMassiveBoardOverlay(canvasEl) {
   const cv = canvasEl || (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || (typeof document !== 'undefined' ? document.getElementById('bd-canvas') : null);
   const lod = cv?.querySelector?.(':scope > canvas[data-bd-role="massive-lod-canvas"]');
   if (lod) {
+    lod._overviewFrame = null;
+    if (lod._overviewGpu) lod._overviewGpu.canvas.style.display = 'none';
     lod.style.display = 'none';
     const ctx = lod.getContext('2d');
     if (ctx) ctx.clearRect(0, 0, lod.width, lod.height);
@@ -1119,6 +1133,153 @@ function _bdReconcileMassiveDomNodes(container, targetIds, renderContext) {
   _bdMassiveMountedIds = presentIds;
 }
 
+// 縮小表示の単色カードと直線を、色ごとに一括転送する。DOM とヒット判定は共通。
+function _bdCreateOverviewGpu(lod) {
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', { depth: false, stencil: false, failIfMajorPerformanceCaveat: true });
+  if (!gl) return null;
+  const program = gl.createProgram();
+  function attach(type, source) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, '#version 300 es\n' + source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    gl.deleteShader(shader);
+  }
+  attach(gl.VERTEX_SHADER, `
+    layout(location=0) in vec4 rect;
+    uniform vec4 camera;
+    uniform vec2 size;
+    uniform vec2 turn;
+    void main() {
+      vec2 uv = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+      vec2 p = rect.xy * camera.z;
+      if (camera.w > 0.) {
+        vec2 delta = (rect.zw - rect.xy) * camera.z;
+        p += delta * uv.x + vec2(-delta.y,delta.x) * ((uv.y-.5)/max(.0001,length(delta)));
+      } else {
+        p += rect.zw * camera.z * uv;
+      }
+      p += camera.xy - size*.5;
+      p = mat2(turn.x,turn.y,-turn.y,turn.x) * p;
+      gl_Position = vec4(p * vec2(2.,-2.) / size, 0., 1.);
+    }`);
+  attach(gl.FRAGMENT_SHADER, `
+    precision mediump float;
+    uniform vec4 tint;
+    out vec4 color;
+    void main() { color = tint; }`);
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    gl.deleteProgram(program);
+    return null;
+  }
+  gl.useProgram(program);
+  const uniform = name => gl.getUniformLocation(program, name);
+  const size = uniform('size'), camera = uniform('camera'), turn = uniform('turn'), tint = uniform('tint');
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  canvas.style.cssText = lod.style.cssText;
+  canvas.setAttribute('aria-hidden', 'true');
+  canvas.dataset.bdRole = 'overview-gpu';
+  lod.after(canvas);
+  canvas.addEventListener('webglcontextlost', () => {
+    canvas.style.display = 'none';
+    lod._overviewGpu = null;
+    if (lod.isConnected && lod.style.display !== 'none') bdScheduleMassiveCanvasDraw();
+  });
+  let uploaded = null;
+  let staging = new Float32Array(0);
+  return {canvas, draw(vp, lines, cards, colors) {
+    if (gl.isContextLost()) return false;
+    if (canvas.width !== lod.width) canvas.width = lod.width;
+    if (canvas.height !== lod.height) canvas.height = lod.height;
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const angle = (Number(bd.rotation) || 0) * Math.PI / 180;
+    gl.uniform2f(turn, Math.cos(angle), Math.sin(angle));
+    gl.uniform2f(size, vp.cw, vp.ch);
+    // パン・拡縮のみなら前フレームの頂点バッファを再利用する。
+    if (uploaded !== cards) {
+      let length = 0;
+      for (const group of [lines, cards]) for (const coords of group.values()) length += coords.length;
+      if (staging.length < length) staging = new Float32Array(length);
+      let offset = 0;
+      for (const group of [lines, cards]) for (const coords of group.values()) {
+        staging.set(coords, offset);
+        offset += coords.length;
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, staging, gl.STREAM_DRAW, 0, length);
+      uploaded = cards;
+    }
+    let offset = 0;
+    for (const group of [lines, cards]) {
+      gl.uniform4f(camera, Number(bd.panX)||0, Number(bd.panY)||0, vp.zoom, group === lines ? 1 : 0);
+      for (const [fill, coords] of group) {
+        const rgb = colors.get(fill);
+        gl.uniform4f(tint, (rgb >> 16)/255, ((rgb >> 8)&255)/255, (rgb&255)/255, group === lines ? .45 : 1);
+        gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, offset);
+        offset += coords.length * 4;
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, coords.length / 4);
+      }
+    }
+    return !gl.isContextLost();
+  }};
+}
+
+function _bdDrawOverviewGpu(lod, vp, lines, cards) {
+  if (lines.size + cards.size > 64 || lod._overviewGpu === null) return false;
+  const colors = new Map();
+  for (const fill of [...lines.keys(), ...cards.keys()]) {
+    if (!/^#(?:[a-f0-9]{3}|[a-f0-9]{6})$/i.test(fill)) return false;
+    const hex = fill.slice(1);
+    colors.set(fill, parseInt(hex.length === 3 ? hex.replace(/./g, '$&$&') : hex, 16));
+  }
+  try {
+    if (!lod._overviewGpu) lod._overviewGpu = _bdCreateOverviewGpu(lod);
+    return !!lod._overviewGpu?.draw(vp, lines, cards, colors);
+  } catch {
+    if (lod._overviewGpu) lod._overviewGpu.canvas.remove();
+    lod._overviewGpu = null;
+    return false;
+  }
+}
+
+function _bdPaintMassiveShapes(ctx, vp, lineBuckets, fillBuckets, drawBorders, defaultBorder) {
+  if (lineBuckets.size) {
+    const worldLineWidth = Math.max(1 / vp.zoom, Math.min(2.5, 1.4));
+    ctx.lineWidth = worldLineWidth;
+    ctx.globalAlpha = vp.zoom < 0.2 ? 0.45 : 0.72;
+    lineBuckets.forEach((coords, color) => {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      for (let i = 0; i < coords.length; i += 4) {
+        ctx.moveTo(coords[i], coords[i + 1]);
+        ctx.lineTo(coords[i + 2], coords[i + 3]);
+      }
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 1;
+  }
+  fillBuckets.forEach((rects, fill) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    for (let i = 0; i < rects.length; i += 4) {
+      ctx.rect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
+    }
+    ctx.fill();
+    if (drawBorders) {
+      ctx.strokeStyle = defaultBorder;
+      ctx.lineWidth = Math.max(1 / vp.zoom, 1);
+      ctx.stroke();
+    }
+  });
+}
+
 function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
   if (!bdIsMassiveBoardActive()) return;
   const cv = (typeof bdGetBoardElement === 'function' ? bdGetBoardElement('canvas') : null) || document.getElementById('bd-canvas');
@@ -1159,10 +1320,27 @@ function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
   const accentColor = (rootCs?.getPropertyValue('--accent') || '#3b82f6').trim() || '#3b82f6';
   const defaultLineColor = (bd.lineStyles?.[0]?.color || defaultBorder || '#6b7280').trim();
 
+  const entries = viewportEntries || bdMassiveQueryWorldRect(vp.x0, vp.y0, vp.x1, vp.y1);
+  const count = entries.length;
+  const fullView = vp.zoom < .16 && count >= 2048 && count === _bdMassiveVisibleNodes.length
+    && !_bdMassiveMountedIds.size && !bd.selected?.size && !bd.selectedConnIds?.size;
+  const previous = lod._overviewFrame;
+  const showLines = bd.displayFilters?.showConnections !== false;
+  if (fullView && previous && previous.nodes === _bdMassiveVisibleNodes
+      && previous.mutation === bd._topicMutationVersion
+      && previous.revision === _bdOverviewRevision && previous.connections === bd.connections
+      && previous.showLines === showLines && previous.line === defaultLineColor && previous.bg === defaultCardBg
+      && (lod._overviewGpu === null || _bdDrawOverviewGpu(lod, vp, previous.lines, previous.cards))) {
+    // WebGL が使えない場合も全景の色別座標は共通。パン・拡縮は現在の変換で描き直す。
+    if (lod._overviewGpu === null) _bdPaintMassiveShapes(ctx, vp, previous.lines, previous.cards, false, defaultBorder);
+    ctx.restore();
+    return;
+  }
+  lod._overviewFrame = null;
+  const lineBuckets = new Map();
   // 1) Draw visible connections in batched Canvas 2D stroke paths
   if (!(bd.displayFilters && bd.displayFilters.showConnections === false) && Array.isArray(bd.connections) && bd.connections.length > 0) {
     const selectedConns = bd.selectedConnIds instanceof Set ? bd.selectedConnIds : null;
-    const lineBuckets = new Map();
     const conns = bd.connections;
     const vx0 = vp.x0, vy0 = vp.y0, vx1 = vp.x1, vy1 = vp.y1;
     for (let i = 0; i < conns.length; i++) {
@@ -1188,7 +1366,7 @@ function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
         tx = Number(c.toPoint.x) || 0;
         ty = Number(c.toPoint.y) || 0;
       } else continue;
-      if ((fx < vx0 && tx < vx0) || (fx > vx1 && tx > vx1) || (fy < vy0 && ty < vy0) || (fy > vy1 && ty > vy1)) {
+      if (!fullView && ((fx < vx0 && tx < vx0) || (fx > vx1 && tx > vx1) || (fy < vy0 && ty < vy0) || (fy > vy1 && ty > vy1))) {
         continue;
       }
       const color = c.color || defaultLineColor;
@@ -1199,24 +1377,9 @@ function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
       }
       bucket.push(fx, fy, tx, ty);
     }
-    const worldLineWidth = Math.max(1 / vp.zoom, Math.min(2.5, 1.4));
-    ctx.lineWidth = worldLineWidth;
-    ctx.globalAlpha = vp.zoom < 0.2 ? 0.45 : 0.72;
-    lineBuckets.forEach((coords, color) => {
-      ctx.strokeStyle = color;
-      ctx.beginPath();
-      for (let i = 0; i < coords.length; i += 4) {
-        ctx.moveTo(coords[i], coords[i + 1]);
-        ctx.lineTo(coords[i + 2], coords[i + 3]);
-      }
-      ctx.stroke();
-    });
-    ctx.globalAlpha = 1;
   }
 
   // 2) Draw unmounted visible cards with adaptive LOD
-  const entries = viewportEntries || bdMassiveQueryWorldRect(vp.x0, vp.y0, vp.x1, vp.y1);
-  const count = entries.length;
   const drawBorders = vp.zoom >= 0.16 && count <= 12000;
   const drawText = vp.zoom >= 0.38 && count <= 1800;
   const fillBuckets = new Map();
@@ -1247,19 +1410,20 @@ function bdDrawMassiveLodCanvas(viewportBounds, viewportEntries) {
     }
   }
 
-  fillBuckets.forEach((rects, fill) => {
-    ctx.fillStyle = fill;
-    ctx.beginPath();
-    for (let i = 0; i < rects.length; i += 4) {
-      ctx.rect(rects[i], rects[i + 1], rects[i + 2], rects[i + 3]);
-    }
-    ctx.fill();
-    if (drawBorders) {
-      ctx.strokeStyle = defaultBorder;
-      ctx.lineWidth = Math.max(1 / vp.zoom, 1);
-      ctx.stroke();
-    }
-  });
+  const gpu = vp.zoom < 0.16 && count >= 2048 && !selectedRects.length
+    && _bdDrawOverviewGpu(lod, vp, lineBuckets, fillBuckets);
+  if (lod._overviewGpu) lod._overviewGpu.canvas.style.display = gpu ? 'block' : 'none';
+  if (fullView && (gpu || lod._overviewGpu === null)) {
+    lod._overviewFrame = {
+      nodes: _bdMassiveVisibleNodes, connections: bd.connections, revision: _bdOverviewRevision,
+      mutation: bd._topicMutationVersion, showLines, line: defaultLineColor, bg: defaultCardBg, lines: lineBuckets, cards: fillBuckets,
+    };
+  }
+  if (gpu) {
+    ctx.restore();
+    return;
+  }
+  _bdPaintMassiveShapes(ctx, vp, lineBuckets, fillBuckets, drawBorders, defaultBorder);
 
   if (selectedRects.length) {
     ctx.strokeStyle = accentColor;
@@ -1318,6 +1482,11 @@ function bdScheduleMassiveViewportSync() {
     bdHideMassiveBoardOverlay();
     return;
   }
+  // 表示範囲の更新は最後に必ず Canvas も描く。同一フレームで二重に描かない。
+  if (_bdMassiveCanvasRaf) {
+    cancelAnimationFrame(_bdMassiveCanvasRaf);
+    _bdMassiveCanvasRaf = 0;
+  }
   if (_bdMassiveViewportRaf) return;
   _bdMassiveViewportRaf = requestAnimationFrame(() => {
     _bdMassiveViewportRaf = 0;
@@ -1326,8 +1495,9 @@ function bdScheduleMassiveViewportSync() {
 }
 
 function bdScheduleMassiveCanvasDraw() {
+  _bdOverviewRevision++;
   if (!bdIsMassiveBoardActive()) return;
-  if (_bdMassiveCanvasRaf) return;
+  if (_bdMassiveViewportRaf || _bdMassiveCanvasRaf) return;
   _bdMassiveCanvasRaf = requestAnimationFrame(() => {
     _bdMassiveCanvasRaf = 0;
     bdDrawMassiveLodCanvas();

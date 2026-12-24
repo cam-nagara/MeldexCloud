@@ -419,11 +419,34 @@
     return !!el.closest(TRANSIENT_TOOLTIP_EXCLUDE_SELECTORS.join(','));
   }
 
+  // 画面全体を調べる確認（開いているダイアログ・メニュー）の結果を、ポインターが動いている間だけ短く使い回す。
+  // 以前は、ポインターが1つ動くたびに祖先の数だけ画面全体を調べ直していた（2,000項目のフォルダで、カードの上を
+  // 通るだけで1回あたり数十ms）。使い回すのは最長0.1秒で、押す・キー・右クリックの入力があれば捨てる。
+  // 説明を実際に出す直前（showFor）は必ず調べ直すので、開いたメニューやダイアログの上に説明が出ることはない。
+  const WHOLE_DOCUMENT_SCAN_REUSE_MS = 100;
+  let wholeDocumentScans = null;
+  let wholeDocumentScansAt = 0;
+  function forgetWholeDocumentScans() { wholeDocumentScans = null; }
+  function scanWholeDocumentOnce(key, compute) {
+    const now = performance.now();
+    if (!wholeDocumentScans || now - wholeDocumentScansAt > WHOLE_DOCUMENT_SCAN_REUSE_MS) {
+      wholeDocumentScans = new Map();
+      wholeDocumentScansAt = now;
+    }
+    if (!wholeDocumentScans.has(key)) wholeDocumentScans.set(key, compute());
+    return wholeDocumentScans.get(key);
+  }
+  ['pointerdown', 'pointerup', 'keydown', 'contextmenu', 'click'].forEach(type => {
+    document.addEventListener(type, forgetWholeDocumentScans, true);
+  });
+
   function activeModalOverlay() {
-    const overlays = [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)]
-      .filter(node => node instanceof HTMLElement && node.getClientRects().length > 0
-        && getComputedStyle(node).visibility !== 'hidden');
-    return overlays.length ? overlays[overlays.length - 1] : null;
+    return scanWholeDocumentOnce('modal', () => {
+      const overlays = [...document.querySelectorAll(MODAL_OVERLAY_SELECTOR)]
+        .filter(node => node instanceof HTMLElement && node.getClientRects().length > 0
+          && getComputedStyle(node).visibility !== 'hidden');
+      return overlays.length ? overlays[overlays.length - 1] : null;
+    });
   }
 
   function isBlockedByActiveModal(el) {
@@ -454,12 +477,14 @@
     if (!(el instanceof Element)) return false;
     if (el.matches(OPEN_MENU_SELECTOR)) return true;
     if (el.closest(OPEN_MENU_SELECTOR)) return false;
-    for (const menu of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
-      // 画面に浮かせて開くものだけを対象にする（ダイアログやパネルに常設の一覧は含めない）。
-      if (!menu.isConnected || menu.hidden || !menu.getClientRects().length) continue;
-      if (menu.parentElement === document.body || getComputedStyle(menu).position === 'fixed') return true;
-    }
-    return false;
+    return scanWholeDocumentOnce('menu', () => {
+      for (const menu of document.querySelectorAll(OPEN_MENU_SELECTOR)) {
+        // 画面に浮かせて開くものだけを対象にする（ダイアログやパネルに常設の一覧は含めない）。
+        if (!menu.isConnected || menu.hidden || !menu.getClientRects().length) continue;
+        if (menu.parentElement === document.body || getComputedStyle(menu).position === 'fixed') return true;
+      }
+      return false;
+    });
   }
 
   function isTooltipEligible(el) {
@@ -795,6 +820,7 @@
 
   function showFor(el, explicitText) {
     if (!el || !document.documentElement.contains(el)) return;
+    forgetWholeDocumentScans(); // 出す直前は、今の画面で確かめる
     if (isBlockedByActiveModal(el) || isBlockedByOpenMenu(el)) {
       hideNow({ suppressUntilLeave: true });
       return;
@@ -861,6 +887,7 @@
     if (tooltipEl) {
       tooltipEl.hidden = true;
       tooltipEl.classList.remove('is-visible');
+      tooltipEl.removeAttribute('data-explicit-help');
       tooltipEl.setAttribute('aria-hidden', 'true');
       tooltipEl.textContent = '';
     }
@@ -1188,6 +1215,8 @@
     // マウスでも同じ操作を使えるため、タッチ専用分岐にはしない。
     suppressNativeTitle(target);
     showFor(target);
+    // スマホUIはマウスを乗せて出る説明を隠す。「?」を押して求めた説明だけは区別して表示する。
+    if (activeEl === target && tooltipEl) tooltipEl.setAttribute('data-explicit-help', '1');
   }
 
   function handleImmediateDismiss() {

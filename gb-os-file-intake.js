@@ -121,9 +121,11 @@
       if (!ticket.cancelled && error?.status !== 409) showStatus(error.message, true);
     }).finally(() => { if (pending === ticket) pending = null; });
   }, true);
-  document.addEventListener('dragover', event => {
-    if (Array.from(event.dataTransfer?.types || []).includes('Files') && surface(event.target)) event.preventDefault();
-  }, true);
+  const acceptFileDrag = (event, types = Array.from(event.dataTransfer?.types || [])) => {
+    if (types.includes('Files') && surface(event.target)) event.preventDefault();
+  };
+  if (typeof MeldexDnD !== 'undefined' && MeldexDnD.onDragOverCapture) MeldexDnD.onDragOverCapture(acceptFileDrag);
+  else document.addEventListener('dragover', acceptFileDrag, true);
   const markInternalCopy = items => {
     // Replace a previous Explorer CF_HDROP when the user copies Meldex items.
     // Otherwise the next paste could import an older OS selection instead.

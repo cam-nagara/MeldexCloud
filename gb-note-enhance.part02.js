@@ -472,6 +472,7 @@ function _ensureTableRowDragHandle() {
     handle.style.left = ((rect.left - 22) / z) + 'px';
   };
   const cleanupDrag = () => {
+    document.removeEventListener('dragover', onTableRowOver, true);
     clearDropMarker();
     if (handle._dragRow) {
       handle._dragRow.style.opacity = '';
@@ -546,12 +547,13 @@ function _ensureTableRowDragHandle() {
       return;
     }
     handle._dragRow = row;
+    document.addEventListener('dragover', onTableRowOver, true);
     row.style.opacity = '0.35';
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', 'table-row');
   });
 
-  document.addEventListener('dragover', (e) => {
+  function onTableRowOver(e) {
     const dragRow = handle._dragRow;
     if (!dragRow) return;
     e.preventDefault();
@@ -565,7 +567,7 @@ function _ensureTableRowDragHandle() {
     if (dropRow && dropRow !== target) dropRow.style.boxShadow = '';
     dropRow = target;
     dropRow.style.boxShadow = dropMarkerShadow(target, dropBefore);
-  }, true);
+  }
 
   document.addEventListener('drop', (e) => {
     const dragRow = handle._dragRow;

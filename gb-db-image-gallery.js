@@ -305,7 +305,8 @@ async function uploadImagePropertyFiles(files, entityPath, propName, val, ptc, s
   const writeOptions = { ...saveOptions,
     historyScope: typeof saveOptions.historyScope === 'function' ? saveOptions.historyScope() : saveOptions.historyScope };
   const options = _imagePropOptions(ptc);
-  const current = parseImagePropertyValue(val?.value);
+  // 直前の保存に失敗していれば、保存済みの古い一覧より画面で編集中の一覧を優先する。
+  const current = parseImagePropertyValue(writeOptions.galleryItems ?? val?.value);
   const accepted = Array.from(files || []).filter(file => _isAcceptedAttachmentFile(file, options.accept));
   if (!accepted.length) { showStatus('添付できるファイルがありません', true); return current; }
   const room = Math.max(0, options.maxCount - current.length);
@@ -357,8 +358,13 @@ async function uploadImagePropertyFiles(files, entityPath, propName, val, ptc, s
     }
   }
   if (added > 0) {
-    if (typeof writeOptions.saveItems === 'function') await writeOptions.saveItems(current);
-    else await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+    const saved = typeof writeOptions.saveItems === 'function'
+      ? await writeOptions.saveItems(current)
+      : await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+    if (saved === false) {
+      if (failed) showStatus(`画像の変更は未保存です。取り込めなかったファイルが ${failed} 件あります`, true);
+      return current;
+    }
   }
   if (failed > 0) {
     const message = added > 0
@@ -378,18 +384,25 @@ async function importImagePropertyNodes(event, entityPath, propName, val, ptc, s
   const payload = resolved?.payload;
   if (!payload) return null;
   const options = _imagePropOptions(ptc);
-  const current = parseImagePropertyValue(val?.value);
-  const candidates = (Array.isArray(payload.items) && payload.items.length ? payload.items : [payload])
+  // 直前の保存に失敗していれば、保存済みの古い一覧より画面で編集中の一覧を優先する。
+  const current = parseImagePropertyValue(writeOptions.galleryItems ?? val?.value);
+  // 既定の内部取込はサーバー側が対応する形式を維持する。列に許可形式が指定された
+  // 場合だけ、表示名ではなくコピー元の拡張子をファイル選択と同じ規則で照合する。
+  const restricted = Array.isArray(ptc?.options?.accept) && ptc.options.accept.length > 0;
+  const sources = (Array.isArray(payload.items) && payload.items.length ? payload.items : [payload])
     .filter(item => item?.path && ['image', 'video', 'pdf', 'file'].includes(String(item.type || 'file').toLowerCase()));
+  const candidates = restricted ? sources.filter(item =>
+    _isAcceptedAttachmentFile({ name: String(item.path).split(/[\\/]/).pop() }, options.accept)) : sources;
   const room = Math.max(0, options.maxCount - current.length);
   if (!candidates.length || room <= 0) {
     MeldexDnD.failDrop?.(resolved);
-    showStatus(room <= 0 ? '画像数の上限に達しています' : '画像・動画・PDFだけを追加できます', true);
+    showStatus(room <= 0 ? '画像数の上限に達しています'
+      : sources.length ? 'この列で許可されている形式のファイルがありません' : '画像・動画・PDFだけを追加できます', true);
     return current;
   }
   const sheetPath = _imagePropDbPathForEntity(entityPath) || '';
   let added = 0;
-  let failed = 0;
+  let failed = sources.length - candidates.length;
   for (const item of candidates.slice(0, room)) {
     try {
       const meta = await apiPost('/media/import-path', {
@@ -414,8 +427,20 @@ async function importImagePropertyNodes(event, entityPath, propName, val, ptc, s
     }
   }
   if (added) {
-    if (typeof writeOptions.saveItems === 'function') await writeOptions.saveItems(current);
-    else await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+    let saved;
+    try {
+      saved = typeof writeOptions.saveItems === 'function'
+        ? await writeOptions.saveItems(current)
+        : await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+    } catch (error) {
+      MeldexDnD.failDrop?.(resolved);
+      throw error;
+    }
+    if (saved === false) {
+      MeldexDnD.failDrop?.(resolved);
+      if (failed) showStatus(`画像の変更は未保存です。取り込めなかったファイルが ${failed} 件あります`, true);
+      return current;
+    }
     MeldexDnD.completeDrop?.(resolved);
   } else {
     MeldexDnD.failDrop?.(resolved);
@@ -521,9 +546,12 @@ function _imagePropOpenPath(item) {
   for (const raw of candidates) {
     const value = String(raw || '').trim();
     if (!value || /^(?:data:|blob:|https?:)/i.test(value)) continue;
+    // Linux の実ファイルは絶対パス。URL 用の項目や /api/ の配信先とは区別する。
+    if (raw === item?.path && /^\/(?![\/\\]|api\/).+/.test(value)) return value;
     if (value.startsWith('/')) {
       try {
         const parsed = new URL(value, location.origin);
+        if (parsed.origin !== location.origin) continue;
         const apiPath = parsed.searchParams.get('path') || '';
         if (apiPath) return apiPath.replace(/\\/g, '/');
       } catch {}
@@ -619,7 +647,7 @@ function showImagePropertyOpenMenu(event, items, index, options = {}) {
   if (imageUrl) {
     menuItems.push({ type: 'separator' });
     menuItems.push({ label: 'Googleで画像検索', icon: 'scanSearch', e2eId: 'image-prop-context-google', action: () => {
-      const win = window.open('https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(imageUrl), '_blank', 'noopener');
+      const win = window.open(window.MeldexResourceUrl.imageSearchUrl(imageUrl), '_blank', 'noopener');
       if (win) win.opener = null;
     } });
   }
@@ -841,14 +869,23 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
   saveError.dataset.e2eId = 'image-gallery-save-error';
   list.before(saveError);
   if (fileInput) fileInput.disabled = !canEdit;
+  // 保存中に再度ドロップすると、同じ旧一覧から2つの保存が並行してしまう。
+  const canAdd = () => {
+    const message = busy ? '画像の保存が終わってから追加してください'
+      : saveOptions._candidateAddRetry.body ? '画像の保存を再試行してから追加してください'
+      : lockMsg || _imagePropLockMessage(entityPath, propName);
+    if (message) showStatus(message, true);
+    return !message;
+  };
   const setBusy = (nextBusy) => {
     busy = nextBusy === true;
     saveError.setBusy(busy);
     overlay.dataset.imageGalleryBusy = busy ? '1' : '0';
     overlay.querySelectorAll('.gb-image-gallery-card input, .gb-image-gallery-card button').forEach((control) => {
-      control.disabled = busy || !canEdit && control.title !== '開き方を選ぶ';
+      control.disabled = busy || control.dataset.galleryDisabled === '1'
+        || (!canEdit || !!saveOptions._candidateAddRetry.body) && control.title !== '開き方を選ぶ';
     });
-    if (fileInput) fileInput.disabled = busy || !canEdit;
+    if (fileInput) fileInput.disabled = busy || !canEdit || !!saveOptions._candidateAddRetry.body;
     closeBtn.disabled = busy;
     if (headerClose) headerClose.disabled = busy;
   };
@@ -897,6 +934,7 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
         b.className = 'gb-icon-btn';
         b.innerHTML = typeof lucide === 'function' ? lucide(icon, 14) : title;
         b.title = title;
+        if (options.disabled === true) b.dataset.galleryDisabled = '1';
         b.disabled = options.disabled === true || (!canEdit && options.requiresEdit !== false);
         b.addEventListener('click', fn);
         return b;
@@ -938,33 +976,30 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
   const saveNextItems = async (nextItems) => {
     setBusy(true);
     try {
-      await saveImagePropertyItems(entityPath, propName, val, nextItems, saveOptions);
+      // 成功時も拒否時も同じ一覧を残す。下書きだけ先に描画し、保存中の操作は引き続き禁止する。
       items = _imagePropCloneItems(nextItems);
+      render();
+      await saveImagePropertyItems(entityPath, propName, val, nextItems, saveOptions);
       pendingItems = null;
       saveError.setMessage('');
     } catch (err) {
-      items = _imagePropCloneItems(nextItems);
       pendingItems = _imagePropCloneItems(nextItems);
       saveError.setMessage('画像を保存できませんでした。変更はこの画面に保持しています。' + (err?.message || ''));
     } finally {
       setBusy(false);
     }
-    render();
+    return !pendingItems;
   };
   const addFiles = async (files) => {
-    if (!canEdit) {
-      if (lockMsg) showStatus(lockMsg, true);
-      return;
-    }
+    if (!canAdd()) return;
     setBusy(true);
     try {
-      items = await uploadImagePropertyFiles(files, entityPath, propName, val, ptc, { ...saveOptions, saveItems: saveNextItems });
+      await uploadImagePropertyFiles(files, entityPath, propName, val, ptc, { ...saveOptions, galleryItems: items, saveItems: saveNextItems });
     } catch (err) {
       showStatus(err?.message || '画像追加に失敗しました', true);
     } finally {
       setBusy(false);
     }
-    render();
   };
   fileInput?.addEventListener('change', async (e) => {
     await addFiles(e.target.files);
@@ -976,10 +1011,11 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
     e.preventDefault(); e.stopPropagation(); list.classList.remove('gb-cell-dropzone-active');
     const internal = Array.from(e.dataTransfer?.types || []).includes('application/x-meldex-node');
     if (!internal) { await addFiles(e.dataTransfer.files); return; }
-    if (!canEdit) { if (lockMsg) showStatus(lockMsg, true); return; }
+    if (!canAdd()) return;
     setBusy(true);
-    try { items = await importImagePropertyNodes(e, entityPath, propName, val, ptc, { ...saveOptions, saveItems: saveNextItems }) || items; }
-    finally { setBusy(false); render(); }
+    try { await importImagePropertyNodes(e, entityPath, propName, val, ptc, { ...saveOptions, galleryItems: items, saveItems: saveNextItems }); }
+    catch (error) { showStatus(error?.message || '画像追加に失敗しました', true); }
+    finally { setBusy(false); }
   });
   render();
 }

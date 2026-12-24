@@ -387,6 +387,10 @@ class ScriptNoteEditor {
       this._updateTextCellSelectionUI?.();
       this._updateRowSelectionUI?.();
       this._applyReadOnlyDom?.();
+    } else if (!previousDocument && options?.prepareRows && (this.doc.rows.length >= 200 || window._meldexStartupRestoring)
+        && this.doc.editor?.viewMode === 'vertical' && this.doc.editor.wrapMode) {
+      // 新規の非アクティブ面だけ。編集中の再読込・競合解決は同期のままにする。
+      options.prepareRows(this._renderSteps(true));
     } else this._render();
     this._pushUndo('初期状態');
     if (coordinator && path && conflictGeneration != null) {
@@ -610,7 +614,8 @@ class ScriptNoteEditor {
         const localJson = this.collectDocJson();
         await window.MeldexDraftRecovery?.saveDraft?.(path, localJson, this._lastSavedEtag || '');
         const fallback = path.replace(/\.scriptnote\.json$/i, '_copy.scriptnote.json')
-          .replace(/\.mel-scenario$/i, '_copy.mel-scenario');
+          .replace(/\.mel-scenario$/i, '_copy.mel-scenario')
+          .replace(/\.mscn$/i, '_copy.mscn');
         const nextPath = typeof cfPrompt === 'function'
           ? await cfPrompt('別名保存', fallback === path ? path + '_copy' : fallback)
           : '';
@@ -1223,7 +1228,7 @@ class ScriptNoteEditor {
     rowEl.style.background = '';
     // キャラ列。キャラ固有の名前書式だけを適用し、本文書式とは分離する。
     if (characterBtn) {
-      const nameStyle = character ? character.roleStyle || {} : this._emptyCharacterStyle(chara);
+      const nameStyle = character ? character.roleStyle || {} : GBScriptNoteRoleModel.emptyCharacterStyle(this.doc, chara);
       const characterStyle = {
         bgColor: nameStyle.bgColor || character?.bgColor,
         textColor: nameStyle.textColor || character?.nameColor || character?.textColor,
@@ -1473,13 +1478,23 @@ class ScriptNoteEditor {
     let lastSize = Number.isFinite(measuredSize) && measuredSize > 0 ? Math.round(measuredSize) : readSize();
     this._wrapResizeLastSize = lastSize;
     const scheduleRender = () => {
-      if (this._wrapResizeTimer != null) return;
+      // 境界を動かす間だけ連続する通知をまとめる。最後の通知の実寸で段を確定する。
+      const resizing = isVertical && scroll.ownerDocument.querySelector('.gb-split-handle.active');
+      if (this._wrapResizeTimer != null) {
+        if (!isVertical) return;
+        clearTimeout(this._wrapResizeTimer);
+      }
       this._wrapResizeTimer = setTimeout(() => {
         this._wrapResizeTimer = null;
         if (!this.host || !this.doc || !scroll.isConnected || !this.host.contains(scroll)) return;
         const state = this.doc.editor || {};
         const currentMode = state.viewMode || 'horizontal';
         if (!state.wrapMode || currentMode !== viewMode) return;
+        // 分割中にタイマーから矩形を読むと、書換え直後のシートも同期配置される。
+        if (isVertical && scroll.ownerDocument.querySelector('.gb-split-handle.active')) {
+          scheduleRender();
+          return;
+        }
         // 予約から実行までに隠れた場合も、次の表示時まで段組みを保留する。
         if (readSize() <= 0) {
           lastSize = 0;
@@ -1487,9 +1502,10 @@ class ScriptNoteEditor {
           return;
         }
         this._repackWrapForResize?.();
+        if (typeof GBLayout !== 'undefined') GBLayout.noteHeavyLayout?.();
         const editor = scroll.querySelector?.('.sn2-editor');
         if (editor) this._setupPanSpacer?.(scroll, editor, currentMode);
-      }, 0);
+      }, resizing ? 80 : 0);
     };
     const checkSize = () => {
       const nextSize = readSize();
@@ -1516,7 +1532,11 @@ class ScriptNoteEditor {
       this._wrapResizeWindowHandler = checkSize;
       window.addEventListener('resize', this._wrapResizeWindowHandler);
     }
-    this._wrapResizeInterval = setInterval(checkSize, 180);
+    // ResizeObserver がある時も倍率変更等の見落としを補う。ドラッグ中の
+    // ポーリングだけを省き、通常の寸法通知と最終幅の検査は維持する。
+    this._wrapResizeInterval = setInterval(() => {
+      if (!isVertical || !scroll.ownerDocument.querySelector('.gb-split-handle.active')) checkSize();
+    }, 180);
   }
 
   _getCustomColumns() {
@@ -1584,7 +1604,12 @@ class ScriptNoteEditor {
   }
 
   _render() {
+    this._renderSteps(false).next();
+  }
+
+  *_renderSteps(cooperative) {
     if (!this.host || !this.doc) return;
+    const renderId = this._renderId = (this._renderId || 0) + 1;
     this._repackWrapForResize = null;
     this._wrapRowSizeUnchanged = null;
     this._prepareWrapRowHeights = null;
@@ -1600,7 +1625,9 @@ class ScriptNoteEditor {
     const savedScrollLeft = prevScroll ? prevScroll.scrollLeft : 0;
     // 初回の段分けの目安だけを旧領域から読む。新しい本文を置いた後に
     // settleWrapPackingが現在の実寸で全行の収まりを確定する。
-    const previousViewportRect = prevScroll?.getBoundingClientRect();
+    const previousViewportRect = prevScroll?.getBoundingClientRect()
+      ?? (this.doc.editor?.wrapMode && this.doc.editor.viewMode === 'vertical'
+        ? this.host.getBoundingClientRect() : null);
     this._calcCache = null;
     const calc = this._calcPagePanel();
     const viewMode = this.doc.editor?.viewMode || 'horizontal';
@@ -1918,7 +1945,8 @@ class ScriptNoteEditor {
       h.appendChild(spacer);
       return h;
     };
-    const header = buildHeader(true);
+    // 折り返しでは段ごとに見出しを作る。通常表示用の未使用のイベント付き見出しは作らない。
+    const header = wrapMode ? null : buildHeader(true);
 
     // CSS変数で列幅/高さを設定
     const setColVars = (el) => {
@@ -1941,9 +1969,16 @@ class ScriptNoteEditor {
     const sb = this.doc.editor?.spreadBorder;
     const allRowEls = [];
     const allRowCalcs = []; // 見開き区切り判定用
+    // DOMに接続する前の生成だけを小分けにする。表示・保存の対象に部分的な本文を渡さない。
+    let sliceStart = cooperative ? performance.now() : 0;
     let prevVisibleRow = null;
     let prevVisibleCalc = null;
     for (let i = 0; i < this.doc.rows.length; i++) {
+      if (cooperative && performance.now() - sliceStart >= 12) {
+        yield;
+        if (this._renderId !== renderId) return;
+        sliceStart = performance.now();
+      }
       // フィルタで非表示
       if (!this._isRoleVisible(this.doc.rows[i])) continue;
       const prevRow = prevVisibleRow;
@@ -1953,6 +1988,10 @@ class ScriptNoteEditor {
       allRowCalcs.push(calc[i]);
       prevVisibleRow = this.doc.rows[i];
       prevVisibleCalc = calc[i];
+    }
+    if (cooperative) {
+      yield;
+      if (this._renderId !== renderId) return;
     }
     // 見開き区切り線: 次ページ先頭行の手前に区切り属性を付与
     if (sb?.enabled && allRowEls.length > 0) {
@@ -1973,6 +2012,7 @@ class ScriptNoteEditor {
       // === 折り返しOFF ===
       // scroll直下にヘッダー（sticky）、その後にeditor
       scroll.appendChild(header);
+      if (viewMode === 'horizontal' && allRowEls.length >= 1000) editor.classList.add('sn2-long-horizontal');
       allRowEls.forEach(el => editor.appendChild(el));
       scroll.appendChild(editor);
     } else {
@@ -1987,7 +2027,21 @@ class ScriptNoteEditor {
       ]);
       const selectedWrapSizeCache = this._findWrapRowSizeCache(wrapSizeGlobalKey);
       const wrapSizeCache = selectedWrapSizeCache?.map || null;
-      const wrapRowKeys = allRowEls.map(el => this._wrapRowMeasurementKey(el, viewMode));
+      const wrapRowKeys = [];
+      let keyStart = cooperative ? performance.now() : 0;
+      for (const el of allRowEls) {
+        wrapRowKeys.push(this._wrapRowMeasurementKey(el, viewMode));
+        if (cooperative && performance.now() - keyStart >= 8) {
+          yield;
+          if (this._renderId !== renderId) return;
+          keyStart = performance.now();
+        }
+      }
+      if (cooperative) {
+        // この次のステップからホストへ接続し、段組みを実測する。
+        yield 'mount';
+        if (this._renderId !== renderId) return;
+      }
       const cachedRowSizes = wrapRowKeys.map(key => wrapSizeCache?.get(key) ?? null);
       const unmeasuredRowIndices = cachedRowSizes.flatMap((size, index) => size == null ? [index] : []);
       let lastFinalRowSizes = null;
@@ -2052,6 +2106,7 @@ class ScriptNoteEditor {
       // ヘッダーサイズ: 縦書きではヘッダーの幅（行と同じ方向で場所を取る）
       // 仮測定ではなく、固定値を使う（ヘッダーの実幅は行のレイアウト確定後でないと正確に測れない）
       const headerSize = viewMode === 'vertical' ? 40 : 28;
+      // 初回もマウント先の幅で仮配置できる。確定寸法は行を置いてから一度測る。
       const availSize = Math.max(maxSize - headerSize - wrapFitGuard, 100);
 
       // 読み取りと書き込みを分けてまとめる。行ごとに「書いて測る」を繰り返すと、
@@ -2060,9 +2115,16 @@ class ScriptNoteEditor {
         if (viewMode !== 'vertical') return;
         const zV = typeof _getZoom === 'function' ? _getZoom() : 1;
         const groups = [...editor.querySelectorAll('.sn2-column-group')];
+        // 画面外の段の子を測ると、ブラウザが省いた全文の配置を同期的に強制してしまう。
+        // 見出しは全段共通。行の外寸は表示された時に必ず実測して置き換える。
+        if (editor.classList?.contains('sn2-long-tiers')) {
+          for (const group of groups) {
+            group._snSkipped = !group.firstElementChild.checkVisibility({contentVisibilityAuto: true});
+          }
+        }
         const headerHeights = groups.map(group => {
           const h = group.querySelector('.sn2-header');
-          if (!h) return null;
+          if (!h || group._snSkipped) return null;
           if (measurements?.has(h)) return measurements.get(h);
           // 段ごとの見出しは同じ列・書式の複製。同じ同期更新中に段が増えても、
           // 先に測った実寸を使い、移した全文を新しい見出しのために配置し直さない。
@@ -2077,6 +2139,13 @@ class ScriptNoteEditor {
           return height;
         });
         verticalWrapHeaderHeight = headerHeights.find(height => height > 0) || 0;
+        if (verticalWrapHeaderHeight && editor.classList?.contains('sn2-long-tiers')) {
+          const height = verticalWrapHeaderHeight + 'px';
+          if (editor.style.getPropertyValue('--sn2-tier-height') !== height) {
+            editor.style.setProperty('--sn2-tier-height', height);
+            allRowEls.forEach(row => { if (row.style.height !== height) row.style.height = height; });
+          }
+        }
         const groupRows = groups.map((group, index) => (headerHeights[index] == null ? [] : [...group.querySelectorAll('.sn2-row')]));
         groupRows.forEach((rows, index) => rows.forEach(r => {
           const height = headerHeights[index] + 'px';
@@ -2099,13 +2168,15 @@ class ScriptNoteEditor {
       };
       const rebuildWrapColumns = (columnsToBuild) => {
         const groups = [...editor.querySelectorAll(':scope > .sn2-column-group')];
+        // ここでは行を段の間で付け替えるだけで、行の中身は変えない。
         columnsToBuild.forEach((colRows, groupIndex) => {
           let group = groups[groupIndex];
           if (!group) {
             group = document.createElement('div');
             group.className = 'sn2-column-group';
             group.appendChild(buildHeader(true, groupIndex === 0 ? '' : `wrap-${groupIndex + 1}`));
-            editor.appendChild(group);
+            // 新しい段は未接続のまま行を揃える。既存の段を移す場合は接続を保つ。
+            if (groups.length) editor.appendChild(group);
           }
           colRows.forEach((el, index) => {
             const before = group.children[index + 1] || null;
@@ -2113,6 +2184,7 @@ class ScriptNoteEditor {
             if (window.GBPaneKeepAlive) GBPaneKeepAlive.move(group, el, before);
             else group.insertBefore(el, before);
           });
+          if (!group.parentNode) editor.appendChild(group);
         });
         [...editor.children].forEach(child => {
           const index = groups.indexOf(child);
@@ -2169,6 +2241,7 @@ class ScriptNoteEditor {
         fixedWrapMarginRows = new WeakSet();
       };
       const measureWrapOuterSize = (el) => {
+        if (el.parentElement?._snSkipped) return el._snMeasuredWidth || headerSize;
         const rect = el.getBoundingClientRect();
         const margins = measureWrapMargins(el);
         const bodySize = (viewMode === 'vertical' ? rect.width : rect.height) / zPack;
@@ -2180,7 +2253,9 @@ class ScriptNoteEditor {
           else fixedWrapMarginRows.add(el);
         }
         // 段の先頭では消える改ページ余白は、移動先で加える。個別のmargin指定は保持する。
-        return Math.max(bodySize + before + margins.after, 1);
+        const outerSize = Math.max(bodySize + before + margins.after, 1);
+        if (viewMode === 'vertical') el._snMeasuredWidth = outerSize;
+        return outerSize;
       };
       const repackVerticalWrapFromFinalWidths = (measurements = null) => {
         if (viewMode !== 'vertical') return false;
@@ -2198,6 +2273,7 @@ class ScriptNoteEditor {
           // 行の段内での収まりを測る。横へパンした表示位置は段の幅には含めない。
           const panOffset = scroll.scrollLeft * zV;
           return [...editor.querySelectorAll('.sn2-column-group > .sn2-row')].map(row => {
+            if (row.parentElement?._snSkipped) return 0;
             const rect = row.getBoundingClientRect();
             return Math.max(0, currentScrollRect.left - (rect.left + panOffset), rect.right + panOffset - visibleRight);
           }).filter(amount => amount > 1);
@@ -2271,7 +2347,33 @@ class ScriptNoteEditor {
       unmeasuredRowIndices.forEach(index => { rowSizes[index] = headerSize; });
 
       // 段に分割
-      const columns = packWrapColumns(rowSizes, availSize);
+      let initialAvailable = availSize;
+      // 長い横書きの初回だけ先頭の数行で見積もる。全行を見出しと同じ高さと
+      // 仮定すると、実測の直後にほぼ全文を別の段へ動かすことになる。
+      if (viewMode === 'horizontal' && unmeasuredRowIndices.length >= 1000) {
+        const sample = allRowEls.slice(0, 12);
+        rebuildWrapColumns([sample.slice(0, 6), sample.slice(6)]);
+        const headerHeight = editor.querySelector('.sn2-header').getBoundingClientRect().height / zPack;
+        const viewport = measureWrapViewportSize();
+        refreshWrapBreakSpacing();
+        const heights = sample.map(measureWrapOuterSize).sort((a, b) => a - b);
+        if (headerHeight > 0 && viewport > 0 && heights[5] > 1) {
+          initialAvailable = Math.max(viewport - Math.ceil(headerHeight) - wrapFitGuard, 100);
+          unmeasuredRowIndices.forEach(index => { rowSizes[index] = heights[5]; });
+        }
+      }
+      // 本文・編集ノードは全行保持。折返しで段の高さが共通の長い縦書きだけ、
+      // 画面から遠い段のレイアウトをブラウザに任せる。ルビなど全文の字形測定が
+      // 必要な文書と、段をまたいで描く指定は通常経路のままにする。
+      const useTiers = viewMode === 'vertical' && allRowEls.length >= 200
+        && typeof ContentVisibilityAutoStateChangeEvent === 'function'
+        && typeof editor.checkVisibility === 'function' && !customCols.length
+        && !allRowEls.some(row => row.querySelector('[data-ruby], .sn2-text[data-overflow="overflow"]'));
+      if (useTiers) {
+        editor.classList.add('sn2-long-tiers');
+        editor.style.setProperty('--sn2-tier-height', allRowEls[0].style.height);
+      }
+      const columns = packWrapColumns(rowSizes, initialAvailable);
 
       // editorを再構築: 各段 = column-group div（ヘッダー + 行）
       // 子要素をdetach（参照を保持したまま除去）
@@ -2385,6 +2487,22 @@ class ScriptNoteEditor {
         scroll.scrollTop = top; scroll.scrollLeft = left;
         return true;
       };
+      if (useTiers) {
+        let queued = false;
+        editor.addEventListener('contentvisibilityautostatechange', event => {
+          if (event.skipped || queued || event.target.parentElement !== editor || !event.target._snSkipped) return;
+          queued = true;
+          requestAnimationFrame(() => {
+            queued = false;
+            if (this.doc !== ownerDocument || this.host !== ownerHost || !scroll.isConnected
+              || !ownerHost.contains(scroll) || !scroll.clientWidth
+              || scroll.ownerDocument.querySelector('.gb-split-handle.active')) return;
+            this._adjustTcyAlignment(editor);
+            this._repackWrapForResize();
+            this._setupPanSpacer(scroll, editor, viewMode);
+          });
+        }, true);
+      }
       this._bind();
       this._applyReadOnlyDom();
       // 先に行の高さを決め、ルビ等の寸法が確定してから段を最終配置する。
@@ -2401,6 +2519,7 @@ class ScriptNoteEditor {
         // 保持量は現在の行数の3倍までにして、編集履歴全体を溜め込まない。
         const measuredSizes = new Map(wrapSizeCache || []);
         wrapRowKeys.forEach((key, index) => {
+          if (useTiers && !allRowEls[index]._snMeasuredWidth) return;
           measuredSizes.delete(key);
           measuredSizes.set(key, lastFinalRowSizes[index]);
         });
@@ -2419,7 +2538,8 @@ class ScriptNoteEditor {
             || !ownerHost.contains(scroll)) return;
           // 同期更新で段組みは確定済み。次フレームでも実際のはみ出しを確認し、
           // 収まっている本文の全行寸法・余白は重ねて測らない。
-          settleWrapPacking();
+          // 再配置を予約済みならその実測で収まりも確認する。
+          if (this._wrapResizeTimer == null) settleWrapPacking();
         });
       }
       this._setupPanSpacer(scroll, editor, viewMode);
@@ -2637,6 +2757,7 @@ class ScriptNoteEditor {
       cb.dataset.e2eId = `sn-row-${rowId}-select`;
       cb.checked = this._rowSelection?.has(rowId) || false;
       cb.setAttribute('aria-label', `行を選択: ${idx + 1}`);
+      cb.setAttribute('spellcheck', 'false');
       cb.addEventListener('click', (ev) => {
         if (this._suppressRowCheckClick) {
           ev.preventDefault();
@@ -2772,6 +2893,7 @@ class ScriptNoteEditor {
       textDiv.className = 'sn2-text';
       textDiv.contentEditable = this._readOnly ? 'false' : 'true';
       textDiv.setAttribute('role', 'textbox');
+      textDiv.setAttribute('spellcheck', 'false');
       textDiv.setAttribute('aria-multiline', 'true');
       textDiv.setAttribute('aria-label', `本文、${idx + 1}行、キャラ${row.character || '未設定'}、タイプ${row.role || '未設定'}`);
       textDiv.setAttribute('aria-readonly', this._readOnly ? 'true' : 'false');
@@ -2842,6 +2964,7 @@ class ScriptNoteEditor {
         inp.className = 'sn2-custom-input';
         inp.dataset.e2eId = `sn-row-${row.id}-custom-${col.id}`;
         inp.setAttribute('aria-label', colControlLabel);
+        inp.setAttribute('spellcheck', 'false');
         inp.value = val;
         inp.addEventListener('change', () => {
           this._pushUndo('列値変更');
@@ -2876,6 +2999,7 @@ class ScriptNoteEditor {
         inp.setAttribute('aria-readonly', this._readOnly ? 'true' : 'false');
         inp.dataset.e2eId = `sn-row-${row.id}-custom-${col.id}`;
         inp.setAttribute('aria-label', colControlLabel);
+        inp.setAttribute('spellcheck', 'false');
         inp.textContent = val;
         this._applyAutoLinks(inp);
         this._applyAutoRuby(inp);
@@ -2921,6 +3045,8 @@ class ScriptNoteEditor {
     }
 
     this._noteBuiltRowEl(el);
+    // 読み上げ用ラベルとスペルチェック無効はここで付け終えている。画面へ付けた後の調べ直しは要らない。
+    window.GBMutationBus?.markSettledRoot?.(el);
     return el;
   }
 
@@ -3142,7 +3268,8 @@ class ScriptNoteEditor {
     // 基準に測り直し、再描画やフォント変更で補正が累積しないようにする。
     // 補正の解除→全字形の測定→補正の書き込みを分けてまとめる（字形ごとに
     // 書いて測ると、字形の数だけ画面全体の再レイアウトが走る）。
-    const glyphs = [...root.querySelectorAll('.sn2-tcy > .sn2-tcy-glyph')];
+    const glyphs = [...root.querySelectorAll('.sn2-tcy > .sn2-tcy-glyph')]
+      .filter(glyph => !glyph.closest('.sn2-long-tiers') || glyph.checkVisibility({contentVisibilityAuto: true}));
     glyphs.forEach(glyph => glyph.style.removeProperty('--sn2-tcy-center-shift'));
     const range = document.createRange();
     const shifts = glyphs.map(glyph => {
@@ -5165,7 +5292,7 @@ class ScriptNoteEditor {
       const rowCalc = calc[docIdx];
       if (!rowCalc) continue;
       const prevCalc = prevVisibleCalc;
-      if (docIdx >= startIdx) {
+      if (docIdx >= startIdx && (!options.onlyMoved || moved?.has(rowId))) {
         let changed = !moved || moved.has(rowId);
         const gutter = rowEl.querySelector('.sn2-gutter:not(.sn2-gutter2)');
         const gutter2 = rowEl.querySelector('.sn2-gutter2');
@@ -6354,11 +6481,40 @@ function _sn2LegacySnapshotText(editor) {
   return JSON.stringify(data);
 }
 
+// 新規タイプ・キャラの初期書式は既存の行や管理表には表示しない。
+// 行の控えをそのまま比較し、残りも初期書式と保存印以外が一致した場合だけ差し替える。
+function _sn2RestoreStyleDefaults(doc, current, target) {
+  if (!(current instanceof _Sn2HistorySnapshot) || !(target instanceof _Sn2HistorySnapshot)
+      || (current.prefix === target.prefix && current.suffix === target.suffix)
+      || current.rows.length !== target.rows.length || current.rows.length !== doc.rows.length) return false;
+  for (let i = 0; i < current.rows.length; i++) {
+    if (current.rows[i] !== target.rows[i]) return false;
+  }
+  const head = snap => JSON.parse(snap.prefix + '[]' + snap.suffix);
+  const before = head(current);
+  const after = head(target);
+  const keys = ['defaultType', 'defaultCharacterStyle'];
+  const changed = keys.filter(key => JSON.stringify(before.editor[key]) !== JSON.stringify(after.editor[key]));
+  if (!changed.length) return false;
+  const apply = editor => {
+    for (const key of changed) {
+      if (Object.hasOwn(after.editor, key)) editor[key] = after.editor[key];
+      else delete editor[key];
+    }
+  };
+  apply(before.editor);
+  for (const data of [before, after]) {
+    if (data.meldex) delete data.meldex.save_stamp;
+  }
+  if (_sn2HistoryValueKey(before) !== _sn2HistoryValueKey(after)) return false;
+  apply(doc.editor);
+  return true;
+}
+
 // 行だけが違う控えへ戻す時は、変わった行だけを作り直す（全文の解析と全行の比較をしない）。
 // 行以外（タイプ・キャラ・表示設定など）が1文字でも違う時は null を返し、従来の全体復元へ任せる。
-function _sn2RowsOnlyRestoreData(editor, target) {
+function _sn2RowsOnlyRestoreData(editor, target, current) {
   if (!(target instanceof _Sn2HistorySnapshot) || typeof createScriptNoteDoc !== 'function') return null;
-  const current = _sn2TakeHistorySnapshot(editor);
   if (!(current instanceof _Sn2HistorySnapshot)
       || current.prefix !== target.prefix || current.suffix !== target.suffix) return null;
   const liveRows = editor.doc.rows;
@@ -6461,8 +6617,17 @@ Object.assign(ScriptNoteEditor.prototype, {
       // 復元後も残すと、切断済みオブジェクトへの変更が保存されずに消える。
       if (typeof closeAllPalettePopups === 'function') closeAllPalettePopups();
       if (typeof closeAllFormatPopups === 'function') closeAllFormatPopups();
-      // 行だけが違う控えは、変わった行だけを作り直して戻す。それ以外は全文から作り直す。
-      const rowsOnlyData = _sn2RowsOnlyRestoreData(this, snap);
+      // 現在の控えを初期書式だけの復元と、行だけの復元の判定で共用する。
+      const current = snap instanceof _Sn2HistorySnapshot ? _sn2TakeHistorySnapshot(this) : null;
+      if (_sn2RestoreStyleDefaults(this.doc, current, snap)) {
+        // 入力中のセル、選択範囲、スクロール位置も DOM ごと保持する。
+        this._dirty = true;
+        this._scheduleSave();
+        this._lastPushedSnap = _sn2TakeHistorySnapshot(this);
+        window.dispatchEvent(new CustomEvent('meldex:scriptnote-history-restored', { detail: { editor: this } }));
+        return true;
+      }
+      const rowsOnlyData = _sn2RowsOnlyRestoreData(this, snap, current);
       const data = rowsOnlyData || createScriptNoteDoc(JSON.parse(snap));
       const rowsOnly = !!rowsOnlyData || _sn2HistoryLayoutKey(this.doc) === _sn2HistoryLayoutKey(data);
       const withoutIcons = !rowsOnly ? _sn2HistoryWithoutColumnIconsKey(this.doc) : null;
@@ -6809,7 +6974,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (row && targetRow && row.parentNode === targetRow.parentNode) {
       if (dir === -1) row.parentNode.insertBefore(row, targetRow);
       else row.parentNode.insertBefore(row, targetRow.nextSibling);
-      this._updateGuttersFrom(Math.min(idx, targetIdx), { movedRowIds: [rowId, targetRowId] });
+      // 同じ役割・同じ空行判定なら、各位置のページ／コマ番号と表示条件は変わらない。
+      const other = this.doc.rows[idx];
+      const sameCounts = tmp.role === other.role && !!tmp.text === !!other.text;
+      this._updateGuttersFrom(Math.min(idx, targetIdx), {
+        movedRowIds: [rowId, targetRowId], onlyMoved: sameCounts,
+      });
       row.classList.add('sn2-swap-highlight');
       setTimeout(() => row.classList.remove('sn2-swap-highlight'), 400);
     } else {
@@ -13457,7 +13627,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (!preview || !appearance) return;
     const emptyCharacter = column.id === '_character' && preview.dataset.rolePreviewKind === 'type';
     const style = this._resolveRoleManagementPreviewStyle(
-      emptyCharacter ? { roleStyle: this._emptyCharacterStyle(appearance) } : appearance, column.id,
+      emptyCharacter ? { roleStyle: GBScriptNoteRoleModel.emptyCharacterStyle(this.doc, appearance) } : appearance, column.id,
     );
     const isGutter = column.id === '_gutter' || column.id === '_gutter2';
     const isCustom = !column.id.startsWith('_');
@@ -13521,7 +13691,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     preview.type = 'button';
     preview.className = 'sn2-role-style-preview';
     preview.dataset.rolePreviewKind = kind;
-    preview.dataset.rolePreviewId = item?.id || 'none';
+    preview.dataset.rolePreviewId = itemIndex === 'none' ? 'none' : item?.id || 'none';
     preview.dataset.rolePreviewColumn = column.id;
     const suffix = column.id.replace(/^_/, '') || 'column';
     preview.dataset.e2eId = column.id === '_role'
@@ -13861,7 +14031,13 @@ Object.assign(ScriptNoteEditor.prototype, {
       addColumn('sheet-link', 112);
     }
     table.appendChild(colgroup);
-    this._applyRoleManagementColumnWidths(table, kind);
+    // 取り消し直後のフォーカスなどで、描画前の実測より先にレイアウトが走る。
+    // 同じパネルで直前に測った表示幅を初期値にし、列構成・保存幅は今回の値で計算する。
+    // 挿入後の実測とリサイズ追従は幅が同じ場合も行う。
+    const last = this._lastRoleManagementRender;
+    const previous = last?.container === panelContainer && last?.path === (this._path || '')
+      ? last.roleRoot?.querySelector(`table[data-role-management-kind="${kind}"]`) : null;
+    this._applyRoleManagementColumnWidths(table, kind, null, null, previous?._sn2MeasuredWidth);
     const thead = document.createElement('thead');
     const headings = isType
       ? [
@@ -14157,6 +14333,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const MIN_WIDTH = 28;
     const saved = this._roleManagementColumnWidthStore();
     const available = Math.floor(Number.isFinite(availableWidth) ? availableWidth : (table.parentElement?.clientWidth || 0));
+    if (table.isConnected) table._sn2MeasuredWidth = available;
     const cols = [...table.querySelectorAll(':scope > colgroup > col[data-role-col-key]')];
     const pinned = pinnedKey || table.dataset.rolePinnedKey || '';
     let hasFlexible = false;
@@ -14414,7 +14591,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (editable) preview.type = 'text';
     if (editable) preview.readOnly = true;
     preview.dataset.rolePreviewKind = 'type';
-    preview.dataset.rolePreviewId = type?.id || 'none';
+    preview.dataset.rolePreviewId = editable ? type?.id || 'none' : 'none';
     preview.dataset.rolePreviewColumn = '_role';
     preview.dataset.e2eId = `scriptnote-type-name-${itemIndex}`;
     preview.setAttribute('aria-label', editable ? 'タイプ名' : 'タイプ名: （なし）');
@@ -14469,7 +14646,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const noneType = typeof ensureScriptNoteNoneType === 'function'
       ? ensureScriptNoteNoneType(this.doc.editor)
       : (this.doc.editor.noneType = this.doc.editor.noneType || { isRoleNone: true, name: '' });
-    noneType.id = 'none';
+    // 固定の表示用 ID は行と見本の DOM だけに置く。描画で履歴や保存内容を変更しない。
     noneType.isRoleNone = true;
     noneType.name = '';
 
@@ -14916,15 +15093,6 @@ Object.assign(ScriptNoteEditor.prototype, {
     return row;
   },
 
-  _emptyCharacterStyle(type) {
-    const none = this.doc.editor?.noneCharacter;
-    return {
-      ...(none?.nameColor ? { textColor: none.nameColor } : {}),
-      ...none?.roleStyle,
-      ...type?.customStyles?._character,
-    };
-  },
-
   _styleDefaultButton(kind, colId, readStyle) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -15027,6 +15195,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       this._refreshRoleManagementPreviews(panelContainer);
     };
     openFormatPopup(anchorEl, {
+      deferFontCatalog: true,
       values,
       fields: [
         'textColor', 'fontSize', 'fontFamily', 'bold', 'italic',
@@ -17050,6 +17219,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       this._showCellStylePopup(anchorEl, chara, colId, panelContainer, options);
     };
     const cellStylePopup = openFormatPopup(anchorEl, {
+      deferFontCatalog: true,
       values,
       fields,
       verticalWriting: this.doc.editor?.viewMode === 'vertical',
@@ -17195,6 +17365,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       return (i >= 0 && ths[i]) ? ths[i] : anchorEl;
     };
     const bulkPopup = openFormatPopup(anchorEl, {
+      deferFontCatalog: true,
       values: popupValues,
       fields: popupFields,
       verticalWriting: this.doc.editor?.viewMode === 'vertical',

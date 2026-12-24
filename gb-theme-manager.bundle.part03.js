@@ -1,3 +1,21 @@
+        // 調べない（最初の一致で探索を止めるのと同じ負荷）。詳細欄の中だけの変化は全件を受け取り、
+        // 文書全体を探し直さずに差分で直す。
+        filter: (mutation) => {
+          if (_paletteFullRescanQueued || paletteInvalidationPending()) return false;
+          if (!paletteMutationTouchesTargets([mutation])) return false;
+          if (!mutation.target?.closest?.(PALETTE_DETAIL_PANELS)) _paletteFullRescanQueued = true;
+          return true;
+        },
+        callback: (mutations) => {
+          if (_paletteFullRescanQueued) {
+            _paletteFullRescanQueued = false;
+            invalidatePaletteTargetCache();
+            return;
+          }
+          handlePaletteDomMutations(mutations);
+        },
+        throttle: 50,
+      });
     } else {
       _paletteObserver = new MutationObserver(handlePaletteDomMutations);
       _paletteObserver.observe(document.body, { childList: true, subtree: true });
@@ -20,8 +38,26 @@
   // 部分木を検索すると、大きな画面の作り直しで数十回の全体検索になる）。
   const PALETTE_TARGET_SELECTOR = PALETTE_TARGET_SPECS.map(([selector]) => selector).join(', ');
 
+  // 段組みの組み直しでは、同じ行が1回の通知の中で外す・付けるを繰り返す。行内の検索結果は
+  // 同じ通知の処理中（同期で続く間）は変わらないので、その間だけ使い回す。
+  let _paletteRowCheckMemo = null;
+
   function paletteNodeTouchesTarget(node) {
     if (!node || node.nodeType !== 1) return false;
+    // 段組みで移る行の外枠は配色対象ではない。行内に追加されたボタン等は
+    // 従来どおり調べ、配色対象の追加・削除・順序変更を取りこぼさない。
+    if (node.localName === 'div' && node.className === 'sn2-row' && !node.id) {
+      if (!_paletteRowCheckMemo) {
+        _paletteRowCheckMemo = new Map();
+        queueMicrotask(() => { _paletteRowCheckMemo = null; });
+      }
+      let touches = _paletteRowCheckMemo.get(node);
+      if (touches === undefined) {
+        touches = !!node.querySelector(PALETTE_TARGET_SELECTOR);
+        _paletteRowCheckMemo.set(node, touches);
+      }
+      return touches;
+    }
     if (paletteNodeIsBoardRenderMutation(node)) return false;
     try {
       return !!(node.matches?.(PALETTE_TARGET_SELECTOR) || node.querySelector?.(PALETTE_TARGET_SELECTOR));
@@ -47,6 +83,26 @@
   }
 
   function handlePaletteDomMutations(mutations) {
+    // トピックと線の詳細だけが入れ替わった時は、ボードの全カード・全線を
+    // 検索し直さない。混在した変更と強制更新は従来どおり文書全体を調べる。
+    if (_paletteTargetCache && mutations?.length) {
+      const panels = new Set(mutations.map(m => m.target?.closest?.(PALETTE_DETAIL_PANELS)));
+      if ([...panels].every(panel => panel?.isConnected && panel.ownerDocument === document)) {
+        const elements = new Set();
+        for (const { el } of _paletteTargetCache) {
+          if (el.isConnected && el.ownerDocument === document) elements.add(el);
+        }
+        for (const panel of panels) {
+          panel.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => elements.add(el));
+        }
+        const ordered = [...elements].sort((a, b) => {
+          if (a === b) return 0;
+          return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+        });
+        invalidatePaletteTargetCache(groupPaletteTargets(ordered));
+        return;
+      }
+    }
     if (paletteMutationTouchesTargets(mutations)) invalidatePaletteTargetCache();
   }
 
@@ -54,17 +110,20 @@
     if (!options.force && _paletteTargetCache) return _paletteTargetCache;
     ensurePaletteObserver();
     // 全画面の走査は一度にし、従来の選択子ごとの順序・番号・重複を保つ。
+    _paletteTargetCache = groupPaletteTargets(document.querySelectorAll(PALETTE_TARGET_SELECTOR));
+    return _paletteTargetCache;
+  }
+
+  function groupPaletteTargets(elements) {
     const groups = PALETTE_TARGET_SPECS.map(() => []);
-    document.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => {
+    elements.forEach(el => {
       PALETTE_TARGET_SPECS.forEach(([selector, target], groupIndex) => {
         if (!el.matches(selector)) return;
         const group = groups[groupIndex];
         group.push({ el, index: group.length, target });
       });
     });
-    const targets = groups.flat();
-    _paletteTargetCache = targets;
-    return targets;
+    return groups.flat();
   }
 
   function bindPaletteTargets(palette, options = {}) {
@@ -839,62 +898,3 @@
     });
     if (root.dataset) root.dataset.meldexThemeId = themeDef.id || '';
     root.classList.toggle('light-theme', isThemeLight(themeDef));
-    if (options.runtimeOnly === true) {
-      // Auxiliary windows render a saved snapshot without changing the main
-      // window's preferences or publishing theme-change events.
-      const defaults = getBuiltInThemes().find(theme => theme.id === themeDef.id) || themeDef;
-      _activeThemeColorSet = paintThemeColorSet(resolveThemeColorSet(themeDef), { themeDef, bindTargets: false });
-      applyThemeUiApplications(resolveSavedThemeUiApplications(defaults, themeDef.ui?.themeUiApplications), {
-        autoTone: themeDef.ui?.themeUiAutoTone, forceTargets: true,
-      });
-      return;
-    }
-    const preservePresetAccent = getThemeAccentPolicy(themeDef).kind === 'system-or-default';
-    const osAccentEnabled = applyThemeOsAccentSettingFromTheme(themeDef, {
-      preserveStored: preservePresetAccent || options.preserveStoredThemeUi === true || options.preserveStoredOsAccent === true,
-    });
-    applyThemeStandardPaletteAdjustFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true || options.preserveStoredStandardPalette === true });
-    applyOsAccentColorSetting(osAccentEnabled, { restorePrevious: false, themeDef });
-    applyThemeUiSettingsFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true });
-    applyPaletteTargets(themeDef);
-    applyThemeColorSlotSettingsFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true || options.preserveStoredColorSlots === true });
-    applyThemeColorExtraSlotSettingsFromTheme(themeDef, { preserveStored: options.preserveStoredThemeUi === true || options.preserveStoredColorSlots === true });
-  }
-
-  function applyDefaultTheme(id, options = {}) {
-    const before = _captureThemeSettingsStorage(THEME_SETTINGS_HISTORY_KEYS);
-    const stored = _withThemeSettingsHistorySuppressed(() => {
-      const nextId = setDefaultThemeId(id, { skipHistory: true });
-      const shouldResetColorSet = options.resetThemeColorSet === true || (!options.silent && options.resetThemeColorSet !== false);
-      if (shouldResetColorSet) {
-        cancelThemeColorSetCommit();
-        try { localStorage.removeItem(THEME_COLOR_SET_KEY); } catch {}
-      }
-      const nextThemeDef = getThemeById(nextId);
-      applyThemeToDocument(nextThemeDef, options);
-      return nextId;
-    });
-    const themeDef = getThemeById(stored);
-    _pushThemeSettingsHistory('設定: テーマ切替', before, THEME_SETTINGS_HISTORY_KEYS, themeDef.name || stored, options);
-    scheduleBoardRender();
-    global.dispatchEvent(new CustomEvent('meldex-theme-change', { detail: { themeId: stored, resolvedThemeId: themeDef.id } }));
-    if (!options.silent && typeof global.showStatus === 'function') global.showStatus(`テーマ「${themeDef.name}」を適用しました`);
-    return themeDef;
-  }
-
-  function getActiveBoardTheme(board) {
-    return getThemeById(board?.themeId || getDefaultThemeId());
-  }
-
-  function boardUsesDocumentTheme(board) {
-    return !String(board?.themeId || '').trim();
-  }
-
-  function applyBoardThemeCssVars(board, canvas, world, themeDef) {
-    if (!canvas) return;
-    const vars = themeDef?.ui?.cssVars || {};
-    const fileStyle = board?._fileStyle && typeof board._fileStyle === 'object' ? board._fileStyle : {};
-    const hasFileVar = key => Object.prototype.hasOwnProperty.call(fileStyle, key);
-    const prevKeys = canvas.__meldexBoardThemeVarKeys instanceof Set ? canvas.__meldexBoardThemeVarKeys : new Set();
-    prevKeys.forEach(key => {
-      if (key === '--bd-theme-font-family') {

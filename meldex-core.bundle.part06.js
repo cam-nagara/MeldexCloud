@@ -1,9 +1,43 @@
+      else onCancel?.();
+    },
+  });
+  const { overlay, modal } = modalApi;
+  overlay.classList.add('modal-overlay');
+  overlay.dataset.e2eId = 'show-confirm-dialog-overlay';
+  overlay.dataset.confirmDialog = '1';
+  overlay._showConfirmDialogApi = modalApi;
+  modal.dataset.e2eId = 'show-confirm-dialog';
+  modal.setAttribute('role', 'alertdialog');
+  modal.setAttribute('aria-label', '確認');
+  modal.setAttribute('aria-describedby', dialogId + '-body');
+  okBtn.addEventListener('click', () => {
+    confirmed = true;
+    modalApi.close('submit');
+  });
+  cancelBtn.addEventListener('click', () => modalApi.close('cancel'));
+  modalApi.open();
+  return overlay;
+}
+
+// ============================================================
+// contentEditable外クリック時の即時blur（2回クリック問題の回避）
+// ============================================================
+// WebView2/Chromiumでは、contentEditable要素にフォーカスがある状態で
+// その外をクリックすると、最初のクリックがフォーカス解除に消費され、
+// ターゲットのクリックハンドラが動作しない。
+// capture phaseでblurを先に実行することで、1回のクリックで操作可能にする。
+function _focusedContentEditableHost(active = document.activeElement) {
+  if (!active || active === document.body || active === document.documentElement) return null;
+  if (active.contentEditable === 'true' || active.contentEditable === 'plaintext-only' || active.isContentEditable) {
+    return active.closest?.('[contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable]:not([contenteditable="false"])') || active;
   }
   return null;
 }
 
 document.addEventListener('pointerdown', (e) => {
   const focused = _focusedContentEditableHost();
+  // スマホのボード本文では、書式の選択中に編集を確定しない。
+  if (focused && window.MeldexCloudMobileEditBar?.isBoardFormatTarget?.(focused, e.target)) return;
   if (focused && !focused.contains(e.target)) focused.blur();
 }, true);
 

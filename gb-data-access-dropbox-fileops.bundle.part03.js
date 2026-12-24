@@ -1,3 +1,35 @@
+    if (!accountId || !namespaceId || !boundary || !String(vaultPath || '') || resolvedKind !== namespaceKind) return null;
+    return { accountId, namespace: `${namespaceKind}:${namespaceId}`, namespaceKind, boundary, vaultPath: String(vaultPath), provider };
+  }
+  function _moveTransportContext(snapshot, body, item = null) {
+    const value = item ? { ...(body || {}), ...item } : (body || {});
+    const expected = value.expected_provider_id;
+    if (!snapshot || !_moveTransportIdentity(expected)) return null;
+    const source = String(value.path || value.source || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const destination = String(value.dest_folder ?? value.destination_folder ?? value.destination ?? '')
+      .replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!source) return null;
+    let sourceLocation, destinationLocation;
+    try {
+      sourceLocation = snapshot.provider._dropboxLocation(source);
+      const leaf = source.replace(/\/+$/, '').split('/').pop() || '';
+      destinationLocation = snapshot.provider._dropboxLocation([destination, leaf].filter(Boolean).join('/'));
+    } catch (_) { return null; }
+    if (!sourceLocation || !destinationLocation) return null;
+    const sourceNamespace = String(sourceLocation.namespaceKind || '');
+    const destinationNamespace = String(destinationLocation.namespaceKind || '');
+    if (sourceNamespace !== snapshot.namespaceKind || destinationNamespace !== snapshot.namespaceKind) return null;
+    return { accountId: snapshot.accountId, namespace: snapshot.namespace, boundary: snapshot.boundary,
+      vaultPath: snapshot.vaultPath, source: sourceLocation.path || source, destination: destinationLocation.path || destination,
+      expectedProviderId: String(expected) };
+  }
+  function _moveTransportPrepare(endpoint, body, context, batchIndex = null, batchSize = null) {
+    if (body?.operation_id) return { body, key: null, operationId: String(body.operation_id) };
+    if (!context) {
+      return { body: { ...(body || {}), operation_id: _moveTransportId() }, key: null, operationId: null };
+    }
+    const key = JSON.stringify({ endpoint, accountId: context.accountId, namespace: context.namespace,
+      boundary: context.boundary, vaultPath: context.vaultPath, source: context.source, destination: context.destination,
       expectedProviderId: context.expectedProviderId, batchIndex, batchSize, body: _canonicalCloudCopyValue(body) });
     const current = _moveTransportPending.get(key);
     const now = _moveTransportNow();
@@ -866,35 +898,3 @@ function _conflictSnapshotPreview(snapshot, maxChars) {
     truncated: text.length > limit,
     length: text.length,
   };
-}
-
-async function _retireResolvedConflict(provider, snapshot, action, backupPath) {
-  const markerBytes = new TextEncoder().encode(JSON.stringify({
-    meldex_resolved_conflict: 1,
-    resolved_at: new Date().toISOString(),
-    action: String(action || ''),
-    source_revision: snapshot.revision,
-    source_sha256: snapshot.sha256,
-    backup_path: String(backupPath || ''),
-  }));
-  const markerSha256 = await _conflictSnapshotSha256(markerBytes);
-  const marked = await provider.uploadBytesConditional(snapshot.path, markerBytes, snapshot.revision);
-  const markerRevision = String(marked?.revision || marked?.rev || '').trim();
-  if (!markerRevision) {
-    const error = new Error('競合コピー退役後の世代を確認できません');
-    error.status = 503;
-    error.code = 'strict_cas_unavailable';
-    throw error;
-  }
-
-  const hiddenName = `.${_safeNamePart(_basename(snapshot.path), 'conflict')}.meldex-resolved-${_randomId('r').replace(/[^a-z0-9]/gi, '')}.json`;
-  const hiddenPath = _joinPath(_dirname(snapshot.path), hiddenName);
-  try {
-    await provider.movePath(snapshot.path, hiddenPath);
-    const moved = await _readConflictSnapshot(provider, hiddenPath);
-    if (moved.sha256 !== markerSha256) {
-      let recoveryPath = hiddenPath;
-      try {
-        await provider.movePath(hiddenPath, snapshot.path);
-        recoveryPath = snapshot.path;
-      } catch {}

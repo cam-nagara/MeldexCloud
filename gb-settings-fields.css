@@ -69,7 +69,7 @@
   min-width: 0 !important;
   box-sizing: border-box;
 }
-.settings-modal .gb-field-row:has(input[data-gb-path-input]) > :is(button, .gb-btn) {
+.settings-modal .gb-field-row:has(input[data-gb-path-input]) > .gb-btn {
   flex: 0 0 auto;
 }
 :is(.settings-folder-path-modal, .settings-source-folder-path-modal)

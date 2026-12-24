@@ -589,11 +589,17 @@ const GBLayout = (() => {
       if (_root) _root = migrateLayoutToB(_root);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(_root));
       _writeActivePaneToStorage();
-      if (typeof _autoSaveCurrentAppLayout === 'function') _autoSaveCurrentAppLayout();
-      return true;
     } catch (e) {
+      if (typeof showStatus === 'function') showStatus('レイアウトを保存できませんでした。端末の空き容量と保存設定を確認してください', true);
       return false;
     }
+    try {
+      if (typeof _autoSaveCurrentAppLayout === 'function') _autoSaveCurrentAppLayout();
+    } catch (e) {
+      if (typeof showStatus === 'function') showStatus('アプリのレイアウトを保存できませんでした', true);
+      return false;
+    }
+    return true;
   }
 
   function _readStoredActivePaneId() {
@@ -1211,7 +1217,7 @@ const GBLayout = (() => {
   // チャット欄の列を、その場で隠す／表示し直す。全体描画では閉じたチャット欄は中身ごと
   // 描かれないため、中身が残っている（その場で閉じた）時だけ扱える。準備だけ確かめて
   // 実際の書き換えは apply() で行う（途中で中止して画面を半端な状態にしないため）。
-  function _prepareChatDockInPlace(node) {
+  function _prepareZeroWidthDockInPlace(node) {
     const col = _layoutEl.querySelector(`.gb-chat-sidebar[data-panelset-id="${node.id}"]`);
     const body = col?.querySelector(':scope > .gb-dock-body');
     const parent = typeof findParent === 'function' ? findParent(_root, node.id)?.node : null;
@@ -1236,7 +1242,9 @@ const GBLayout = (() => {
   function _toggleFixedRailInPlace(node, options) {
     if (!node || node.type !== 'panelset') return false;
     const isChat = node.meldexRole === 'chat-sidebar';
-    if (node.meldexRole !== 'left-sidebar' && node.meldexRole !== 'right-sidebar' && !isChat) return false;
+    // チャットと同じ幅ゼロで閉じる独立列。復元済みのシートや縦書きを取り外さない。
+    const isSubpanel = node.meldexRole === 'subpanel-workspace';
+    if (node.meldexRole !== 'left-sidebar' && node.meldexRole !== 'right-sidebar' && !isChat && !isSubpanel) return false;
     if (!_layoutEl || _isMobileLayout() || _maximizedPaneId) return false;
     if (typeof GBDockPopup !== 'undefined' && GBDockPopup.isOpen?.()) return false;
     if (typeof GBPanelSet === 'undefined' || typeof GBPanelSet.syncFixedDockCollapsed !== 'function') return false;
@@ -1252,8 +1260,8 @@ const GBLayout = (() => {
     const preparedRightDock = node.meldexRole === 'right-sidebar' && options?.rightDockContentPrepared;
     if (!node.collapsed && !preparedRightDock
         && panes.some(pane => ![..._paneMap[pane.id].contentEl.children].some(child => !isSnapshot(child)))) return false;
-    const chatDock = isChat ? _prepareChatDockInPlace(node) : null;
-    if (isChat && !chatDock) return false;
+    const dock = isChat || isSubpanel ? _prepareZeroWidthDockInPlace(node) : null;
+    if ((isChat || isSubpanel) && !dock) return false;
     const splitEls = new Map();
     const splits = [];
     const collect = (n) => {
@@ -1271,7 +1279,7 @@ const GBLayout = (() => {
       // 描画されていない分割（折りたたみ中の枠の中など）は書き換え不要。描画済みのものだけ扱う。
       if (el) splitEls.set(split.id, el);
     }
-    if (isChat ? !chatDock.apply() : !GBPanelSet.syncFixedDockCollapsed(node)) return false;
+    if (dock ? !dock.apply() : !GBPanelSet.syncFixedDockCollapsed(node)) return false;
     if (!node.collapsed) {
       panes.forEach(pane => _paneMap[pane.id].contentEl.querySelectorAll(':scope > .gb-legacy-snapshot-host').forEach(el => el.remove()));
     }
@@ -1280,6 +1288,9 @@ const GBLayout = (() => {
       if (el) _applySplitChildStylesInPlace(split, el);
     });
     if (typeof GBPanelSet.syncLeftRailActiveApp === 'function') GBPanelSet.syncLeftRailActiveApp();
+    if (isSubpanel) {
+      _layoutEl.querySelectorAll('.gb-pane-subpanel-toggle').forEach(button => _syncSubpanelToggle(button, !node.collapsed));
+    }
     if (isChat && typeof GBPanelSet.syncRightRailChatButton === 'function') GBPanelSet.syncRightRailChatButton();
     // 幅が変わったことだけを通知する（ウィンドウの大きさを変えた時と同じ非破壊の経路）。
     _notifyLayoutViewportResize();
@@ -1514,6 +1525,14 @@ const GBLayout = (() => {
     if (!options?.skipRender) render();
   }
 
+  function _syncSubpanelToggle(button, open) {
+    button.classList.toggle('is-active', open);
+    button.title = open ? 'サブパネルを閉じる' : 'サブパネルを表示';
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-pressed', String(open));
+    button.setAttribute('aria-expanded', String(open));
+  }
+
   function setNodeCollapsed(nodeId, collapsed, options) {
     const info = findNode(_root, nodeId);
     const node = info?.node || null;
@@ -1554,7 +1573,7 @@ const GBLayout = (() => {
     if (nextActivePane && nextActivePane !== previousActivePane && typeof setActivePane === 'function') {
       // 操作対象が変わる時は通常の切り替え処理（表示状態・詳細パネル・注釈表示の同期）を
       // その場で通す。その場で開閉した時は全体描画の後処理が走らないため。
-      setActivePane(nextActivePane, { sync: true });
+      setActivePane(nextActivePane, { sync: true, restoreBeforePaintOnly: nextCollapsed });
     }
     const inPlace = _toggleFixedRailInPlace(node, options);
     if (nextActivePane && nextActivePane === previousActivePane && !inPlace && typeof setActivePane === 'function') {
@@ -1759,12 +1778,9 @@ const GBLayout = (() => {
       const subpanelButton = document.createElement('button');
       const open = window.GBIndependentSubpanel.isOpen();
       subpanelButton.type = 'button';
-      subpanelButton.className = 'gb-pane-btn gb-pane-subpanel-toggle' + (open ? ' is-active' : '');
+      subpanelButton.className = 'gb-pane-btn gb-pane-subpanel-toggle';
       subpanelButton.dataset.e2eId = 'main-tab-subpanel-toggle';
-      subpanelButton.title = open ? 'サブパネルを閉じる' : 'サブパネルを表示';
-      subpanelButton.setAttribute('aria-label', subpanelButton.title);
-      subpanelButton.setAttribute('aria-pressed', String(open));
-      subpanelButton.setAttribute('aria-expanded', String(open));
+      _syncSubpanelToggle(subpanelButton, open);
       subpanelButton.setAttribute('aria-controls', 'gb-subpanel-root');
       subpanelButton.innerHTML = lucide('panelRight', 16);
       subpanelButton.addEventListener('click', async (e) => {
@@ -1976,10 +1992,20 @@ const GBLayout = (() => {
       if (element && className) element.classList.add(className);
     };
     // タブの矩形はドロップ先に入った時とスクロール・寸法変更の後だけ読む
-    const _tabRect = el => (typeof MeldexDnD !== 'undefined' && MeldexDnD.cachedRect ? MeldexDnD.cachedRect(el) : el.getBoundingClientRect());
+    const _tabDropPosition = clientX => {
+      if (typeof MeldexDnD !== 'undefined' && MeldexDnD.tabDropPosition) {
+        return MeldexDnD.tabDropPosition(tabsScroll, clientX);
+      }
+      const tabs = Array.from(tabsScroll.querySelectorAll(':scope > .gb-tab'));
+      const before = tabs.find(el => {
+        const r = el.getBoundingClientRect();
+        return clientX < r.left + r.width / 2;
+      });
+      return { before, last: tabs[tabs.length - 1] };
+    };
     tabBar.addEventListener('dragover', (e) => {
       if (subpanelTabStrip) return; // サブパネルのタブ列が自前で受け付ける
-      const types = e.dataTransfer.types;
+      const types = (typeof MeldexDnD !== 'undefined' && MeldexDnD.transferTypes?.(e)) || e.dataTransfer.types;
       const isMainReorder = types.includes(MAIN_TAB_REORDER_MIME);
       const isTab = types.includes('application/x-gb-tab');
       const isNode = types.includes('application/x-meldex-node')
@@ -1999,18 +2025,13 @@ const GBLayout = (() => {
       e.preventDefault();
       e.stopPropagation();
       e.dataTransfer.dropEffect = isNode && !isMainReorder ? 'copy' : 'move';
-      // ペイン分割インジケータが表示中なら消す
+      const { before, last } = _tabDropPosition(e.clientX);
+      if (isNode && typeof MeldexDnD !== 'undefined') MeldexDnD.flushDropFeedback?.(e);
+      // ペイン分割インジケータの更新は矩形の読取後に行う。
       if (typeof GBDocking !== 'undefined') GBDocking.hideIndicator();
-      const tabEls = Array.from(tabsScroll.querySelectorAll(':scope > .gb-tab'));
-      if (!tabEls.length) { _setDropMarker(null, ''); return; } // 空ペインは drop ハンドラ側で末尾挿入
-      // カーソル位置から挿入位置を決定
-      let insertBeforeEl = null;
-      for (const el of tabEls) {
-        const r = _tabRect(el);
-        if (e.clientX < r.left + r.width / 2) { insertBeforeEl = el; break; }
-      }
-      if (insertBeforeEl) _setDropMarker(insertBeforeEl, 'gb-tab-drop-before');
-      else _setDropMarker(tabEls[tabEls.length - 1], 'gb-tab-drop-after');
+      if (before) _setDropMarker(before, 'gb-tab-drop-before');
+      else if (last) _setDropMarker(last, 'gb-tab-drop-after');
+      else _setDropMarker(null, ''); // 空ペインは drop ハンドラ側で末尾挿入
     });
     tabBar.addEventListener('dragleave', (e) => {
       // 子要素間の dragleave で消さないように、related target が tabBar 内かチェック
@@ -2090,7 +2111,10 @@ const GBLayout = (() => {
         if (movedTabId) {
           const endIdx = node.tabs.length - 1;
           if (node.tabs[endIdx]?.id === movedTabId && endIdx > insertAt) GBTabs.moveTab(node.id, movedTabId, node.id, insertAt);
-          GBTabs.activateTab(GBTabs.findPaneIdForTab?.(movedTabId) || node.id, movedTabId);
+          const destination = GBTabs.findPaneIdForTab?.(movedTabId) || node.id;
+          if (GBLayout.activePane !== destination || GBTabs.getActiveTab?.(destination)?.id !== movedTabId) {
+            GBTabs.activateTab(destination, movedTabId);
+          }
         }
         return;
       }
@@ -2138,8 +2162,13 @@ const GBLayout = (() => {
           insertIndex += 1;
         }
         if (typeof navOpen === 'function') {
-          // skipAutoAppLayout は旧アプリ別レイアウト時代の互換オプション。
-          // 現在は単一レイアウトなので、呼び出し側へ渡しても配置は変更しない。
+          const entry = normalizedTarget || { type: openType, label: openLabel, path: it.path, state: openState || {} };
+          // 予定表を開く selectDatabase の汎用 pivot 履歴で専用タブを上書きしない。
+          // 新規タブにだけ、戻る・進むでも予定表を復元できる履歴を残す。
+          const calendarFile = entry.type === 'timeline' && entry.calendarFile === true;
+          if (calendarFile && addedHere && typeof _forcedNavPush === 'function') {
+            _forcedNavPush({ type: entry.type, path: entry.path, label: entry.label, calendarFile }, node.id);
+          }
           await navOpen(
-            normalizedTarget || { type: openType, label: openLabel, path: it.path, state: openState || {} },
-            { skipAutoAppLayout: true, paneId: node.id }
+            entry,
+            { skipAutoAppLayout: true, paneId: node.id, skipNavPush: calendarFile, skipViewPersistence: calendarFile }

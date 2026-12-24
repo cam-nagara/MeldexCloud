@@ -63,7 +63,9 @@
           });
           continue;
         }
-        if (!/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
+        // 新形式（.mfrm など1ファイルにまとめた文書）も、旧形式と同じく複製後の識別番号を登録する。
+        const packageFormat = window.MeldexDocumentPackage?.formatForPath?.(sourceLocator) || null;
+        if (!packageFormat && !/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
           continue;
         }
         const preverified = options.publishedSnapshots?.get?.(item.path) || null;
@@ -76,7 +78,9 @@
           const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
           if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
           const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
-          text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+          text = packageFormat
+            ? String((await window.MeldexDocumentPackage.decode(sourceLocator, read.bytes, { includeAttachments: false, hydrateImages: false })).content || '')
+            : new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
           // The strict snapshot binds bytes to the downloaded object and checks
           // its current identity. Older providers retain their readback checks.
           meta = verifiedRead ? { id: read.provider_id, rev: read.revision }

@@ -1,5 +1,36 @@
+    let dragState = null;
+    const onHeaderDragMove = (e) => {
+      if (!dragState) return;
+      e.preventDefault();
+      const pt = _toLocalCoords(e.clientX, e.clientY);
+      data.x = dragState.x + (pt.x - dragState.startX);
+      data.y = dragState.y + (pt.y - dragState.startY);
+      _applyNotePosition(note, data);
+    };
+    const onHeaderDragEnd = () => {
+      if (!dragState) return;
+      dragState = null;
+      document.removeEventListener('pointermove', onHeaderDragMove);
+      document.removeEventListener('pointerup', onHeaderDragEnd);
+      document.removeEventListener('pointercancel', onHeaderDragEnd);
+      persist();
+    };
+    header.addEventListener('pointerdown', (e) => {
+      // メニュー (…) ボタン上ではドラッグ開始しない
+      if (!_ann.active || e.target.closest('button,.ann-note-resize-handle,.gb-fmt-popup')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pt = _toLocalCoords(e.clientX, e.clientY);
+      dragState = { startX: pt.x, startY: pt.y, x: data.x || 0, y: data.y || 0 };
+      document.addEventListener('pointermove', onHeaderDragMove, { passive: false });
+      document.addEventListener('pointerup', onHeaderDragEnd);
+      document.addEventListener('pointercancel', onHeaderDragEnd);
+    });
+    _installNoteResize(note, data, persist);
     if (typeof AnnotationStickyTail !== 'undefined') {
       AnnotationStickyTail.install(note, { data, persist, getColor: () => item.color || '#c48080' });
+      // Installation may normalize legacy tailX/tailY into a drawable tail.
+      if (options.localSurface && data.tail) confirmed = JSON.stringify(data);
     }
 
     const _deleteEmbeddedNote = () => {
@@ -125,6 +156,7 @@
         return button;
       };
       const persistTailState = () => {
+        if (options.localSurface) return persist();
         const payload = _notePayload(data, editor, note);
         if (item.id && !String(item.id).startsWith('pending-note-') && typeof apiPut === 'function') {
           if (!_updateBoardAnnotation(item.id, { data: payload })) {
@@ -204,7 +236,7 @@
       tailPanel.style.zIndex = '211';
       tailPanel.style.display = 'none';
       [['追加する', false], ['削除する', true]].forEach(([label, isRemove]) => {
-        const tailButton = createMenuButton({ label, action: isRemove ? 'tail-remove' : 'tail-add', role: 'menuitemradio', checked: hasTail === isRemove });
+        const tailButton = createMenuButton({ label, action: isRemove ? 'tail-remove' : 'tail-add', role: 'menuitemradio', checked: hasTail !== isRemove });
         tailButton.addEventListener('click', () => {
           closeMenu(false);
           applyTailOperation(isRemove);
@@ -866,35 +898,3 @@ function initStandaloneMarkup(container, getTargetPath) {
     const annId = note?.dataset?.annId || '';
     try {
       if (annId) await _saDeleteAnnotation(annId);
-      note?.remove();
-    } catch (error) {
-      _saReportSaveFailure(error, '付箋を削除できませんでした');
-    }
-  }
-
-  function _saElementHit(el, x, y, tolerance = 10) {
-    return _coreAnnotationElementHit(el, x, y, tolerance);
-  }
-
-  function _renderStroke(type, points, pressures, color, opacity, annId) {
-    const normalizedOpacity = _saNormalizeOpacity(opacity, 1);
-    let el;
-    if (type === 'lasso') {
-      el = document.createElementNS(_svgNS, 'polygon');
-      el.setAttribute('points', points.map(p => p.join(',')).join(' '));
-      el.setAttribute('fill', color); el.setAttribute('fill-opacity', normalizedOpacity * 0.4);
-      el.setAttribute('stroke', color); el.setAttribute('stroke-width', '1');
-    } else {
-      el = document.createElementNS(_svgNS, 'path');
-      el.setAttribute('d', _pathD(points));
-      el.setAttribute('fill', 'none'); el.setAttribute('stroke', color);
-      const isPen = type === 'stroke';
-      if (isPen && pressures.length > 0) {
-
-/* === meldex-core.part03.js === */
-/* meldex-core.part03.js */
-        const avgP = pressures.reduce((a, b) => a + b, 0) / pressures.length;
-        el.setAttribute('stroke-width', Math.max(1, avgP * 8));
-      } else {
-        el.setAttribute('stroke-width', isPen ? '3' : '12');
-      }

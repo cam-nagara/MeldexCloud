@@ -447,10 +447,27 @@ function _outlinerCreateParentPath(parentPath, type) {
   const key = path => {
     let value = String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
     const vault = String(typeof state !== 'undefined' ? state.vaultPath || '' : '').replace(/\\/g, '/').replace(/\/+$/, '');
-    if (/^(?:[a-z]:\/|\/\/)/i.test(vault) && value && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) value = vault + '/' + value;
+    if (/^(?:[a-z]:\/|\/)/i.test(vault) && value && !/^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(value)) value = vault + '/' + value;
     return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
   };
   const home = key(_homeFolderPath), parent = key(parentPath);
+  if (parent.split('/').includes('..')) return _homeFolderPath;
+  // Cloudのフォルダパネルは同じ場所をルート別名つきの表記で持つ。文字列の比較だけではホーム配下と
+  // 判定できず、ホーム配下のフォルダで作ったフォームがホーム直下へ作られていた。保存先の実際の位置で比べる。
+  const located = path => {
+    try {
+      const provider = typeof MeldexRuntimeAdapter !== 'undefined' && MeldexRuntimeAdapter.isBrowserDataMode?.() === true
+        && typeof MeldexStorageAdapter !== 'undefined' ? MeldexStorageAdapter.getProvider?.() : null;
+      if (typeof provider?._dropboxLocation !== 'function') return null;
+      const location = provider._dropboxLocation(path);
+      return [String(location.namespaceKind || 'home'), String(location.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()];
+    } catch (_) { return null; }
+  };
+  const homeAt = located(_homeFolderPath), parentAt = located(parentPath);
+  if (homeAt && parentAt) {
+    return homeAt[0] === parentAt[0] && !parentAt[1].split('/').includes('..')
+      && (parentAt[1] === homeAt[1] || parentAt[1].startsWith(homeAt[1] + '/')) ? parentPath : _homeFolderPath;
+  }
   return parent === home || parent.startsWith(home + '/') ? parentPath : _homeFolderPath;
 }
 

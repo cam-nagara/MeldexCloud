@@ -301,6 +301,11 @@
           if (title) title.textContent = tab.label;
           // Skip jobs queued before the moved grid arrived.
           _legacyLoadJobs.delete(containerId);
+          // 移動した一覧は通常の #folder-grid を隠したまま再利用する。
+          // 新しいタブへの移動直後はサブ側が復元する。再表示時だけ元の一覧に戻す。
+          const scrolls = _getLegacyUiState(tab)?.scrolls;
+          const saved = Array.isArray(scrolls) && scrolls.find(item => item?.selector === '[data-main-folder-surface]');
+          if (saved) _applyScrollState(view, [saved]);
           return true;
         }
       }
@@ -706,7 +711,10 @@
       if (oldButton) oldButton.hidden = true;
       const oldOverlay = document.getElementById('ann-overlay');
       if (oldOverlay) oldOverlay.style.display = 'none';
-      window.GBAnnotationSurfaces.sync();
+      // 初回は既に登録した注釈の監視が、配置後に表示面をまとめて確定する。
+      // 明示操作・再表示時はその場で同期して対象を取り違えない。
+      if (!window._meldexStartupRestoring || document.readyState !== 'loading'
+          || window.GBAnnotationSurfaces.isOpen()) window.GBAnnotationSurfaces.sync();
       return;
     }
     if ((typeof _isTrayAnnotationHost === 'function' && _isTrayAnnotationHost()) || (typeof _isTrayAnnotationBarHost === 'function' && _isTrayAnnotationBarHost())) return;

@@ -109,7 +109,8 @@ function _startNumberValueEdit(span, val, entityPath, propName, dbPath, options 
   input.style.cssText = 'width:100%;padding:2px 4px;background:var(--bg2);color:var(--fg);border:1px solid var(--accent);border-radius:3px;font-size:12px;';
   span.textContent = '';
   span.appendChild(input);
-  input.focus();
+  // 仮想表で表示済みの数値を押した時、入力欄へのフォーカスで先頭列が固定列の裏へ動かないようにする。
+  input.focus({ preventScroll: !!editedTd?.closest?.('table')?._dbVirtualRows });
   input.select();
   let done = false;
   let failedDraft = null;
@@ -184,7 +185,7 @@ function _startNumberValueEdit(span, val, entityPath, propName, dbPath, options 
     else boundInput.addEventListener('blur', commit);
     boundInput.addEventListener('keydown', (e) => {
       if (input !== boundInput) return;
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); finish(); }
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); finish(); }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation?.(); done = true; restore(); }
     });
   };

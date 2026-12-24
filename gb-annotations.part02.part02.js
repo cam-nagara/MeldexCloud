@@ -127,7 +127,7 @@ function jumpToAnnotation(targetPath) {
     else openPage(label, targetPath);
   } else if (targetPath.includes('/設定/') || targetPath.includes('/DB')) {
     selectDatabase(targetPath);
-  } else if (targetPath.endsWith('.mel-scenario')) {
+  } else if (targetPath.endsWith('.mel-scenario') || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(targetPath) === 'scriptnote') {
     if (typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(targetPath, targetPath.split('/').pop());
   } else {
     openPage(targetPath.split('/').pop(), targetPath);

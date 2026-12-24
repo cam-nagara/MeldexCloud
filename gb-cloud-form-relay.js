@@ -153,7 +153,7 @@ const MeldexCloudFormRelay = (() => {
     }
     return { ok: true, queued: true, submission_id: envelope.submission_id };
   }
-  async function drain(binding, io) {
+  async function drain(binding, io, outcomes) {
     const result = { imported: 0, blocked: 0, failed: 0 };
     const prefix = queuePath(binding.artifactPath, binding.channel.id);
     const files = await io.list(prefix);
@@ -174,16 +174,26 @@ const MeldexCloudFormRelay = (() => {
         const envelope = JSON.parse((await io.read(path)).content);
         if (envelope.submission_id !== id) throw new Error('受付番号が異なります');
         const response = await decrypt(binding.channel, envelope);
-        if (!binding.token || response.token !== binding.token || response.form_source_id !== binding.sourceId) { result.blocked++; continue; }
+        if (!binding.token || response.token !== binding.token || response.form_source_id !== binding.sourceId) {
+          result.blocked++;
+          outcomes?.set(id, 'blocked');
+          continue;
+        }
         const outcome = await io.import({ ...response, source_path: binding.sourcePath, submission_id: id });
         if (outcome?.queued) {
           result.queued = (result.queued || 0) + 1;
+          outcomes?.set(id, 'queued');
           continue;
         }
         io.receipt(id);
+        outcomes?.set(id, 'received');
         if (outcome?.replayed) result.replayed = (result.replayed || 0) + 1;
         else result.imported++;
-      } catch (error) { result.failed++; io.onError?.(error, path); }
+      } catch (error) {
+        result.failed++;
+        outcomes?.set(id, 'failed');
+        io.onError?.(error, path);
+      }
     }
     return result;
   }
@@ -214,7 +224,7 @@ const MeldexCloudFormRelay = (() => {
       advance: path => { try { localStorage.setItem(key + ':cursor', path); } catch (_) { /* Import remains idempotent without a cursor. */ } },
     };
   }
-  async function drainApp(app) {
+  async function drainApp(app, outcomes) {
     const store = app.store, sourcePath = app.path, cfg = store?.doc.publish;
     if (app._formIntakeBusy || !cfg?.form_submit_enabled || !cfg.intake_channel || !cfg.html_vault_path) return null;
     app._formIntakeBusy = true;
@@ -231,7 +241,7 @@ const MeldexCloudFormRelay = (() => {
         if (!await app.flush()) throw new Error('回答先の識別番号を保存できません');
       }
       return await drain({ sourcePath, artifactPath: cfg.html_vault_path, channel: cfg.intake_channel,
-        token: cfg.form_submit_token, sourceId: cfg.form_source_id }, appIo(cfg.intake_channel.id));
+        token: cfg.form_submit_token, sourceId: cfg.form_source_id }, appIo(cfg.intake_channel.id), outcomes);
     } finally { app._formIntakeBusy = false; }
   }
   function openIntake(intake) {

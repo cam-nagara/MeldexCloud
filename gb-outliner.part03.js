@@ -413,6 +413,7 @@ function _renameTreeNode(oldPath, newPath, newName, fileId) {
       ? normalizedNewPath
       : (cut >= 0 ? resolvedOldPath.slice(0, cut + 1) : '') + (newName || normalizedNewPath);
   }
+  if (typeof _noteTreeSelectionRename === 'function') _noteTreeSelectionRename(oldPath, newPath);
   window.GBOutlinerVirtualRender?.renamePath?.(oldPath, newPath, newName, fileId);
   const nodes = document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node, #body-workspaces .tree-node');
   const oldPrefix = oldPath + '/';

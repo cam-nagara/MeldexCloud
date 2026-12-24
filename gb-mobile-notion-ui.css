@@ -126,9 +126,10 @@ html body[data-mobile-notion-ui="1"] #sidebar-backdrop.open {
   z-index: -1 !important;
 }
 
-/* Suppress desktop hover tooltips that linger on touch devices */
-html body[data-mobile-notion-ui="1"] .gb-tooltip,
-html body[data-mobile-notion-ui="1"] #gb-tooltip {
+/* Suppress desktop hover tooltips that linger on touch devices.
+   丸い「?」をタップして求めた説明（data-explicit-help）は隠さない。 */
+html body[data-mobile-notion-ui="1"] .gb-tooltip:not([data-explicit-help="1"]),
+html body[data-mobile-notion-ui="1"] #gb-tooltip:not([data-explicit-help="1"]) {
   display: none !important;
 }
 
@@ -1095,12 +1096,12 @@ html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #mai
   display: none !important;
 }
 
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-btn-slideshow,
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar [data-e2e-id="folder-reload-current"],
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="検索と置換"],
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="オプションを開く"],
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions,
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-add {
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-btn-slideshow:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar [data-e2e-id="folder-reload-current"]:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="検索と置換"]:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar button[title="オプションを開く"]:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions:not(.gb-tbo-hidden),
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-add:not(.gb-tbo-hidden) {
   display: inline-flex !important;
   align-items: center !important;
   flex-shrink: 0 !important;
@@ -1942,6 +1943,10 @@ html body[data-mobile-notion-ui="1"] #mn-sheet-backdrop > .mn-sheet[role="dialog
   padding: 8px 12px;
 }
 
+.mn-sheet .mn-page-tab-row { display: flex; align-items: center; }
+.mn-sheet .mn-page-tab-row .mn-list-row { flex: 1; min-width: 0; min-height: 44px; }
+.mn-sheet .mn-page-tab-row .mn-icon-btn { flex: 0 0 44px; min-height: var(--ui-h-touch, 44px); }
+
 .mn-sheet .mn-list-row-title {
   font-size: 14px;
 }
@@ -2171,7 +2176,7 @@ html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app
 
 html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] .db-toolbar-display-actions,
 html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #app-toolbar[data-sheet-toolbar="1"] .db-toolbar-actions-right,
-html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions {
+html body[data-mobile-notion-ui="1"][data-mn-show-toolbar="1"] #center-area #main-views #folder-toolbar #folder-toolbar-actions:not(.gb-tbo-hidden) {
   display: inline-flex !important;
   flex-direction: row !important;
   flex-wrap: nowrap !important;
@@ -3083,8 +3088,8 @@ body[data-mobile-notion-ui="1"] #mn-chat-controls-popup .mn-tb-scroll-btn {
   display: none !important;
 }
 
-body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer > div:has(> #chat-input) > div,
-body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div:has(> #team-input) > div {
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #chat-composer > div > #chat-input ~ div,
+body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #team-composer > div > #team-input ~ div {
   flex-direction: row !important;
   align-items: center !important;
   align-self: center !important;
@@ -3179,6 +3184,20 @@ html body[data-mobile-notion-ui="1"] .bd-view-tabs-row :is(.bd-topic-view-contro
   min-height: var(--ui-h-sm) !important;
   max-height: 28px !important;
   box-sizing: border-box !important;
+}
+
+/* ビュー名の入力中だけ、行を指で打てる入力欄の高さ（44px）へ広げる。28pxのままでは触れにくく、
+   行からはみ出した下半分がキャンバスに隠れる。確定・取消で入力欄が消えると34pxの行へ戻る。 */
+html body[data-mobile-notion-ui="1"] .bd-view-tabs-row:has(.bd-topic-view-rename-input) {
+  height: auto !important;
+  min-height: calc(var(--ui-h-touch, 44px) + 6px) !important;
+  max-height: none !important;
+}
+
+html body[data-mobile-notion-ui="1"] .bd-view-tabs-row:has(.bd-topic-view-rename-input) :is(.bd-topic-view-controls, .bd-common-view-tab:has(> .bd-topic-view-rename-input), .bd-topic-view-rename-input) {
+  height: var(--ui-h-touch, 44px) !important;
+  min-height: var(--ui-h-touch, 44px) !important;
+  max-height: none !important;
 }
 
 body[data-mobile-notion-ui="1"][data-mn-layout="landscape"] #mn-sheet-backdrop .mn-sheet {
@@ -3286,7 +3305,7 @@ body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right
   border-right: 1px solid var(--mn-border) !important;
 }
 
-body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #mn-subpanel-stage.open {
+body[data-mobile-notion-ui="1"][data-mn-layout="fold"][data-mn-fold-split="right-subpanel"] #mn-subpanel-stage {
   left: var(--mn-fold-right-x) !important;
   right: 0 !important;
   width: var(--mn-fold-right-w) !important;

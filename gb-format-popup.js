@@ -387,6 +387,7 @@
    *   'fontSize'/'fontFamily'/'textStrokeColor'/'textStrokeWidth'/
    *   'leftAccent'/'accentColor'/'borderColor'/'borderWidth'/'borderStyle'/'caretColor'/'caretWidth'/
    *   'textBefore'/'textAfter'/'textAlign'/'textValign'/'textOverflow'/'underline'/'strike'
+   * @param {boolean} [options.deferFontCatalog] OSのフォント一覧をフォント欄の操作時に取得する
    * @param {() => void} [options.onReset] リセット。省略時はリセットボタン非表示
    * @param {Object} [options.bulk] { enabled, label, onToggle(enabled) } 全行適用トグル
    * @param {HTMLElement[]} [options.extraRowTop] ポップアップ最上段（全行より上）に追加する要素
@@ -578,10 +579,16 @@
       row1.appendChild(_makeGroup([cInput, _makeLabel('px')]));
     }
     if (fields.has('fontFamily')) {
-      const sel = _makeSelect(_fontFamilyOptions(values.fontFamily), values.fontFamily || '', (v) => emit('fontFamily', v));
+      // 色やサイズだけの編集では OS のフォント列挙を起動しない。保存済みの独自名も候補に残す。
+      const catalog = options.deferFontCatalog && window.MeldexFontCatalog;
+      const fontOptions = (catalog?.ensureLoaded && catalog.getCachedFontFamilyOptionItems) || _fontFamilyOptions;
+      const sel = _makeSelect(fontOptions(values.fontFamily), values.fontFamily || '', (v) => emit('fontFamily', v));
       sel.title = 'フォント';
       sel.classList.add('gb-fmt-sel--font');
-      const refreshFontOptions = () => sel._gbFmtSetOptions?.(_fontFamilyOptions(sel._gbFmtSelectedValue), sel._gbFmtSelectedValue);
+      if (catalog?.ensureLoaded) {
+        for (const event of ['pointerenter', 'pointerdown', 'focus']) sel.addEventListener(event, catalog.ensureLoaded);
+      }
+      const refreshFontOptions = () => sel._gbFmtSetOptions?.(fontOptions(sel._gbFmtSelectedValue), sel._gbFmtSelectedValue);
       window.addEventListener('meldex:font-catalog-updated', refreshFontOptions);
       const previousCleanup = popup._gbFmtCleanup;
       popup._gbFmtCleanup = () => {

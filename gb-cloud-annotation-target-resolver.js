@@ -141,6 +141,30 @@
     return { kind: 'document', uid };
   }
 
+  async function boundFile(provider, currentPath, expectedId) {
+    const statFile = async locator => {
+      try { return await freshStat(provider, locator); }
+      catch (error) {
+        if (error?.status === 404 || /path\/not_found/.test(String(error?.message))) return null;
+        throw error;
+      }
+    };
+    let stat = await statFile(currentPath);
+    let meta = providerIdentity(stat);
+    if (expectedId && meta.id !== expectedId && typeof provider?.resolveFileIdentity === 'function') {
+      const relocated = path(await provider.resolveFileIdentity(expectedId, currentPath, { kind: 'file' }));
+      if (relocated && relocated !== currentPath) {
+        currentPath = relocated;
+        stat = await statFile(currentPath);
+        meta = providerIdentity(stat);
+      }
+    }
+    if (!meta.id || meta.id !== expectedId || stat?.kind === 'directory' || (stat?.meta || stat)?.['.tag'] === 'folder') {
+      throw new AnnotationTargetError('アノテート対象のDropbox identityがclaimと一致しません', 409, 'annotation_target_provider_mismatch');
+    }
+    return { currentPath, meta };
+  }
+
   async function resolveTarget({ provider, adapter, boundary, record }) {
     const targetIdentity = await discoverIdentity(provider, record);
     if (!targetIdentity) return { count: 0, mode: 'legacy', identity: null, canonical: null };
@@ -156,22 +180,9 @@
     if (resolved.count !== 1 || !resolved.canonical) {
       return { count: 0, mode: 'legacy', identity: targetIdentity, canonical: null };
     }
-    let currentPath = sourcePath(record?.target_path || resolved.canonical.source_locator);
-    let stat = await freshStat(provider, currentPath).catch(() => null);
-    let meta = providerIdentity(stat);
-    const expectedId = text(resolved.canonical.provider_id);
-    if ((!meta.id || meta.id !== expectedId) && expectedId && typeof provider?.resolveFileIdentity === 'function') {
-      const relocated = path(await provider.resolveFileIdentity(expectedId, currentPath, { kind: 'file' }).catch(() => ''));
-      if (relocated && relocated !== currentPath) {
-        currentPath = relocated;
-        stat = await freshStat(provider, currentPath).catch(() => null);
-        meta = providerIdentity(stat);
-      }
-    }
-    if (!meta.id || meta.id !== expectedId) {
-      throw new AnnotationTargetError('アノテート対象のDropbox identityがclaimと一致しません', 409, 'annotation_target_provider_mismatch');
-    }
-    return { count: 1, mode: 'typed', identity: targetIdentity, canonical: clone(resolved.canonical) };
+    const file = await boundFile(provider, sourcePath(record?.target_path || resolved.canonical.source_locator),
+      text(resolved.canonical.provider_id));
+    return { count: 1, mode: 'typed', identity: targetIdentity, canonical: clone(resolved.canonical), ...file };
   }
 
   function validateAliases(record, targetIdentity) {
@@ -221,13 +232,14 @@
     return readback;
   }
 
-  async function rebindClaimAfterMove({ provider, adapter, boundary, targetIdentity, oldPath, newPath, oldProviderIdentity }) {
+  async function rebindClaimAfterMove({ provider, adapter, boundary, targetIdentity, oldPath, newPath, oldProviderIdentity, expectedRevision }) {
     const claims = window.MeldexIdentityClaims;
     const kind = window.MeldexSystemStorage.SystemStorageKind.IDENTITY_CLAIMS;
     const oldLocator = sourcePath(oldPath); const newLocator = sourcePath(newPath);
     const oldProvider = providerIdentity(oldProviderIdentity);
     const freshNew = await freshProviderIdentity(provider, newLocator);
-    if (!oldProvider.id || !oldProvider.rev || freshNew.id !== oldProvider.id) {
+    if (!oldProvider.id || !oldProvider.rev || freshNew.id !== oldProvider.id
+        || (expectedRevision && freshNew.rev !== expectedRevision)) {
       throw new AnnotationTargetError('移動前後のDropbox identityが一致しません', 409, 'annotation_move_identity_mismatch');
     }
     const assetSha256 = targetIdentity.kind === 'asset'
@@ -237,10 +249,17 @@
       if (!claims.rebindProviderLocator) {
         throw new AnnotationTargetError('asset provider locator rebind契約を利用できません');
       }
-      await claims.rebindProviderLocator(
-        adapter, boundary, targetIdentity.kind, targetIdentity.uid, 'dropbox', oldProvider.id,
-        oldLocator, newLocator, freshNew.rev, assetSha256,
-      );
+      try {
+        await claims.rebindProviderLocator(
+          adapter, boundary, targetIdentity.kind, targetIdentity.uid, 'dropbox', oldProvider.id,
+          oldLocator, newLocator, freshNew.rev, assetSha256,
+        );
+      } catch (error) {
+        if (claims.IdentityClaimConflictError && error instanceof claims.IdentityClaimConflictError) {
+          throw new AnnotationTargetError('移動対象のasset証明が一致しません', 409, 'annotation_move_identity_mismatch');
+        }
+        throw error;
+      }
     };
     // Asset bytes/proofをmain claimより先に検証し、内容差替え時は片側rebindを防ぐ。
     await rebindProviderLocator();
@@ -287,6 +306,71 @@
     throw new AnnotationTargetError('claim rebindのCAS retry上限に達しました');
   }
 
+  // An edit may follow a moved file, but a replacement at the old path
+  // cannot supply its identity. Only the stored record and its claim bind it.
+  async function prepareBoundEdit({ provider, adapter, saved, record, checkScope, fileId, movedTo, moveProof }) {
+    const boundary = adapter.describe().boundary;
+    const typed = identity(saved.target_identity);
+    const reject = () => { throw new AnnotationTargetError('保存済みアノテートの対象と一致しません', 409, 'annotation_target_provider_mismatch'); };
+    const oldPath = path(saved.target_path);
+    const oldSource = sourcePath(oldPath);
+    if (!oldSource || !boundary || (saved.target_identity && !typed)) reject();
+    const resolved = typed && await resolveTarget({ provider, adapter, boundary,
+      record: movedTo ? { ...saved, target_path: movedTo } : saved });
+    if (typed && resolved.mode !== 'typed') reject();
+    const canonical = resolved?.canonical || saved.target_canonical;
+    const id = text(canonical?.provider_id || saved.target_provider_id);
+    if (!id || (canonical && canonical.provider !== 'dropbox')) reject();
+    const { currentPath, meta } = resolved || await boundFile(provider, oldSource, id);
+    if (!meta.rev || (movedTo && (!typed || currentPath !== movedTo || meta.id !== moveProof.id || meta.rev !== moveProof.rev))) reject();
+    for (const row of [saved, record]) {
+      if ((text(row.target_provider_id) && text(row.target_provider_id) !== id)
+          || (text(row.target_provider_rev) && text(row.target_provider_rev) !== meta.rev)
+          || (row.target_canonical && (row.target_canonical.provider !== 'dropbox'
+            || text(row.target_canonical.provider_id) !== id))) reject();
+    }
+    if (!equal(saved.target_ref, record.target_ref)) {
+      const ref = record.target_ref;
+      const updated = explicitIdentity({ target_ref: ref });
+      if (typed && updated && !equal(updated, typed)) reject();
+      for (const key of ['file', 'path', 'targetPath', 'target_path']) {
+        if (ref?.[key] && ![oldSource, currentPath].includes(sourcePath(ref[key]))) reject();
+      }
+      if (text(ref?.provider_id) && text(ref.provider_id) !== id) reject();
+    }
+    if (typed) {
+      if (!equal(identity(record.target_identity), typed)) reject();
+      validateAliases(record, typed);
+    }
+    const newPath = currentPath + oldPath.slice(oldSource.length);
+    if (![oldPath, newPath].includes(path(record.target_path))) reject();
+    await checkScope(currentPath, newPath !== oldPath);
+    let next = { ...record, target_provider_id: id, target_provider_rev: meta.rev };
+    if (newPath !== oldPath) {
+      next = rewritePath({ ...next, target_id: saved.target_id }, oldPath, newPath, fileId(newPath), 'annotation-edit:' + record.id);
+      next = rewriteRefPaths(next, oldPath, newPath);
+    }
+    if (typed && sourcePath(canonical.source_locator) !== currentPath) {
+      next.target_canonical = await rebindClaimAfterMove({
+        provider, adapter, boundary, targetIdentity: typed, oldPath: canonical.source_locator,
+        newPath: currentPath, oldProviderIdentity: meta, expectedRevision: meta.rev,
+      });
+    } else if (canonical) {
+      // The claim may have moved before the annotation save failed. Unlike
+      // journal replay, an edit has no move proof pinning the original rev.
+      if (!movedTo && typed?.kind === 'asset' && oldSource !== currentPath) {
+        const sha256 = await freshAssetProof(provider, currentPath, meta);
+        const locator = await window.MeldexIdentityClaims.resolveProviderLocator(
+          adapter, boundary, typed.kind, canonical, { provider_rev: meta.rev, sha256 },
+        );
+        if (locator.status !== 'active' || locator.count !== 1 || locator.uid !== typed.uid
+            || locator.canonical?.provider_id !== id || sourcePath(locator.canonical.source_locator) !== currentPath) reject();
+      }
+      next.target_canonical = { ...canonical, source_locator: currentPath };
+    }
+    return next;
+  }
+
   async function prepareWrite({ provider, adapter, boundary, record, operationId }) {
     if (migrationBlocked(record)) throw new AnnotationTargetError('削除済みアノテートrecordは移行できません', 410, 'annotation_record_deleted');
     // Unknown legacy paths are resolved once, after the committed readback.
@@ -294,6 +378,11 @@
     if (!explicitIdentity(record)) return record;
     const resolved = await resolveTarget({ provider, adapter, boundary, record });
     if (resolved.mode === 'legacy') return record;
+    if (resolved.currentPath !== sourcePath(record.target_path)
+        || (record.target_provider_id && text(record.target_provider_id) !== resolved.meta.id)
+        || (record.target_provider_rev && text(record.target_provider_rev) !== resolved.meta.rev)) {
+      throw new AnnotationTargetError('指定された保存先がアノテート対象と一致しません');
+    }
     if (identity(record.target_identity)) {
       validateAliases(record, resolved.identity);
       return record;
@@ -306,16 +395,25 @@
       const current = await adapter.load(kind, documentId);
       if (!current?.payload) return { mode: 'missing', record: null };
       if (migrationBlocked(current.payload)) throw new AnnotationTargetError('削除済みアノテートrecordは移行できません', 410, 'annotation_record_deleted');
+      // Do not discover a document UID in a replacement at a stale locator.
+      const boundId = text(current.payload.target_provider_id || current.payload.target_canonical?.provider_id);
+      if (boundId && !explicitIdentity(current.payload)) {
+        const stat = await freshStat(provider, sourcePath(current.payload.target_path));
+        if (providerIdentity(stat).id !== boundId) return { mode: 'legacy', record: current };
+      }
       const resolved = await resolveTarget({ provider, adapter, boundary, record: current.payload });
       if (resolved.mode === 'legacy') return { mode: 'legacy', record: current };
+      if (boundId && boundId !== resolved.meta.id) {
+        throw new AnnotationTargetError('保存済みのprovider IDがclaimと一致しません');
+      }
       if (identity(current.payload.target_identity)) {
         validateAliases(current.payload, resolved.identity);
-        return { mode: 'typed', record: current, identity: resolved.identity };
+        return { mode: 'typed', record: current, identity: resolved.identity, currentPath: resolved.currentPath };
       }
       const next = migratedPayload(current.payload, resolved, text(operationId) || `annotation-migrate:${documentId}`, new Date().toISOString());
       try {
         const saved = await saveReadback(adapter, kind, documentId, next, current.revision);
-        return { mode: 'typed', record: saved, identity: resolved.identity, migrated: true };
+        return { mode: 'typed', record: saved, identity: resolved.identity, currentPath: resolved.currentPath, migrated: true };
       } catch (error) {
         if (!conflict(error)) throw error;
       }
@@ -336,7 +434,23 @@
       tombstone: migrationBlocked(record),
     };
   }
-  async function mutateIndex(adapter, kind, callback, nextCoverage, initialRecord) {
+  // 同じ画面の中の索引の書き換えは順番に行う。復元・削除・一覧の読み直しが同時に索引を
+  // 書き換えると、互いの照合に弾かれて再試行の上限に達する（続けて取り消し・やり直しを押した時）。
+  // 待ちが無い通常の書き換えは、これまでと同じ通信のまま直ちに実行する。別の端末との競合は従来の再試行で扱う。
+  const indexQueues = new WeakMap();
+  function mutateIndex(adapter, kind, callback, nextCoverage, initialRecord) {
+    let queues = indexQueues.get(adapter);
+    if (!queues) { queues = new Map(); indexQueues.set(adapter, queues); }
+    const waiting = queues.get(kind);
+    // 順番を待った場合、呼び出し元が先に読んでおいた索引は古いので使わず読み直す。
+    const task = () => mutateIndexNow(adapter, kind, callback, nextCoverage, waiting ? undefined : initialRecord);
+    const run = waiting ? waiting.then(task, task) : task();
+    const tail = run.then(() => {}, () => {});
+    queues.set(kind, tail);
+    tail.then(() => { if (queues.get(kind) === tail) queues.delete(kind); });
+    return run;
+  }
+  async function mutateIndexNow(adapter, kind, callback, nextCoverage, initialRecord) {
     for (let attempt = 0; attempt < MAX_RETRIES; attempt += 1) {
       const current = attempt === 0 && initialRecord !== undefined ? initialRecord : await adapter.load(kind, INDEX_ID);
       const payload = current?.payload?.schema_version === INDEX_SCHEMA ? clone(current.payload) : {
@@ -345,7 +459,7 @@
       };
       if (!payload.entries || typeof payload.entries !== 'object' || Array.isArray(payload.entries)) payload.entries = {};
       if (!payload.coverage || typeof payload.coverage !== 'object') payload.coverage = { cursor: '', revision: '', complete: false };
-      callback(payload.entries);
+      callback(payload);
       if (nextCoverage) payload.coverage = {
         cursor: text(nextCoverage.cursor), revision: text(nextCoverage.revision), complete: nextCoverage.complete === true,
       };
@@ -355,17 +469,63 @@
     }
     throw new AnnotationTargetError('アノテートmetadata indexのCAS retry上限に達しました');
   }
+  // Optional reverse lookup in the existing CAS document. Older entries
+  // without a bucket still follow their provider ID on read and on edit.
+  function setIndexRow(payload, documentId, row) {
+    const buckets = payload.typed_by_provider ||= {};
+    const oldId = payload.entries[documentId]?.target_provider_id;
+    if (oldId) {
+      const key = 'provider:' + oldId;
+      const remaining = (buckets[key] || []).filter(id => id !== documentId);
+      if (remaining.length) buckets[key] = remaining;
+      else delete buckets[key];
+    }
+    if (!row) { delete payload.entries[documentId]; return; }
+    payload.entries[documentId] = row;
+    if (!row.tombstone && row.target_identity && row.target_provider_id) {
+      const key = 'provider:' + row.target_provider_id;
+      (buckets[key] ||= []).push(documentId);
+    }
+  }
+
+  async function indexedMoveIds(adapter, kind, providerId, oldPath) {
+    const { payload } = await adapter.load(kind, INDEX_ID) || {};
+    if (payload?.schema_version !== INDEX_SCHEMA || !providerId) return [];
+    const ids = payload.typed_by_provider?.['provider:' + providerId] || [];
+    return ids.filter(id => {
+      const row = payload.entries?.[id];
+      return row?.target_identity && !row.tombstone && row.target_provider_id === providerId
+        && sourcePath(row.target_path) === oldPath;
+    });
+  }
+
+  // A legacy provider may have neither a prepared file ID nor a receipt.
+  // This bounded hint only decides whether to ask for proof before moving.
+  const recentAssetSources = new WeakMap();
+  function rememberAssetSource(adapter, record) {
+    if (record?.target_identity?.kind !== 'asset' || migrationBlocked(record)) return;
+    const sources = recentAssetSources.get(adapter) || new Set();
+    sources.add(sourcePath(record.target_path));
+    if (sources.size > 256) sources.delete(sources.values().next().value);
+    recentAssetSources.set(adapter, sources);
+  }
+  function hasRecentAsset(adapter, locator) {
+    return recentAssetSources.get(adapter)?.has(sourcePath(locator)) === true;
+  }
+
   async function indexUpsert(adapter, kind, record, options = {}) {
     const row = indexRow(record); if (!row.id) throw new AnnotationTargetError('アノテートmetadata idが欠損しています');
-    return mutateIndex(adapter, kind, entries => { entries[row.id] = row; }, undefined, options.baseRecord);
+    const result = await mutateIndex(adapter, kind, payload => setIndexRow(payload, row.id, row), undefined, options.baseRecord);
+    rememberAssetSource(adapter, row);
+    return result;
   }
   async function indexDelete(adapter, kind, documentId) {
-    return mutateIndex(adapter, kind, entries => { delete entries[text(documentId)]; });
+    return mutateIndex(adapter, kind, payload => setIndexRow(payload, text(documentId), null));
   }
   async function indexTombstone(adapter, kind, record) {
     const row = indexRow(record); if (!row.id) throw new AnnotationTargetError('アノテートtombstone idが欠損しています');
     row.tombstone = true;
-    return mutateIndex(adapter, kind, entries => { entries[row.id] = row; });
+    return mutateIndex(adapter, kind, payload => setIndexRow(payload, row.id, row));
   }
   function selectIndex(current, query = {}) {
     const entries = current?.payload?.schema_version === INDEX_SCHEMA ? current.payload.entries || {} : {};
@@ -420,12 +580,14 @@
     return { cursor: text(coverage.cursor), revision: text(coverage.revision), complete: coverage.complete === true };
   }
   async function indexCoverBatch(adapter, kind, rows, coverage) {
-    return mutateIndex(adapter, kind, entries => {
+    const result = await mutateIndex(adapter, kind, payload => {
       for (const record of rows || []) {
         const row = indexRow(record);
-        if (row.id) entries[row.id] = row;
+        if (row.id) setIndexRow(payload, row.id, row);
       }
     }, coverage);
+    for (const record of rows || []) rememberAssetSource(adapter, record);
+    return result;
   }
 
   function rewritePath(record, oldPath, newPath, targetId, operationId) {
@@ -436,6 +598,7 @@
     if (!aliases.some(item => text(item.target_id) === previous.target_id && path(item.target_path) === previous.target_path)) {
       aliases.push({ type: 'legacy-path-fnv', ...previous, target: clone(currentIdentity), migration_operation_id: text(operationId), created_at: new Date().toISOString() });
     }
+    if (aliases.length > MAX_ALIASES) aliases.splice(0, aliases.length - MAX_ALIASES);
     return Object.assign({}, record, { target_path: path(newPath), target_id: text(targetId), legacy_target_aliases: aliases });
   }
 
@@ -557,6 +720,6 @@
     INDEX_ID, AnnotationTargetError, sourcePath, freshProviderIdentity, resolveTarget, prepareWrite, migrateRecord,
     rebindClaimAfterMove, indexUpsert, indexDelete, indexTombstone, indexedIds, indexedKnownIds, indexSelection,
     indexCoverage, indexCoverBatch, prepareLegacyRecordForMove,
-    rewritePath, rewriteStoredRecordAfterMove, tombstoneStoredRecord, markStoredRecordOrphan,
+    prepareBoundEdit, hasRecentAsset, indexedMoveIds, rewritePath, rewriteRefPaths, rewriteStoredRecordAfterMove, tombstoneStoredRecord, markStoredRecordOrphan,
   });
 }());

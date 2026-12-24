@@ -1,3 +1,196 @@
+  if (typeof positionPopup === 'function') {
+    positionPopup(menu, br, { prefer: 'bottom', gap: 2 });
+  } else {
+    { const z = _getZoom(); menu.style.left = Math.max(4, Math.min(br.left / z, window.innerWidth / z - menu.offsetWidth - 4)) + 'px'; menu.style.top = (br.bottom / z + 2) + 'px'; }
+    if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
+  }
+  closeOnPointer = function closeMobileToolMenuOnPointer(ev) {
+    if (!menu.contains(ev.target)) closeMenu(false);
+  };
+  closeOnKey = function closeMobileToolMenuOnKey(ev) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeMenu(true);
+      return;
+    }
+    const rows = focusableItems();
+    if (!rows.length) return;
+    const currentIndex = Math.max(0, rows.indexOf(document.activeElement));
+    let nextIndex = currentIndex;
+    if (ev.key === 'ArrowDown') nextIndex = (currentIndex + 1) % rows.length;
+    else if (ev.key === 'ArrowUp') nextIndex = (currentIndex - 1 + rows.length) % rows.length;
+    else if (ev.key === 'Home') nextIndex = 0;
+    else if (ev.key === 'End') nextIndex = rows.length - 1;
+    else return;
+    ev.preventDefault();
+    rows[nextIndex]?.focus();
+  };
+  setTimeout(() => {
+    if (menuClosed || !menu.isConnected) return;
+    document.addEventListener('pointerdown', closeOnPointer, true);
+    document.addEventListener('keydown', closeOnKey, true);
+  }, 0);
+  menu.querySelector('.gb-context-menu-item')?.focus();
+}
+
+// OS テーマ変更を監視
+window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (detectCurrentTheme() === 'OSに合わせる' || localStorage.getItem('editor-theme-name') === 'OSに合わせる') {
+    applyThemePreset('OSに合わせる');
+    saveColorSettings();
+  }
+});
+
+// HTML ビューワーのナビゲーション。外部URLのiframe履歴は同一オリジン制約で
+// 状態を安全に読めないため、Meldexから明示的に開いたURLだけを管理する。
+function _gbMoveHtmlViewerHistory(delta) {
+  const nextIndex = _gbHtmlViewerHistory.index + delta;
+  if (nextIndex < 0 || nextIndex >= _gbHtmlViewerHistory.entries.length) {
+    _gbUpdateHtmlViewerNavButtons();
+    return false;
+  }
+  const nextUrl = _gbHtmlViewerHistory.entries[nextIndex];
+  if (!_gbSetHtmlViewerSrc(nextUrl, null, { skipHistory: true })) return false;
+  _gbHtmlViewerHistory.index = nextIndex;
+  _gbUpdateHtmlViewerNavButtons();
+  return true;
+}
+function htmlNavBack() { return _gbMoveHtmlViewerHistory(-1); }
+function htmlNavForward() { return _gbMoveHtmlViewerHistory(1); }
+function htmlNavigate(url) { if (!url) return; _gbSetHtmlViewerSrc(url); }
+function htmlRefresh() { const f = _gbPrepareUntrustedIframe(document.getElementById('html-iframe')); if (f) try { f.contentWindow.location.reload(); } catch { f.src = f.src; } }
+_gbUpdateHtmlViewerNavButtons();
+
+// ============================================================
+// 最後のポインタ操作がフォルダツリー内かどうかを追跡
+// gb-editor.js の Delete ハンドラが誤削除防止に使う
+// ============================================================
+document.addEventListener('pointerdown', (e) => {
+  try {
+    window._lastPointerInTree = !!(e.target && e.target.closest && e.target.closest('#outliner-tree'));
+  } catch {}
+}, true);
+
+// ============================================================
+// 共通コンテキストメニューの閉じる処理
+// ============================================================
+document.addEventListener('pointerdown', (e) => {
+  // gb-mobile-tab-gesture-router.js のスマホ用タブ切替メニュー(.gb-mobile-tab-menu)は
+  // 位置制御の都合で document.body 直下に付き、.gb-context-menu の子ではない。
+  // ここで除外しないと、.gb-context-menu を内側に持つポップアップ（アイコン
+  // ピッカー等）でタブ切替メニューの項目をタップするたびに「外側クリック」と
+  // 誤判定され、切替と同時に親のコンテキストメニューごと消えてしまう
+  // （2026-08-13 バグ報告で確認）。
+  if (!e.target?.closest?.('.gb-context-menu') && !e.target?.closest?.('.gb-mobile-tab-menu')) {
+    document.querySelectorAll('.gb-context-menu').forEach(m => {
+      if (m._isPopupChildTarget?.(e.target)) return;
+      if (m._popupChildSelector && e.target?.closest?.(m._popupChildSelector)) return;
+      if (typeof m._requestClose === 'function') m._requestClose();
+      else m.remove();
+    });
+  }
+}, true);
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  const menus = document.querySelectorAll('.gb-context-menu');
+  if (!menus.length) return;
+  // ダイアログとして振る舞う要素（アイコンピッカー等）はrole="dialog"/"alertdialog"を
+  // 持ち、自分自身のEscapeキー処理（document への capture 登録）で自分だけを閉じ、
+  // フォーカス復帰やリスナー解除も自前で行う契約を持つ。
+  //
+  // このリスナーはページ読み込み時に document のbubbleフェーズへ登録されるため、
+  // モーダルが開いた時に登録される最前面判定（gb-ui.js の onEscKey、
+  // GBDialogKeyboard.topmostDialog 等）より必ず先に発火する。ここで無条件に
+  // .gb-context-menu を全部 remove() してキー入力をそのまま素通しすると、背後の
+  // 親ダイアログが「ピッカーはもう無い」と誤認して一緒に閉じてしまう
+  // （アイコンピッカー Escape 早期消去バグ）。
+  //
+  // dialog ロールを持つメニューは、このキー入力をそのメニュー自身へ再ディスパッチ
+  // して専用のクローズ処理（フォーカス復帰・リスナー解除を含む）に任せ、元の
+  // キー入力はここで止めて後続の親ダイアログの Escape ハンドラへ渡さない。
+  // 通常のコンテキストメニュー（role=dialog を持たない）は従来どおりここで閉じる
+  // （main-menu 等の既存 Escape 挙動を変えない）。
+  let hasDialogMenu = false;
+  menus.forEach((m) => {
+    if (typeof m._requestClose === 'function') { hasDialogMenu = true; m._requestClose(); return; }
+    const role = m.getAttribute('role');
+    if (role === 'dialog' || role === 'alertdialog') {
+      hasDialogMenu = true;
+      m.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: false, cancelable: true }));
+      // 専用ハンドラが未登録などで閉じられなかった場合の保険（通常は到達しない）
+      if (m.isConnected) m.remove();
+    } else {
+      m.remove();
+    }
+  });
+  if (hasDialogMenu) e.stopImmediatePropagation();
+});
+
+// ============================================================
+// 空状態表示
+// ============================================================
+function renderEmptyState(container, icon, message, hint) {
+  container.innerHTML = `
+    <div class="gb-empty-state">
+      <div class="gb-empty-icon">${typeof lucide === 'function' ? lucide(icon, 48) : ''}</div>
+      <div class="gb-empty-message">${esc(message)}</div>
+      ${hint ? `<div class="gb-empty-hint">${esc(hint)}</div>` : ''}
+    </div>`;
+}
+
+// ============================================================
+// ローディング表示
+// ============================================================
+let _loadingCount = 0;
+let _loadingTimer = null;
+let _loadingVisible = false;
+let _loadingMessage = '';
+const _loadingOperations = [];
+const _loadingGroups = new Map();
+const _iframeLoadingTrackers = new Map();
+
+function _commonLoadingProgress() {
+  return window.MeldexOperationProgress && typeof window.MeldexOperationProgress.begin === 'function'
+    ? window.MeldexOperationProgress
+    : null;
+}
+
+function _loadingText(msg) {
+  return String(msg || _loadingMessage || '読み込み中...');
+}
+
+function _setLoadingNodeContent(el, msg) {
+  if (!el) return;
+  const spinner = document.createElement('span');
+  spinner.className = 'gb-spinner';
+  const label = document.createElement('span');
+  label.className = 'gb-loading-label';
+  label.textContent = _loadingText(msg);
+  el.replaceChildren(spinner, label);
+}
+
+function _ensureGlobalLoadingIndicator() {
+  let el = document.getElementById('gb-global-loading');
+  if (el) return el;
+  el = document.createElement('div');
+  el.id = 'gb-global-loading';
+  el.className = 'gb-global-loading';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+  el.setAttribute('aria-atomic', 'true');
+  el.hidden = true;
+  document.body.appendChild(el);
+  return el;
+}
+
+function _renderLoadingUi(msg) {
+  const text = _loadingText(msg);
+  // 進捗はステータスバーに出さない（2026-11-21 UI共通ルール §10）。処理パネルが無い時の代わりは浮かぶ表示だけ。
+  const floatingEl = _ensureGlobalLoadingIndicator();
+  if (floatingEl) {
+    _setLoadingNodeContent(floatingEl, text);
+    floatingEl.hidden = false;
+  }
   _loadingVisible = true;
 }
 
@@ -15,7 +208,7 @@ function _hideLoadingUi() {
   _loadingVisible = false;
 }
 
-function _loadingPaintDelay() {
+function _loadingPaintDelay(afterPaintTask = false) {
   return new Promise(resolve => {
     let done = false;
     const finish = () => {
@@ -24,7 +217,10 @@ function _loadingPaintDelay() {
       resolve();
     };
     if (typeof requestAnimationFrame === 'function' && document.visibilityState !== 'hidden') {
-      requestAnimationFrame(() => requestAnimationFrame(finish));
+      // シートは進捗の描画後に別タスクで表を組み立てる。次の rAF の中で
+      // 同期的に配置すると、そのフレームの境界操作まで完了を待たせてしまう。
+      if (afterPaintTask) requestAnimationFrame(() => { if (!done) setTimeout(finish, 0); });
+      else requestAnimationFrame(() => requestAnimationFrame(finish));
       setTimeout(finish, 80);
     } else {
       setTimeout(finish, 0);
@@ -48,7 +244,19 @@ async function showLoadingBeforeHeavyWork(sizeOrText, msg, opts) {
     _loadingMessage = _loadingText(msg);
     current.update({ label: _loadingMessage });
     current.showNow();
-    await _loadingPaintDelay();
+    const sheet = typeof current.group?.key === 'string' && current.group.key.startsWith('sheet:');
+    await _loadingPaintDelay(sheet);
+    // 境界の移動が次のフレームに残っていれば先に反映する。押し続けていても
+    // 反映済みならその幅で本文を出す。以降の寸法変更は表示窓の再測定で追う。
+    // 解除通知の欠落や連続リサイズでも読込を止め続けない。呼出元は再開時に
+    // 読込世代を照合し、切替済みのシートには描画しない。
+    if (sheet && typeof GBLayout !== 'undefined') {
+      const started = performance.now();
+      while (current.active && document.visibilityState !== 'hidden'
+          && GBLayout.isViewportResizePending?.({ pendingMoveOnly: true }) && performance.now() - started < 1000) {
+        await _loadingPaintDelay(true);
+      }
+    }
     return;
   }
   if (_loadingCount <= 0 && !_loadingVisible) return;

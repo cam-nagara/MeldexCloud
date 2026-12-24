@@ -90,10 +90,17 @@
     } catch {}
   }
 
+  // ロック・閲覧専用の判定はドラッグ中にも繰り返す。起動URLの解析だけを再利用し、
+  // 保存したモード・セーフモード・現在のホストは毎回確認する。
+  let launchQuery = null;
   function getMode() {
     const storedMode = _normalizeMode(_safeGetItem(MODE_KEY));
     try {
-      const params = new URLSearchParams(window.location.search);
+      const search = window.location.search;
+      if (!launchQuery || launchQuery.search !== search) {
+        launchQuery = { search, params: new URLSearchParams(search) };
+      }
+      const params = launchQuery.params;
       const requestedMode = params.get('dataAccessMode');
       if (MODES.has(requestedMode)) return requestedMode;
       if (params.get('safeMode') === '1') return 'legacy';
@@ -131,7 +138,8 @@
   }
 
   function isBrowserDataMode() {
-    return isBrowserMode() || isDropboxMode();
+    const mode = getMode();
+    return mode === 'browser' || mode === 'dropbox';
   }
 
   function isServerMode() {

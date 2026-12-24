@@ -1,4 +1,34 @@
 /* Dropbox Cloud fileops continuation: /outliner/add・/outliner/rename 以降のルート（part02.js の1000行上限のため 2026-12-01 に分割。同じ関数スコープ・処理の続き）。 */
+/* 2026-12-22: 同じ上限のため、版の復元・削除・復元取り消しと、カレンダー・チャットの未対応応答のルートも part02.js の末尾からここへ移した（順序と内容は同じ）。 */
+    if (pathname === '/version/restore' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      return _restoreFileVersion(provider, body?.path || '', body?.version || '', body || {});
+    }
+    if (pathname === '/version/delete' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      return _deleteFileVersion(provider, body?.path || '', body?.version || '');
+    }
+    if (pathname === '/version/undelete' && method === 'POST') {
+      const provider = await _requirePwaProvider('readwrite');
+      return _undeleteFileVersion(provider, body?.path || '', body?.token || '');
+    }
+    if (/^\/cal(\/|$)/.test(pathname)) {
+      if (method === 'GET') {
+        if (pathname === '/cal/sync/status') return { enabled: false, configured: false, unsupported: true };
+        return [];
+      }
+      return _phaseUnsupported('カレンダー', 'Phase 3');
+    }
+    if (/^\/calendar-db(\/|$)/.test(pathname)) {
+      if (method === 'GET') return [];
+      return _phaseUnsupported('カレンダー', 'Phase 3');
+    }
+    if (/^\/chat\/(list|search)/.test(pathname) && method === 'GET') return [];
+    if (pathname === '/chat/load' && method === 'GET') return { messages: [], title: '', unsupported: true };
+    if (pathname === '/chat/save' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
+    if (pathname === '/chat/stream' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
+    if (/^\/collab\/(rooms|messages)/.test(pathname) && method === 'GET') return [];
+    if (/^\/collab\//.test(pathname)) return _phaseUnsupported('チャット', 'Phase 3');
     if (pathname === '/outliner/add' && method === 'POST') {
       const provider = await _requirePwaProvider('readwrite');
       let parent = _normalizeFolderPath(body?.parent || '');
@@ -8,9 +38,22 @@
         const personal = _normalizeFolderPath(home?.path || '');
         if (!personal || home.exists === false || personal.split('/').some(part => part === '..' || part === '.'))
           throw new Error('個人のホームを設定してください');
-        if (parent.split('/').some(part => part === '..' || part === '.')
-          || parent !== personal && !parent.startsWith(personal + '/')) parent = personal;
+        // フォルダパネルは同じ場所をルート別名つきの表記で送る。表記ではなく保存先の実際の位置で
+        // ホーム配下かを判定する（別表記というだけでホーム直下へ作り替えない）。
+        const located = path => {
+          try {
+            if (typeof provider?._dropboxLocation !== 'function') return null;
+            const location = provider._dropboxLocation(path);
+            return [String(location.namespaceKind || 'home'), String(location.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()];
+          } catch (_) { return null; }
+        };
+        const personalAt = located(personal), parentAt = located(parent);
+        const underHome = personalAt && parentAt
+          ? personalAt[0] === parentAt[0] && (parentAt[1] === personalAt[1] || parentAt[1].startsWith(personalAt[1] + '/'))
+          : parent === personal || parent.startsWith(personal + '/');
+        if (parent.split('/').some(part => part === '..' || part === '.') || !underHome) parent = personal;
       }
+      await _rejectCreateIntoSheet(provider, parent);
       const titleHelper = window.GBPathUtils?.displayTitle;
       const managed = ['page','board','database','calendar','scriptnote','form-app','map'].includes(type);
       const title = managed && titleHelper ? titleHelper.validate(body?.label || '無題') : null;
@@ -84,7 +127,11 @@
         });
         const sheetPath = createdSheet?.node?.path;
         if (!sheetPath) throw new Error('シートを作成できませんでした');
-        let content = JSON.stringify({fileType:'meldex-form',schema_version:1,title:shown(labelName),sheet:{path:sheetPath},layout:null,formConfig:{mode:'entry'}},null,2);
+        const sheet = { path: sheetPath };
+        // Retain the same stable sheet identity on first open and on reload.
+        const sheetId = window.MeldexReferenceIds?.knownIdForPath?.(provider, sheetPath);
+        if (sheetId) sheet.cloud_id = sheetId;
+        let content = JSON.stringify({fileType:'meldex-form',schema_version:1,title:shown(labelName),sheet,layout:null,formConfig:{mode:'entry'}},null,2);
         content = titled(content,targetPath);
         if (window.MeldexDocumentIdentity) content = window.MeldexDocumentIdentity.ensureDocumentId(content,'form').text;
         let formContent = null;
@@ -187,7 +234,7 @@
       let existingDirMetaPath = '';
       if (titleHelper && ['page','board','database','calendar','scenario','scriptnote','form-app','map','chat'].includes(body?.type)) {
         displayName = titleHelper.validate(body?.new_name);
-        const currentStem = source.kind === 'directory' ? _basename(oldPath) : _splitNameAndExt(_basename(oldPath)).stem;
+        const currentStem = source.kind === 'directory' ? _basename(oldPath) : _splitNameAndExt(_basename(oldPath), body?.type).stem;
         const fileName = titleHelper.storageName(displayName);
         titleOnly = body?.title_only === true || fileName === currentStem;
         newName = titleOnly ? displayName : fileName;
@@ -276,7 +323,13 @@
       const sourceName = _basename(oldPath);
       if (source.kind === 'directory') {
         const newPath = _joinPath(parentPath, newName);
-        if (newPath !== oldPath && await _pathExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
+        // Undo may restore the response sheet before the folder listing catches up.
+        // 取り消しの直後のやり直しでは、一覧の控えに改名後の名前がまだ残っていることがある。
+        // 控えが「ある」と答えた時だけ最新の一覧で確かめ直し、古い控えだけを理由に断らない。
+        const destinationExists = !isDropboxRename ? _pathExists
+          : body?.type === 'database' ? _freshPathExists
+            : async (p, target) => await _pathExists(p, target) && await _freshPathExists(p, target);
+        if (newPath !== oldPath && await destinationExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
         const warnings = [];
         let folderProviderId = '';
         if (newPath !== oldPath) {
@@ -348,9 +401,13 @@
           ..._resultWarnings(warnings),
         };
       }
-      const split = _splitNameAndExt(sourceName);
+      const split = _splitNameAndExt(sourceName, body?.type);
       const nextPath = _joinPath(parentPath, newName + split.ext);
-      if (nextPath !== oldPath && await _pathExists(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
+      // Undo can immediately reuse the former name before the folder cache catches up.
+      const checkDestination = !isDropboxRename ? _pathExists
+        : body?.type === 'form-app' ? _freshPathExists
+          : async (p, target) => await _pathExists(p, target) && await _freshPathExists(p, target);
+      if (nextPath !== oldPath && await checkDestination(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
       // Forms also store their name inside JSON. Use the same conditional write
       // and rollback as scenarios, preserving the document ID and all other fields.
       let renamedContent = null;

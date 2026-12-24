@@ -77,7 +77,16 @@
         };
       });
     if (!moves.length || typeof historyPush !== 'function') return false;
+    // 元に戻す／やり直しの間は、動かす行を処理中の表示にする（通信の前に出す）。
+    // 以前は移動の往復が終わってツリーが書き換わるまで何も変わらなかった
+    // （2026-12-22 実測: Cloudで初動 41〜109ms＝完了と同時）。
     const replay = async undo => {
+      const clearPending = typeof _showOutlinerPathsPending === 'function'
+        ? _showOutlinerPathsPending(moves.filter(move => move.applied === undo).map(move => move.currentPath)) : null;
+      try { return await replayMoves(undo); }
+      finally { clearPending?.(); }
+    };
+    const replayMoves = async undo => {
       const ordered = undo ? [...moves].reverse() : moves;
       const progress = global.MeldexImportProgress?.beginOperation?.(
         undo ? 'ファイル移動を取り消しています' : 'ファイル移動をやり直しています',
@@ -172,7 +181,11 @@
             // 1件戻すごとに、開いているパネルとツリーへすぐ反映する（全部の後の読み直しまで待たせない。
             // 待たせると、取り消しの途中ではファイルが消えたままに見えていた: 2026-11-24 利用者の報告）。
             const sameFilename = from.split(/[\\/]/).pop() === move.currentPath.split(/[\\/]/).pop();
-            const label = ((sameFilename || (undo && move.currentPath.split(/[\\/]/).pop() === move.oldLeaf)) && move.item?.name)
+            // 「両方残す」で別名になった移動を戻した時は、元の名前で表示する。以前はツリーからの移動だと、
+            // ファイルは元の名前へ戻るのに、行の表示は別名（○○_0001）のままだった。
+            const backToOriginalName = undo && move.currentPath.split(/[\\/]/).pop() === move.oldLeaf;
+            const label = ((sameFilename || backToOriginalName) && move.item?.name)
+              || (backToOriginalName && move.renamedOnConflict && move.originalName)
               || response?.new_name || move.name || '';
             const resolvedFileId = response?.file_id || move.fileId || move.item?.file_id;
             // まとめて送った分は、塊ごとに1回だけ表示へ反映する（ツリーは最後に戻し先・戻し元のフォルダを読み直す）

@@ -312,5 +312,10 @@
     isMobileLayout: _isMobileLayout,
     renderPreservingActivePane: _renderPreservingActivePane,
     notifyLayoutViewportResize: _notifyLayoutViewportResize,
+    isViewportResizePending: _isViewportResizePending,
+    isInputBusy: _isInputBusy,
+    afterInputSettles: _afterInputSettles,
+    noteHeavyLayout: _noteHeavyLayout,
+    heavyLayoutThisFrame: _heavyLayoutThisFrame,
   };
 })();

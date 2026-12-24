@@ -281,7 +281,11 @@
     })().catch(() => {});
   }
 
+  // 対応表が変わった回数（版の履歴が、覚えている持ち主の照会結果を捨てる合図）
+  let formerGeneration = 0;
+
   async function record(provider, alias) {
+    formerGeneration += 1;
     const writeScope = await aliasWriteScope(provider);
     const prepared = await verifiedRow(provider, alias);
     if (!prepared) return { ok: true, unchanged: true };
@@ -291,6 +295,7 @@
   }
 
   async function recordBatch(provider, aliases) {
+    formerGeneration += 1;
     const grouped = new Map();
     const input = aliases || [];
     if (!input.length) return { ok: true, count: 0 };
@@ -347,7 +352,96 @@
     return map || null;
   }
 
+  // M-036 の高速移動では共有ファイルを読み書きしない。被リンクだけが
+  // 同じ端末の再起動後も使えるよう、旧パスと ID を保存先ごとに記録する。
+  // 通常のファイルを開く処理や書込み先の決定には、この手掛かりを使わない。
+  async function backlinkScope(provider) {
+    const auth = root.MeldexDropboxAuth;
+    if (!provider?._dropboxLocation || !auth?.getSession) return '';
+    const session = await auth.getSession();
+    const account = session?.account;
+    const id = account?.account_id || session?.accountId;
+    if (!id || !auth.hasConnection(session)) return '';
+    return JSON.stringify([id, account?.root_info?.root_namespace_id || '',
+      account?.root_info?.home_namespace_id || '', auth.getVaultNamespaceKind?.() || 'home',
+      provider.getVaultPath()]);
+  }
+
+  const pendingHints = new WeakMap();
+  const sessionHints = new WeakMap();
+  // ゴミ箱への移動結果だけを欠落表示に利用する。リンクを開く経路の別名にはしない。
+  function rememberBacklinkTrash(provider, path, metadata, generation) {
+    if (provider._folderSnapshotGeneration !== generation || metadata?.['.tag'] !== 'file') return;
+    const id = String(metadata.id || '');
+    if (!/^id:[A-Za-z0-9_-]+$/.test(id)) return;
+    rememberBacklinkMoves(provider, [{ oldPath: path, providerId: id, deleted: true }]);
+  }
+
+  function rememberBacklinkMoves(provider, aliases) {
+    const store = root.__MeldexPwaDataAccessInternals?._saveBacklinkMoves;
+    if (!store || !provider?._dropboxLocation || !aliases.length) return;
+    const generation = provider._folderSnapshotGeneration;
+    const observedAt = Date.now();
+    const scopeRead = backlinkScope(provider).catch(() => '');
+    const pending = (pendingHints.get(provider) || Promise.resolve()).then(async () => {
+      const scope = await scopeRead;
+      if (!scope || generation !== provider._folderSnapshotGeneration) return;
+      const writes = [];
+      for (const alias of aliases) {
+        const path = normalize(alias?.oldPath), destination = normalize(alias?.newPath);
+        if (path && alias.deleted) {
+          writes.push({ scope, path, providerId: alias.providerId, deleted: true, observedAt });
+          continue;
+        }
+        if (!path || !destination || path === destination) continue;
+        // 戻す・やり直す場合も、再利用した名前の古い案内を取り消す。
+        writes.push({ scope, path: destination, providerId: '', observedAt },
+          { scope, path, providerId: alias.isFolder ? '' : String(alias.providerId || ''), observedAt });
+      }
+      if (!writes.length) return;
+      let local = sessionHints.get(provider);
+      if (local?.scope !== scope || local.generation !== generation) {
+        local = { scope, generation, rows: new Map() };
+        sessionHints.set(provider, local);
+      }
+      for (const row of writes) {
+        local.rows.delete(row.path);
+        if (row.providerId) local.rows.set(row.path, row);
+        if (local.rows.size > MAX_ALIASES) local.rows.delete(local.rows.keys().next().value);
+      }
+      await store(writes);
+    }).catch(() => {});
+    pendingHints.set(provider, pending);
+  }
+
+  async function backlinkMoves(provider, deleted = new Map()) {
+    const generation = provider._folderSnapshotGeneration;
+    const moves = new Map();
+    try {
+      await pendingHints.get(provider);
+      const scope = await backlinkScope(provider);
+      if (!scope) return provider?._dropboxLocation && root.MeldexDropboxAuth?.getSession ? moves : null;
+      const local = sessionHints.get(provider);
+      const rows = await root.__MeldexPwaDataAccessInternals?._readBacklinkMoves?.(scope)
+        ?? (local?.scope === scope && local.generation === generation ? local.rows : null);
+      if (generation !== provider._folderSnapshotGeneration) return moves;
+      const now = Date.now();
+      for (const [path, row] of rows || []) {
+        if (row.scope === scope && row.path === path && typeof row.providerId === 'string'
+            && row.providerId && Number.isFinite(row.observedAt)
+            && row.observedAt <= now && now - row.observedAt < RETENTION_MS) (row.deleted === true ? deleted : moves).set(path, row.providerId);
+      }
+    } catch { /* 端末の記憶が読めない場合は、他の保存先の記録を使わない。 */ }
+    return moves;
+  }
+
   function rememberInMemory(provider, alias) {
+    formerGeneration += 1;
+    rememberBacklinkMoves(provider, [alias]);
+    rememberSessionMove(provider, alias);
+  }
+
+  function rememberSessionMove(provider, alias) {
     const oldPath = normalize(alias?.oldPath);
     const newPath = normalize(alias?.newPath);
     const providerId = String(alias?.providerId || '');
@@ -376,7 +470,9 @@
   }
 
   function rememberBatchInMemory(provider, aliases) {
-    for (const item of aliases || []) rememberInMemory(provider, item);
+    formerGeneration += 1;
+    rememberBacklinkMoves(provider, aliases || []);
+    for (const item of aliases || []) rememberSessionMove(provider, item);
   }
 
   function lookupInMemory(provider, oldPath) {
@@ -583,9 +679,11 @@
     return (await resolveTarget(provider, path, options))?.path || '';
   }
 
-  async function hasDifferentIdentity(provider, path, providerId) {
+  // その場所から移動していったファイルの識別番号（対応表・移動の途中記録・この画面で行った移動）。
+  // 版の履歴が「場所だけで結び付いた古い版」の持ち主を決めるのに使う。使った日は更新しない。
+  async function formerIdentities(provider, path) {
     const oldPath = normalize(path);
-    if (!oldPath || !providerId) return false;
+    if (!oldPath) return [];
     const { adapter, kind } = await adapterFor(provider, oldPath);
     const scope = await adapter.describe?.();
     const boundary = String(scope?.boundary || '');
@@ -599,20 +697,29 @@
     const stored = await adapter.load(kind, documentId, accountId ? { expectedAccountId: accountId } : undefined);
     await rememberShardRead(adapter, documentId, accountId, stored);
     const aliases = Array.isArray(stored?.payload?.aliases) ? stored.payload.aliases : [];
-    const isDifferent = row => row.old_path === oldPath && row.boundary === boundary
-      && row.provider_id && row.provider_id !== providerId;
-    if (aliases.some(isDifferent)) {
-      // 先に始めた記録の読み込みを残したまま戻らない（後の確認がその古い読み込みに相乗りしないように）
-      await pendingRead.catch(() => {});
-      return true;
-    }
-    const pending = await pendingRead;
-    if (pending.identities.some(id => id !== providerId)) return true;
+    const ids = new Set(aliases.filter(row => row.old_path === oldPath && row.boundary === boundary && row.provider_id)
+      .map(row => row.provider_id));
+    // 先に始めた記録の読み込みを残したまま戻らない（後の確認がその古い読み込みに相乗りしないように）
+    for (const id of (await pendingRead).identities) ids.add(id);
     const mem = memoryMapFor(provider, false)?.get(oldPath);
-    return Boolean(mem?.provider_id && mem.provider_id !== providerId);
+    if (mem?.provider_id) ids.add(mem.provider_id);
+    return [...ids];
+  }
+
+  async function hasDifferentIdentity(provider, path, providerId) {
+    if (!normalize(path) || !providerId) return false;
+    return (await formerIdentities(provider, path)).some(id => id !== providerId);
+  }
+
+  // 本文を書き換えない改名の手掛かり。呼出側で旧パスの不在と移動先のIDを照合する。
+  function knownMovedFileId(provider, path) {
+    const row = memoryMapFor(provider, false)?.get(normalize(path));
+    return row && !row.is_folder ? row.provider_id : '';
   }
 
   root.MeldexCloudPathAlias = Object.freeze({
-    record, recordBatch, rememberInMemory, rememberBatchInMemory, resolve, resolveTarget, hasDifferentIdentity, scopeForMove,
+    knownMovedFileId, backlinkMoves, rememberBacklinkTrash,
+    record, recordBatch, rememberInMemory, rememberBatchInMemory, resolve, resolveTarget, hasDifferentIdentity,
+    formerIdentities, formerGeneration: () => formerGeneration, scopeForMove,
   });
 })(window);

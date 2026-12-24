@@ -1,3 +1,168 @@
+    title.dataset.cloudMobileBoardTitle = '1';
+    title.setAttribute('role', 'button');
+    title.setAttribute('aria-label', 'ボード名を編集');
+    title.title = 'ボード名を編集';
+    title.tabIndex = 0;
+    const editTitle = () => window._bdStartInlineBoardTitleEdit?.(title);
+    title.addEventListener('click', editTitle);
+    title.addEventListener('keydown', event => {
+      if (event.target !== title || !['Enter', ' '].includes(event.key)) return;
+      event.preventDefault();
+      editTitle();
+    });
+    header.appendChild(title);
+    const closeButton = _button('cloud-mobile-sheet-close', '閉じる', 'x', _closeOverflowSheet);
+    closeButton.dataset.cloudMobileMenuAction = 'close';
+    closeButton.dataset.e2eId = 'cloud-mobile-board-overflow-close';
+    header.appendChild(closeButton);
+    sheet.appendChild(header);
+
+    const grid = document.createElement('div');
+    grid.className = 'cloud-mobile-menu-grid';
+    BOARD_OVERFLOW_ITEMS.forEach((item, index) => {
+      const itemId = _stableItemId(item, index);
+      const button = _button('cloud-mobile-menu-item', item.label, item.icon, () => {
+        _closeOverflowSheet();
+        item.action?.();
+      });
+      button.dataset.cloudMobileMenuAction = itemId;
+      button.dataset.e2eId = `cloud-mobile-board-overflow-${itemId}`;
+      grid.appendChild(button);
+    });
+    sheet.appendChild(grid);
+    _overflowOverlay.appendChild(sheet);
+    _overflowOverlay.addEventListener('pointerdown', (event) => {
+      if (event.target === _overflowOverlay) _closeOverflowSheet();
+    });
+    document.body.appendChild(_overflowOverlay);
+  }
+
+  function _closeOverflowSheet() {
+    _overflowOverlay?.remove();
+    _overflowOverlay = null;
+  }
+
+  function _updateViewportVars(detail) {
+    const state = detail || _viewportState || {};
+    const vv = window.visualViewport || null;
+    const bottom = vv
+      ? Math.max(0, Math.round((window.innerHeight || state.innerHeight || vv.height) - vv.height - (vv.offsetTop || 0)))
+      : 0;
+    const value = `${bottom}px`;
+    if (document.documentElement.style.getPropertyValue('--cloud-mobile-editbar-bottom') !== value) {
+      document.documentElement.style.setProperty('--cloud-mobile-editbar-bottom', value);
+    }
+  }
+
+  // 同じ値の再設定も変更通知になり、ツールバーのあふれ判定を起こしてしまう。
+  // 変わる時だけ書く（あふれ判定と互いに起こし合う無限ループの防止）。
+  function _setHidden(el, hidden) {
+    if (el && el.hidden !== !!hidden) el.hidden = !!hidden;
+  }
+
+  function _hasVisibleInlineMobileMenu() {
+    const folderView = document.getElementById('folder-view');
+    const folderToolbar = document.getElementById('folder-toolbar');
+    return _isVisibleElement(folderView) && _isVisibleElement(folderToolbar)
+      && !!folderToolbar.querySelector('.tool-menu-btn');
+  }
+
+  function _refresh() {
+    if (!document.body) return;
+    const enabled = _isEnabled();
+    // 無効（パソコン表示）の時はどのバーも出さないため、文書全体からダイアログを探す重い判定を省く。
+    // パネル幅の変更や大きなシートの描画のたびに走り、境界線ドラッグを重くしていた（2026-11-11）。
+    const modalOpen = enabled && _hasBlockingModal();
+    const keyboardOpen = document.body.dataset.cloudMobileKeyboard === '1';
+    const annotationTextInput = enabled ? _annotationTextInputFromNode(document.activeElement) : null;
+    const annotationActive = enabled && _isAnnotationActive();
+    const annotationRequested = document.body.dataset.cloudMobileAnnotationRequested === '1';
+    const editable = enabled ? _getActiveEditable() : null;
+    const chatInput = enabled ? _getActiveChatInput() : null;
+    const plainInput = enabled ? _getActivePlainInput() : null;
+    const showEditBar = enabled && !modalOpen && keyboardOpen && !!editable && !annotationTextInput;
+    const showChatBar = enabled && !modalOpen && keyboardOpen && !showEditBar && !!chatInput;
+    const showInputBar = enabled && !modalOpen && keyboardOpen && !showEditBar && !showChatBar && !!plainInput;
+    const showAnnotationBar = enabled && _isAnnotationPhoneViewport() && !modalOpen && !showEditBar && !showChatBar && !showInputBar && (annotationActive || annotationRequested) && (!keyboardOpen || !!annotationTextInput);
+    const showBoardBar = enabled && !modalOpen && !showEditBar && !showChatBar && !showInputBar && !showAnnotationBar && !keyboardOpen && _isBoardActive();
+    const treeOpen = document.body.classList.contains('cloud-mobile-tree-screen-active')
+      || document.getElementById('sidebar')?.classList?.contains('cloud-mobile-tree-screen-open');
+    const inlineMenuAvailable = enabled && _hasVisibleInlineMobileMenu();
+    const chatPaneActive = enabled && typeof GBLayout !== 'undefined' && typeof GBTabs !== 'undefined'
+      && GBTabs.getActiveTab?.(GBLayout.activePane)?.type === 'chat';
+    _activeEditable = editable || _activeEditable;
+    _activeChatInput = chatInput || (_activeChatInput?.isConnected ? _activeChatInput : null);
+    _activePlainInput = plainInput || (_activePlainInput?.isConnected ? _activePlainInput : null);
+    if (enabled) _updateViewportVars();
+    _ensureMainButton();
+    _ensureEditBar();
+    _ensureInputBar();
+    _ensureChatBar();
+    _ensureBoardBar();
+    _ensureAnnotationBar();
+    if (enabled) _syncAnnotationBarState();
+    _setHidden(_mainButton, !enabled || modalOpen || treeOpen || inlineMenuAvailable || chatPaneActive || keyboardOpen || showChatBar || showInputBar || showBoardBar || showAnnotationBar);
+    _setHidden(_editBar, !showEditBar);
+    _setHidden(_chatBar, !showChatBar);
+    _setHidden(_inputBar, !showInputBar);
+    _setHidden(_boardBar, !showBoardBar);
+    _setHidden(_annotationBar, !showAnnotationBar);
+    _setDatasetFlag('cloudMobileEditbarOpen', showEditBar || showInputBar);
+    _setDatasetFlag('cloudMobileInputbarOpen', showInputBar);
+    _setDatasetFlag('cloudMobileChatbarOpen', showChatBar);
+    _setDatasetFlag('cloudMobileBoardbarOpen', showBoardBar);
+    _setDatasetFlag('cloudMobileAnnotationbarOpen', showAnnotationBar);
+    if (enabled && typeof window.GBTextSelectionFormat?.close === 'function') window.GBTextSelectionFormat.close();
+    if (!enabled || modalOpen) {
+      _closeMenuSheet();
+      _closeOverflowSheet();
+    }
+  }
+
+  function _setDatasetFlag(name, enabled) {
+    if (!document.body) return;
+    if (enabled) {
+      if (document.body.dataset[name] !== '1') document.body.dataset[name] = '1';
+    } else if (name in document.body.dataset) {
+      delete document.body.dataset[name];
+    }
+  }
+
+  const _TOOLBAR_OVERFLOW_HIDDEN_CLASS = 'gb-tbo-hidden';
+  function _classWithoutToolbarOverflow(value) {
+    return String(value || '').split(/\s+/).filter(name => name && name !== _TOOLBAR_OVERFLOW_HIDDEN_CLASS).sort().join(' ');
+  }
+
+  function _isToolbarOverflowClassToggle(record) {
+    return record?.type === 'attributes' && record.attributeName === 'class'
+      && _classWithoutToolbarOverflow(record.oldValue) === _classWithoutToolbarOverflow(record.target?.getAttribute?.('class'));
+  }
+
+  function _scheduleRefresh() {
+    clearTimeout(_refreshTimer);
+    _refreshTimer = setTimeout(_refresh, 0);
+  }
+
+  function _bind() {
+    _ensureMainButton();
+    _ensureEditBar();
+    _ensureInputBar();
+    _ensureChatBar();
+    _ensureBoardBar();
+    _ensureAnnotationBar();
+    document.addEventListener('meldex-cloud-mobile-viewport', (event) => {
+      _viewportState = event.detail || {};
+      _syncSubtreeObservers();
+      if (_isEnabled()) _updateViewportVars(_viewportState);
+      _scheduleRefresh();
+    });
+    document.addEventListener('selectionchange', () => {
+      if (!_isEnabled()) return;
+      _saveSelection();
+      _scheduleRefresh();
+    });
+    document.addEventListener('focusin', () => {
+      if (!_isEnabled()) return;
       _saveSelection();
       _scheduleRefresh();
       setTimeout(_scheduleRefresh, 180);
@@ -9,6 +174,14 @@
       if (_editableFromNode(event.target)) _saveSelection();
       if (_chatInputFromNode(event.target)) _activeChatInput = event.target;
       if (_plainInputFromNode(event.target)) _activePlainInput = event.target;
+    }, true);
+    // 書式メニューの取消を、キャンバス側の Escape（本文確定）まで届けない。
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.isComposing || !event.target?.matches?.(BOARD_BODY) ||
+          !_overflowOverlay?.querySelector('[data-e2e-id="cloud-mobile-overflow-callout"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      _closeOverflowSheet();
     }, true);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
@@ -71,6 +244,16 @@
   else _bind();
 
   window.MeldexCloudMobileEditBar = {
+    isBoardFormatTarget(focused, target) {
+      if (!_isEnabled()) return false;
+      // トピック本文（シート・フォームの回答）も、書式バーとその「その他」メニューを押した時は
+      // 編集を確定しない。確定するとバーが退いて、押した書式が実行されない。
+      if (focused.matches?.('.meldex-entity-detail-editor'))
+        return !!(_editBar?.contains(target) || target.closest?.('.cloud-mobile-overflow-overlay'));
+      if (!focused.matches?.(BOARD_BODY)) return false;
+      return _editBar?.contains(target) ||
+        target.closest?.('.cloud-mobile-overflow-overlay, .gb-palette-popup')?._bdFormatOwner === focused;
+    },
     refresh: _refresh,
     openMenu: _openMenuSheet,
     openToolMenu: _openToolMenuSheet,

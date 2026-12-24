@@ -34,15 +34,20 @@ function bdRestoreSnapshotNodeTextWrites(previousNodes, restoredNodes) {
       pending.node = node;
       _bdPendingNodeTextWrites.set(node, pending);
     }
-    if (node.text !== before.text) void bdPersistEditedNodeText(node, before.text);
+    if (node.text !== before.text) void bdPersistEditedNodeText(node, before.text, undefined, before.textFormat);
   }
 }
-function bdPersistEditedNodeText(node, beforeText, onFailure) {
+function bdPersistEditedNodeText(node, beforeText, onFailure, beforeFormat, edits) {
   if (!node?._topicCanonicalOnly || !node?.topicRef) {
     if (node?.topicRef && Array.isArray(bd?.nodes)) {
       bd.nodes.forEach(visual => {
         if (visual === node || visual.topicRef?.sourceId !== node.topicRef.sourceId
             || visual.topicRef?.topicId !== node.topicRef.topicId) return;
+        if (visual.textFormat) {
+          const next = bdRebaseTextFormat(visual.textFormat, visual.text, node.text, visual.text === beforeText ? edits : undefined);
+          if (next) visual.textFormat = next;
+          else delete visual.textFormat;
+        }
         visual.text = node.text;
         if (typeof bdMarkNodeDirty === 'function') bdMarkNodeDirty(visual.id, 'shared-topic-text');
       });
@@ -50,15 +55,23 @@ function bdPersistEditedNodeText(node, beforeText, onFailure) {
     bdDirty();
     return;
   }
-  const attemptedText = node.text;
+  const attemptedText = node.text, attemptedFormat = node.textFormat;
   const state = _bdPendingNodeTextWrites.get(node)
-    || { promise: Promise.resolve(), committedText: beforeText, node };
+    || { promise: Promise.resolve(), committedText: beforeText, committedFormat: beforeFormat, node };
   const write = state.promise
     .then(() => window.MeldexTopicPlacementUI.updateProjectedBoardText(node, attemptedText))
-    .then(() => { state.committedText = attemptedText; return true; })
+    .then(() => {
+      state.committedText = attemptedText;
+      state.committedFormat = attemptedFormat;
+      return true;
+    })
     .catch((error) => {
       const currentNode = state.node;
-      if (state.promise === write && currentNode.text === attemptedText) currentNode.text = state.committedText;
+      if (state.promise === write && currentNode.text === attemptedText) {
+        currentNode.text = state.committedText;
+        if (state.committedFormat) currentNode.textFormat = state.committedFormat;
+        else delete currentNode.textFormat;
+      }
       if (typeof showStatus === 'function') showStatus(error?.message || 'トピックの保存に失敗しました', true);
       if (typeof onFailure === 'function') onFailure(currentNode);
       else if (typeof bdRender === 'function' && bd.nodes?.includes(currentNode)) bdRender();
@@ -76,32 +89,46 @@ function bdFinishEdit() {
   if (!bd.editing || _bdFinishEditRunning) return;
   _bdFinishEditRunning = true;
   try {
-    const el = document.querySelector('.bd-node.bd-editing');
+    const el = _bdEditNodeElement(bd.editing);
+    const session = _bdActiveTextEdit;
+    if (!session?.currentEdit() || !el?.classList.contains('bd-editing')) {
+      session?.close();
+      bd.editing = null;
+      return;
+    }
     let editedNode = null;
     let changed = false;
-    let beforeText = '';
+    let beforeText = '', beforeFormat;
     if (el) {
-      el.classList.remove('bd-editing');
       const txt = el.querySelector('.bd-text');
-      txt.contentEditable = 'false';
-      editedNode = bd.nodes.find(v=>v.id===bd.editing);
+      session.close();
+      editedNode = session.node;
       if (editedNode) {
         beforeText = editedNode.text || '';
-        const nextText = txt.innerText.trim();
-        changed = nextText !== beforeText;
+        beforeFormat = editedNode.textFormat;
+        const edit = txt.innerHTML === session.initial
+          ? { text: beforeText, format: beforeFormat }
+          : bdReadTextEdit(txt);
+        changed = edit.text !== beforeText || JSON.stringify(edit.format || null) !== JSON.stringify(beforeFormat || null);
         if (changed) {
           bdPushUndo();
-          editedNode.text = nextText;
+          editedNode.text = edit.text;
+          if (edit.format) editedNode.textFormat = edit.format;
+          else delete editedNode.textFormat;
         }
-        txt.innerHTML = applyAutoLinks(esc(editedNode.text).replace(/\n/g,'<br>'), bd.path);
+        if (editedNode.textFormat && typeof bdFillNodeText === 'function') {
+          bdFillNodeText(txt, editedNode, el.dataset.shape, { showImageNames: bd.displayFilters?.showImageNames !== false }, '', -1);
+        } else {
+          txt.innerHTML = applyAutoLinks(esc(editedNode.text).replace(/\n/g,'<br>'), bd.path);
+        }
       }
-      // カスタムキャレットを削除 + selectionchange リスナー解除
-      if (el._bdCaretUpdate) { document.removeEventListener('selectionchange', el._bdCaretUpdate); el._bdCaretUpdate = null; }
-      const caret = el.querySelector(':scope > .bd-custom-caret');
-      if (caret) caret.remove();
     }
     bd.editing = null;
-    if (changed) void bdPersistEditedNodeText(editedNode, beforeText);
+    if (changed) {
+      // 装飾はこのカードの表示情報。共有トピックの本文は文字が変わった時だけ更新する。
+      if (editedNode.text !== beforeText) void bdPersistEditedNodeText(editedNode, beforeText, undefined, beforeFormat);
+      if (editedNode.text === beforeText || (editedNode._topicCanonicalOnly && (beforeFormat || editedNode.textFormat))) bdDirty();
+    }
     // 編集解除後も `.bd-selection-rect` の `is-editing` を外すため再同期
     if (editedNode && typeof bdMeasureNodeElement === 'function') bdMeasureNodeElement(editedNode, el);
     if (changed && editedNode && typeof bdMarkNodeDirty === 'function') bdMarkNodeDirty(editedNode.id, 'finish-edit');

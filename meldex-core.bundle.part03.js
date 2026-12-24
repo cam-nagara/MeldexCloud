@@ -845,11 +845,40 @@ function initIframeMarkup(scrollContainer, options = {}) {
 
     let saveTimer = null;
     let editor = null;
+    // Blur and a tail drag can flush the same draft. A rejected draft must remain retryable.
+    let submitted = options.localSurface ? JSON.stringify(data) : null;
+    let confirmed = submitted;
+    let submissionId = 0, confirmedId = 0;
+    const tailState = value => JSON.stringify([value.tail, value.tailX, value.tailY]);
     const persist = () => {
       const next = _notePayload(data, editor, note);
       Object.assign(data, next);
       if ((boardMode || options.localSurface) && String(item.id || '').startsWith('pending-note-')) {
         item._pendingData = next;
+        return;
+      }
+      if (options.localSurface && item.id && typeof apiPut === 'function') {
+        const snapshot = JSON.stringify(next);
+        if (snapshot === submitted) return;
+        submitted = snapshot;
+        const id = ++submissionId;
+        _updateBoardAnnotation(item.id, { data: next }, () => {
+          if (id > confirmedId) { confirmedId = id; confirmed = snapshot; }
+        }, () => {
+          if (id !== submissionId) return;
+          submitted = null;
+          // Roll back only this gesture. Keep later edits, including a drag in progress,
+          // and redraw without calling persist again or adding an undo entry.
+          if (!note.isConnected || note._annTailCtx?.data !== data) return;
+          const saved = JSON.parse(confirmed);
+          const current = tailState(data);
+          if (current === tailState(saved) || current !== tailState(JSON.parse(snapshot))) return;
+          if (saved.tail) AnnotationStickyTail.setTail(note, saved.tail, () => {});
+          else AnnotationStickyTail.removeTail(note, () => {});
+          for (const key of ['tailX', 'tailY']) {
+            if (Object.prototype.hasOwnProperty.call(saved, key)) data[key] = saved[key];
+          }
+        });
         return;
       }
       if (_updateBoardAnnotation(item.id, { data: next })) return;
@@ -868,33 +897,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
     };
     editor = _createNoteEditor(data, scheduleSave, item.id);
     note.appendChild(editor);
-
-    let dragState = null;
-    const onHeaderDragMove = (e) => {
-      if (!dragState) return;
-      e.preventDefault();
-      const pt = _toLocalCoords(e.clientX, e.clientY);
-      data.x = dragState.x + (pt.x - dragState.startX);
-      data.y = dragState.y + (pt.y - dragState.startY);
-      _applyNotePosition(note, data);
-    };
-    const onHeaderDragEnd = () => {
-      if (!dragState) return;
-      dragState = null;
-      document.removeEventListener('pointermove', onHeaderDragMove);
-      document.removeEventListener('pointerup', onHeaderDragEnd);
-      document.removeEventListener('pointercancel', onHeaderDragEnd);
-      persist();
-    };
-    header.addEventListener('pointerdown', (e) => {
-      // メニュー (…) ボタン上ではドラッグ開始しない
-      if (!_ann.active || e.target.closest('button,.ann-note-resize-handle,.gb-fmt-popup')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const pt = _toLocalCoords(e.clientX, e.clientY);
-      dragState = { startX: pt.x, startY: pt.y, x: data.x || 0, y: data.y || 0 };
-      document.addEventListener('pointermove', onHeaderDragMove, { passive: false });
-      document.addEventListener('pointerup', onHeaderDragEnd);
-      document.addEventListener('pointercancel', onHeaderDragEnd);
-    });
-    _installNoteResize(note, data, persist);

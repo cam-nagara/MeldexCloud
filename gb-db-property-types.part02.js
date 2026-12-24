@@ -1170,7 +1170,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   });
   // 列メモ・AI自動生成・ビューの基準列の切替（data-pt-independent）は専用に保存するため、
   // 列設定全体の自動保存を走らせない。
-  const isIndependent = (e) => typeof _ptIsIndependentFieldEvent === 'function' && _ptIsIndependentFieldEvent(e);
+  // 選択肢の編集、追加、複製、削除は writeOptions が一覧の input を送る。
+  // 個々の欄の change やボタンの click でも予約すると、拒否した変更を後から再送してしまう。
+  const isIndependent = (e) => !!e.target?.closest?.('.pt-select-option-input, .pt-select-option-action, #pt-select-option-add')
+    || (typeof _ptIsIndependentFieldEvent === 'function' && _ptIsIndependentFieldEvent(e));
   root.addEventListener('input', (e) => {
     if (e.target?.closest?.('.db-picker-popup')) return;
     if (isIndependent(e)) return;

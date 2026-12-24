@@ -1536,17 +1536,33 @@
   function _processNode(node) {
     if (!(node instanceof HTMLElement)) return;
     _processElement(node);
-    node.querySelectorAll?.('[src],[href],[style]').forEach((element) => _processElement(element));
+    // インライン書式のうち変換対象になるのは url(...) を含むものだけ。
+    // 行高・列幅だけを持つ大量のセルを JS に列挙しない。
+    node.querySelectorAll?.('[src],[href],[style*="url" i]').forEach((element) => _processElement(element));
   }
 
   function _startObserver() {
     const onMutations = records => {
+      // 段組みの組み直しのように同じ要素を何度も付け替える更新では、1回の通知に同じ要素が
+      // 繰り返し現れる。走査は「いま画面につながっている最も外側の追加要素」ごとに1回で足りる
+      // （内側は外側の走査に含まれ、外された要素は表示されない）。
+      const added = new Set();
       records.forEach((record) => {
         if (record.type === 'attributes' && record.target instanceof HTMLElement) _processElement(record.target);
-        record.addedNodes.forEach((node) => _processNode(node));
+        record.addedNodes.forEach((node) => {
+          if (node instanceof HTMLElement && node.isConnected) added.add(node);
+        });
+      });
+      added.forEach((node) => {
+        if (added.size > 1) {
+          for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+            if (added.has(parent)) return;
+          }
+        }
+        _processNode(node);
       });
     };
-    const observer = new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations) || onMutations);
+    const observer = new MutationObserver(window.GBMutationBus?.deferWhileDragging(onMutations, { skipSettledRootMoves: true }) || onMutations);
     observer.observe(document.documentElement, {
       subtree: true,
       childList: true,

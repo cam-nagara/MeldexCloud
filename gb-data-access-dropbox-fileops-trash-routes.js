@@ -124,6 +124,7 @@
             itemCount: p.itemCount,
             csv_sidecar_trash_path: '',
           })));
+          const generation = provider._folderSnapshotGeneration;
           const moveRows = await provider.movePathsBatch(
             batchPlans.map(p => ({ from_path: p.targetPath, to_path: p.destPath })),
             { autorename: false, createParent: false, perEntryAccessErrors: true },
@@ -137,6 +138,7 @@
               continue;
             }
             const warnings = [];
+            window.MeldexCloudPathAlias?.rememberBacklinkTrash?.(provider, p.targetPath, row.metadata, generation);
             if (typeof _removeStoredPathEntries === 'function') {
               _removeStoredPathEntries(p.targetPath, p.source.kind === 'directory');
             }

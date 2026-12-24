@@ -600,6 +600,20 @@
     return paths;
   }
 
+  // 読取専用。YAMLのflow形式・block形式は移動時と同じ規則で位置と番号を対応付ける。
+  function visitBoardReferences(header, body, visit) {
+    var links = _yamlBlockMap(header, 'links');
+    var ids = _yamlBlockMap(header, 'linkIds');
+    Object.keys(links).forEach(function (key) {
+      var path = links[key];
+      visit(path, _boardRecordId(ids[key], path));
+    });
+    var images = _yamlBlockMap(header, 'imageIds');
+    _boardImagePathsOf(body).forEach(function (path, index) {
+      if (path) visit(path, _boardRecordId(images['n' + index], path));
+    });
+  }
+
   function _plainFlowOk(value) {
     if (!value || value !== value.trim() || /[\r\n\t,{}\[\]]/.test(value)) return false;
     return '"\'&*#?|<>=!%@`-~'.indexOf(value.charAt(0)) < 0 && value.indexOf(': ') < 0
@@ -1050,6 +1064,7 @@
     rewriteDocumentReferences: rewriteDocumentReferences,
     referenceSiblingId: referenceSiblingId,
     boardIdRecordRanges: boardIdRecordRanges,
+    visitBoardReferences,
     KEEP_BY_ID_KINDS: KEEP_BY_ID_KINDS.slice(),
     keepByIdEnabled: keepByIdEnabled,
     registerKeepByIdProvider: registerKeepByIdProvider,

@@ -348,7 +348,11 @@ function _hasLocalDbViewConfigCache(dbPath) {
 function _persistDbViewConfigToBackend(dbPath, cfg, options = {}) {
   if (window.MeldexChatManagementSheet?.isPath?.(dbPath)) return Promise.resolve(true);
   if (!dbPath || typeof MeldexSheetViewConfigEnvironment?.put !== 'function') return Promise.resolve(false);
-  const payload = _sanitizeDbViewConfigForBackend(cfg);
+  // 末尾追加では localStorage に書いた時点の JSON が既に独立した控え。
+  // この文字列を再利用し、長い手動順を structuredClone で転送し直さない。
+  const payload = options.serialized ? _parseDbViewConfigStorageText(getDbViewConfigStorageKey(dbPath), options.serialized)
+    : _sanitizeDbViewConfigForBackend(cfg);
+  if (options.serialized) delete payload.propertyTypes;
   const key = String(dbPath || '');
   const writeBlocked = () => MeldexSheetViewConfigEnvironment?.isWriteBlocked?.(dbPath, options.ctx) === true;
   if (writeBlocked()) return Promise.resolve(false);
@@ -407,6 +411,16 @@ function _persistDbViewConfigToBackend(dbPath, cfg, options = {}) {
     _dbViewConfigBackendSaveRunners.delete(key);
     return run();
   }
+  if (options.afterCreate) {
+    // タイマー・明示保存と同じ run を一度だけ使う。先行の作成が遅れて
+    // 完了しても、後続の編集や移動先に対する保存を横取りしない。
+    options.afterCreate.then(saved => {
+      if (saved?.name && saved.name === saved.requestedName && saved.response?.entity_data
+          && _dbViewConfigBackendSaveRunners.get(key) === run) {
+        return flushPendingDbViewConfigBackendSave(dbPath);
+      }
+    }, () => { /* 作成側で実体を照合し、必要なら表示順を修正する。 */ });
+  }
   const timer = setTimeout(() => {
     _dbViewConfigBackendSaveTimers.delete(key);
     const pendingRun = _dbViewConfigBackendSaveRunners.get(key);
@@ -442,8 +456,7 @@ async function flushPendingDbViewConfigBackendSave(dbPath) {
     if (run) await run();
   }
   const inFlight = state?.promise || _dbViewConfigBackendSavePromises.get(key);
-  if (inFlight) await Promise.resolve(inFlight).catch(() => {});
-  return true;
+  return inFlight ? Promise.resolve(inFlight).catch(() => false) : true;
 }
 function _mapPendingDbViewConfigPath(path, oldPath, newPath, isFolder) {
   const current = String(path || '');
@@ -639,18 +652,47 @@ function _refreshDbViewConfigAfterHistory(dbPath) {
   // 直後（そのタブ自身の再読み込みがまだ state に追いついていないタイミング）に
   // 「表示中でない」と誤判定して黙って何もしない事故が起きる（v0.7.056）。
   // GBLayout上で実際にそのタブがアクティブかどうかも併せて確認する。
-  const isCurrentlyShown = state.currentDbPath === dbPath
-    || (typeof _dbFindActiveTabPaneForPath === 'function' && !!_dbFindActiveTabPaneForPath(dbPath));
-  if (!isCurrentlyShown) return;
-  const ctx = typeof _currentPaneState === 'function' ? _currentPaneState() : undefined;
+  const active = typeof _currentPaneState === 'function' ? _currentPaneState() : undefined;
+  const matches = path => typeof _dbNormalizePath === 'function'
+    ? _dbNormalizePath(path) === _dbNormalizePath(dbPath) : path === dbPath;
+  const visiblePane = () => typeof _dbFindActiveTabPaneForPath === 'function'
+    ? _dbFindActiveTabPaneForPath(dbPath) : null;
+  const paneId = visiblePane();
+  let ctx = active;
+  let passive, snapshot;
+  const focusedId = typeof _globalPaneState === 'function' && active === _globalPaneState()
+    && typeof GBLayout !== 'undefined' ? GBLayout.activePane : active?.paneId;
+  if (paneId && paneId !== focusedId && !(active?.embedded && matches(active.dbPath))) {
+    // 保存中に別のペインに移っても、履歴の対象をそのペインへ読み込まない。
+    ctx = typeof getPaneContext === 'function' ? getPaneContext(paneId) : null;
+    if (!ctx && typeof GBPaneBridge !== 'undefined') {
+      snapshot = GBPaneBridge.sheetHistorySnapshot?.(paneId, dbPath);
+      ctx = snapshot?.ctx;
+    }
+    const isCurrent = candidate => !!ctx && candidate === ctx && !ctx.destroyed && ctx.paneId === paneId
+      && (snapshot ? snapshot.current() : getPaneContext(paneId) === ctx)
+      && matches(ctx.dbPath) && visiblePane() === paneId
+      && ctx.containerEl?.isConnected !== false;
+    if (!isCurrent(ctx)) return;
+    passive = { isHistoryPaneCurrent: isCurrent,
+      skipGlobalState: true, skipGlobalUi: true, skipShowView: true,
+      skipHighlight: true, skipHistoryScope: true };
+  } else if (!paneId && (!matches(state.currentDbPath) || (active?.dbPath && !matches(active.dbPath)))) {
+    return;
+  }
   if (typeof selectDatabase === 'function') {
-    Promise.resolve(selectDatabase(dbPath, ctx, {
+    // 保存だけで履歴を完了すると、次の操作で復元前のツールバーを使ってしまう。
+    return Promise.resolve(selectDatabase(dbPath, ctx, {
+      ...passive,
       silent: true,
       skipRecent: true,
       skipNavPush: true,
       skipSaveLastView: true,
       skipAutoVersion: true,
-    })).catch(() => {});
+    })).then(result => {
+      if (snapshot && result?.ok) snapshot.save();
+      return result;
+    }).catch(() => {});
   } else if (typeof renderPivot === 'function') {
     renderPivot(ctx);
   }
@@ -711,9 +753,13 @@ function saveDbViewConfig(dbPath, cfg, options = {}) {
   const key = getDbViewConfigStorageKey(dbPath);
   const label = options.historyLabel || options.label || '';
   const before = (label && options.skipHistory !== true) ? captureDbViewConfigHistory(dbPath) : null;
-  localStorage.setItem(key, JSON.stringify(cfg || {}));
+  const serialized = JSON.stringify(cfg || {});
+  localStorage.setItem(key, serialized);
   if (options.skipBackend !== true) {
-    _persistDbViewConfigToBackend(dbPath, cfg || {}, { immediate: options.flushBackend === true, ctx: options.ctx });
+    _persistDbViewConfigToBackend(dbPath, cfg || {}, {
+      immediate: options.flushBackend === true, ctx: options.ctx, afterCreate: options.afterCreate,
+      serialized: options.afterCreate ? serialized : null,
+    });
   }
   if (label && options.skipHistory !== true) {
     pushDbViewConfigHistory(
@@ -930,7 +976,17 @@ function setEntityColumnLabel(dbPath, label, options = {}) {
   });
 }
 // ステータス機能ON/OFF（既定OFF。OFF時は候補値追加・ステータスドット・一括編集ステータスを非表示）
-function getStatusEnabled(dbPath) { return getDbViewConfig(dbPath).statusEnabled === true; }
+// 同期的な行生成中だけ同一シートの表示設定を共有。イベントや次の描画には持ち越さない。
+let _sheetRowStatus = null;
+function _withSheetRowStatus(path, render) {
+  const previous = _sheetRowStatus;
+  _sheetRowStatus = { path, enabled: getDbViewConfig(path).statusEnabled === true };
+  try { return render(); } finally { _sheetRowStatus = previous; }
+}
+function getStatusEnabled(dbPath) {
+  if (_sheetRowStatus && _sheetRowStatus.path === dbPath) return _sheetRowStatus.enabled;
+  return getDbViewConfig(dbPath).statusEnabled === true;
+}
 function setStatusEnabled(dbPath, on, options = {}) {
   const c = getDbViewConfig(dbPath);
   c.statusEnabled = !!on;

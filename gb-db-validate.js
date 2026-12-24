@@ -64,7 +64,7 @@ async function setValidationRules(dbPath, rules, options = {}) {
   // 取り消しの枠は操作した時点で取る（保存の完了後に積むと、保存が重なった時に取り消しの順番が入れ替わり、
   // 「元に戻す」が前の別の変更を戻していた。2026-11-24 スマホ幅の検査で検出）。保存に失敗したら枠を取り除く。
   const reservation = !options.skipHistory && typeof historyReserve === 'function'
-    ? historyReserve(options.historyLabel || '検証ルールの変更', historyScope) : null;
+    ? historyReserve(options.historyLabel || '検証ルールの変更', historyScope, null, { preserveRedoOnCancel: true }) : null;
   _applyValidationRulesLocally(dbPath, next);
   try {
     const ctx = _validationMetadataContexts(dbPath)[0] || null;

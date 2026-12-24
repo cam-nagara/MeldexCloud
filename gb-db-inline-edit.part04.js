@@ -174,8 +174,13 @@ async function _dbCopySelectedCells(table) {
   if (!clipboard) return false;
   dbCellClipboard = clipboard;
   dbCellClipboardAt = Date.now();
+  // OSのクリップボードへ書けたかを覚える。書けた時だけ、貼り付けの時に「中身が同じままか」を照らせる。
+  dbCellClipboardSystemWritten = false;
   try {
-    await navigator.clipboard?.writeText?.(clipboard.text);
+    if (typeof navigator.clipboard?.writeText === 'function') {
+      await navigator.clipboard.writeText(clipboard.text);
+      if (dbCellClipboard === clipboard) dbCellClipboardSystemWritten = true;
+    }
   } catch {}
   if (typeof showStatus === 'function') showStatus(`${clipboard.cells.length} 件のセルをコピーしました`);
   return true;
@@ -331,7 +336,7 @@ function _dbYieldCellBatchPaint() {
   });
 }
 
-async function _dbPersistAtomicCellCandidates(entityPath, propName, candidates, ctx, entryId, rawSnapshot = false) {
+async function _dbPersistAtomicCellCandidates(entityPath, propName, candidates, ctx, entryId, rawSnapshot = false, entryRevision) {
   const payload = await Promise.all(candidates.map(async value => {
     let candidate = value;
     if (value._pendingCreate) candidate = { ...value, ..._dbCandidateIdentityFields(await value._pendingCreate) };
@@ -346,7 +351,10 @@ async function _dbPersistAtomicCellCandidates(entityPath, propName, candidates, 
   const operationId = globalThis.crypto?.randomUUID?.() || ('cell-' + Date.now() + '-' + Math.random().toString(36).slice(2));
   // 読み込んだ時のセルの中身を添える（同じ行の別のセルが別の画面・AIで変わっても、このセルが同じなら保存できる）。
   const cellBase = typeof _dbCellBaseForSave === 'function' ? _dbCellBaseForSave(entityPath, propName) : null;
-  return _apiPutValue({ file: entityPath, entry_path: entityPath, entry_id: entryId, property: propName }, {
+  // 初回貼付では行の論理パスと表示中の絶対パスが異なり、版キャッシュを引けないことがある。
+  // 操作開始時の同じ行から得た版だけを渡す。未取得を版0とみなさない。
+  const revision = Number.isInteger(entryRevision) && entryRevision >= 0 ? { entry_revision: entryRevision } : {};
+  return _apiPutValue({ file: entityPath, entry_path: entityPath, entry_id: entryId, property: propName, ...revision }, {
     property: propName, _replace_candidates: payload, operation_id: operationId, _candidate_snapshot: rawSnapshot,
     ...(cellBase ? { cell_base: cellBase } : {}),
   });
@@ -369,10 +377,22 @@ function _dbRestoreClipboardHistory(record, desired, expected, ctx) {
   });
 }
 
+async function _dbRefreshCandidateHistory(dbPath, ctx, record) {
+  if (!dbPath || typeof selectDatabase !== 'function') return;
+  // 保存中のタブ切替で、元のシートを別の画面に開き直さない。
+  const switched = () => ctx?.destroyed || (ctx?.dbPath && typeof _dbNormalizePath === 'function'
+    && _dbNormalizePath(ctx.dbPath) !== _dbNormalizePath(dbPath));
+  if (switched()) return;
+  if (record?.entryId && typeof _dbRefreshEntityAfterHistory === 'function'
+      && await _dbRefreshEntityAfterHistory(dbPath, ctx, record.entityPath, record.propName, record.entryId)) return;
+  if (!switched()) await selectDatabase(dbPath, ctx, { silent: true, forceReload: true });
+}
+
 function _dbPushAtomicCellHistory(ops, ctx) {
   const records = ops.map(op => op.cloudHistory || op.atomic).filter(value => Array.isArray(value?.before) && Array.isArray(value?.after));
   if (!records.length || typeof historyPush !== 'function') return;
   const dbPath = ctx?.dbPath || state.currentDbPath || '';
+  const single = ops.length === 1 && records.length === 1;
   const apply = async before => {
     const applied = [];
     try {
@@ -388,7 +408,8 @@ function _dbPushAtomicCellHistory(ops, ctx) {
       }
       throw error;
     } finally {
-      if (dbPath && typeof selectDatabase === 'function') await selectDatabase(dbPath, ctx, { silent: true, forceReload: true });
+      // 複数セルと保存拒否・巻戻しの後は全体を読み直す。
+      await _dbRefreshCandidateHistory(dbPath, ctx, single && applied.length === 1 ? records[0] : null);
     }
   };
   historyPush(records[0].label + ': ' + records.length + ' セル', () => apply(true), () => apply(false), _dbScopeForPath(dbPath));
@@ -404,7 +425,7 @@ function _dbPrepareClearCellValues(td, ctx) {
   if (!entityData || !Array.isArray(entityData[propName]) || entityData[propName].length === 0) return null;
   const snapshot = _dbSnapshotCellValues(entityData, propName);
   const atomic = ctx?.pivotData?.atomic_candidate_replace && entityData._id
-    ? { entityPath, propName, entryId: entityData._id, label: 'セル消去' } : null;
+    ? { entityPath, propName, entryId: entityData._id, entryRevision: entityData._revision, label: 'セル消去' } : null;
   const cloudHistory = data?.cloud_sheet_store && entityData._id
     ? { entityPath, propName, entryId: entityData._id, label: 'セル消去', cloud: true } : null;
   const mutationSession = {};
@@ -420,7 +441,7 @@ function _dbPrepareClearCellValues(td, ctx) {
     propName,
     persist: async () => {
       if (atomic) {
-        const result = await _dbPersistAtomicCellCandidates(entityPath, propName, [], ctx, atomic.entryId);
+        const result = await _dbPersistAtomicCellCandidates(entityPath, propName, [], ctx, atomic.entryId, false, atomic.entryRevision);
         atomic.before = result.previous_candidates;
         atomic.after = result.candidates;
         return;
@@ -514,7 +535,7 @@ function _dbPrepareWriteClipboardCellValue(td, value, ctx, meta = {}) {
   const refreshed = _dbRefreshClipboardTargetCell(td, entityPath, propName, ctx);
   if (!refreshed && ctx) ctx._clipboardPasteNeedsRefresh = true;
   const atomic = ctx?.pivotData?.atomic_candidate_replace && entityData._id
-    ? { entityPath, propName, entryId: entityData._id, label: 'セル貼り付け' } : null;
+    ? { entityPath, propName, entryId: entityData._id, entryRevision: entityData._revision, label: 'セル貼り付け' } : null;
   const cloudHistory = data?.cloud_sheet_store && entityData._id
     ? { entityPath, propName, entryId: entityData._id, label: 'セル貼り付け', cloud: true } : null;
   const atomicDesired = atomic ? entityData[propName].map(candidate => ({ ...candidate, _dbAtomicEdited: candidate === localValue }))
@@ -532,7 +553,7 @@ function _dbPrepareWriteClipboardCellValue(td, value, ctx, meta = {}) {
     persist: async () => {
       if (atomic) {
         try {
-          const result = await _dbPersistAtomicCellCandidates(entityPath, propName, atomicDesired, ctx, atomic.entryId);
+          const result = await _dbPersistAtomicCellCandidates(entityPath, propName, atomicDesired, ctx, atomic.entryId, false, atomic.entryRevision);
           atomic.before = result.previous_candidates;
           atomic.after = result.candidates;
           const index = existing?.candidate_id ? result.candidates.findIndex(c => c.candidate_id === existing.candidate_id) : 0;
@@ -688,19 +709,9 @@ async function _dbPasteClipboardCells(table, startCellOverride = null) {
   const ctx = _dbContextForCell(pasteStartCell);
   const selected = _dbSelectedDataCells(table, false);
   const pivotAtPaste = ctx?.pivotData || state.pivotData;
-  let clipboard = dbCellClipboard;
-  let systemText = '';
-  const preferInternalClipboard = _dbHasInternalCellClipboard();
-  if (!preferInternalClipboard) {
-    try { systemText = await navigator.clipboard?.readText?.() || ''; } catch {}
-  }
-  if (systemText && !preferInternalClipboard && (!clipboard || systemText !== clipboard.text)) {
-    clipboard = _dbClipboardFromText(systemText, pasteStartCell.dataset.propName);
-  }
-  if (!clipboard && !systemText) return false;
-  if (!clipboard) {
-    clipboard = _dbClipboardFromText(systemText, pasteStartCell.dataset.propName);
-  }
+  // ほかのアプリやシート以外の場所で新しくコピーしていたら、そちらを貼る（_dbResolvePasteClipboard）。
+  const clipboard = await _dbResolvePasteClipboard(pasteStartCell.dataset.propName);
+  if (!clipboard) return false;
   let targets = [];
   if (clipboard?.cells?.length === 1 && selected.length > 1) {
     targets = selected.map(target => ({
@@ -875,7 +886,9 @@ document.addEventListener('keydown', (e) => {
   // Enter を古いセルの編集開始として誤処理しない。
   if (e.target?.closest?.('thead th.db-keyboard-header')) return;
   const table = _dbKeyboardActiveTable();
-  const keyCell = _dbKeyboardActiveCell(table, e.target);
+  // 選択中の行がスクロールで画面の外へ出ている時は、その行を見える所へ出してからキーを処理する。
+  const keyCell = _dbKeyboardActiveCell(table, e.target)
+    || (typeof _dbRevealOffscreenActiveCellForKey === 'function' ? _dbRevealOffscreenActiveCellForKey(table, e) : null);
   if (!table || !keyCell) return;
   if (keyCell !== activeCell) setActiveCell(keyCell, { preserveRange: true, scroll: false });
   const tr = keyCell.parentElement;
@@ -897,20 +910,7 @@ document.addEventListener('keydown', (e) => {
       return;
     }
   }
-  // エントリ名セルの Enter → インライン名称編集開始 (通常セルの Enter/F2 編集と対称)。
-  // 既存の Enter 処理 (_dbHandleCellEditorKey) より前で分岐し、非該当時はそのまま下へ流す。
-  if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && keyCell.classList.contains('col-entity')
-      && typeof startEntityInlineRename === 'function') {
-    e.preventDefault();
-    const nameSpan = keyCell.querySelector('.entity-name-label');
-    const oldName = nameSpan ? nameSpan.textContent : '';
-    const renameCtx = typeof _dbPaneContextFromEvent === 'function'
-      ? _dbPaneContextFromEvent(keyCell, { dbPath: state.currentDbPath })
-      : (typeof _currentPaneState === 'function' ? _currentPaneState() : null);
-    const dbPath = (renameCtx && renameCtx.dbPath) || state.currentDbPath || '';
-    startEntityInlineRename(keyCell, nameSpan, oldName, dbPath);
-    return;
-  }
+  // トピック名はショートカット設定に従い、db.enter で開き db.edit で改名する。
   // 候補値の選択中の Enter・F2 は、先頭の候補値ではなく選んだ候補値の編集にする（Alt+Enter・Alt+↑↓もここで受ける）。
   if (typeof _dbHandleCandidateKey === 'function' && _dbHandleCandidateKey(e, table, keyCell)) {
     e.stopPropagation();
@@ -961,7 +961,7 @@ function _dbStartEntityHeaderInlineRename(th) {
   };
   input.addEventListener('blur', () => finish(false));
   input.addEventListener('keydown', event => {
-    if (event.key === 'Enter') { event.preventDefault(); finish(false); }
+    if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); finish(false); }
     else if (event.key === 'Escape') { event.preventDefault(); finish(true); }
   });
 }

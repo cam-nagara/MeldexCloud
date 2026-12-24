@@ -56,7 +56,7 @@
         ? 'マップ'
       : type === 'database' || lowerName.endsWith('.mel-sheet')
         ? 'シート'
-        : type === 'scriptnote' || lowerName.endsWith('.mel-scenario')
+        : type === 'scriptnote' || lowerName.endsWith('.mel-scenario') || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lowerName) === 'scriptnote'
             ? 'シナリオ'
             : type === 'calendar'
               ? 'カレンダー'

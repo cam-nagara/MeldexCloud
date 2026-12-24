@@ -870,24 +870,26 @@ document.addEventListener('keydown', function(e) {
     if (items.length === 0) return;
     const curIdx = _folderSelected ? items.findIndex(el => el.classList.contains('selected')) : -1;
     let cols = 1;
+    const gridRect = grid.getBoundingClientRect();
+    const rectOf = el => _folderCardRect(el, grid, gridRect);
     if (items.length > 1) {
-      const firstTop = items[0].getBoundingClientRect().top;
+      const firstTop = rectOf(items[0]).top;
       for (let i = 1; i < items.length; i++) {
-        if (items[i].getBoundingClientRect().top > firstTop + 5) { cols = i; break; }
+        if (rectOf(items[i]).top > firstTop + 5) { cols = i; break; }
       }
-      if (cols === 1 && items.length > 1 && items[1].getBoundingClientRect().top <= firstTop + 5) cols = items.length;
+      if (cols === 1 && items.length > 1 && rectOf(items[1]).top <= firstTop + 5) cols = items.length;
     }
     let nextIdx = curIdx;
     if (grid.classList.contains('vflow-layout') && curIdx >= 0) {
       // 幅揃えは段の上から下へ並ぶ。上下は前後の項目、左右は隣の段で高さの近い項目へ移る
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') nextIdx = Math.max(0, Math.min(items.length - 1, curIdx + (e.key === 'ArrowDown' ? 1 : -1)));
       else {
-        const from = items[curIdx].getBoundingClientRect();
+        const from = rectOf(items[curIdx]);
         const step = e.key === 'ArrowRight' ? 1 : -1;
         let best = -1;
         let bestScore = Infinity;
         items.forEach((el, index) => {
-          const rect = el.getBoundingClientRect();
+          const rect = rectOf(el);
           const dx = (rect.left - from.left) * step;
           if (dx < from.width / 2) return;
           const score = dx * 1000 + Math.abs((rect.top + rect.height / 2) - (from.top + from.height / 2));
@@ -903,6 +905,7 @@ document.addEventListener('keydown', function(e) {
     const filteredItems = _folderVisibleItems.length ? _folderVisibleItems : _getFolderFilteredItems();
     items.forEach(el => el.classList.remove('selected'));
     items[nextIdx].classList.add('selected');
+    _folderRevealCard(items[nextIdx]);
     items[nextIdx].scrollIntoView({ block: 'nearest' });
     const item = filteredItems[parseInt(items[nextIdx].dataset.idx)];
     if (item) { _folderSelected = item; _folderSelectedItems = [item]; }
@@ -976,7 +979,7 @@ function _installFolderLasso(grid) {
     // 既存選択 + ラッソ矩形内のアイテムを合算
     _folderSelectedItems = [..._lassoPreSelected];
     grid.querySelectorAll('.fv-item').forEach(el => {
-      const er = el.getBoundingClientRect();
+      const er = _folderCardRect(el, grid, gr);
       const elX = er.left - gr.left + grid.scrollLeft, elY = er.top - gr.top + grid.scrollTop;
       const overlap = !(elX + er.width < selRect.left || elX > selRect.right || elY + er.height < selRect.top || elY > selRect.bottom);
       const visibleItems = _folderVisibleItems.length ? _folderVisibleItems : _getFolderFilteredItems();
@@ -1020,6 +1023,8 @@ function _installFolderLasso(grid) {
 document.getElementById('folder-grid').addEventListener('wheel', function(e) {
   if (!e.ctrlKey) return;
   e.preventDefault();
+  const display = getFolderDisplayConfig();
+  if (display.allowThumbResize === false || display.showThumb === false || !e.deltaY) return;
   _folderZoom = Math.max(48 / 120, Math.min(1000 / 120, _folderZoom * (e.deltaY > 0 ? 0.9 : 1.1)));
   // サムネイルサイズも開いているフォルダの表示設定として保存する。
   if (!window.MeldexFolderDisplaySettings?.update?.({ thumbnailPx: Math.round(120 * _folderZoom) })) {

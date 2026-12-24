@@ -1163,7 +1163,7 @@ async function buildScriptNoteExportDocument(editor, options = {}) {
   const rootVars = _sn2ExportComputedCustomProperties(document.documentElement)
     .map(([name, value]) => `${name}: ${value};`).join(' ');
 
-  const fileStem = String(editor._path || '').split('/').pop().replace(/(\.mel-scenario|\.scriptnote\.json)$/i, '');
+  const fileStem = String(editor._path || '').split('/').pop().replace(/(\.mscn|\.mel-scenario|\.scriptnote\.json)$/i, '');
   const title = String(editor.doc.title || fileStem || 'シナリオ');
   const safeTitle = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80) || '無題';
   const escHtml = MeldexEscape.html;

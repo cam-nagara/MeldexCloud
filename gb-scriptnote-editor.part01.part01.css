@@ -257,6 +257,12 @@
   max-width: 100%;
   box-sizing: border-box;
 }
+/* 同じ高さの段を予約し、遠い段の折り返し・描画は表示域に近づいた時に行う。 */
+.sn2-scroll.sn2-vertical.sn2-wrap .sn2-long-tiers > .sn2-column-group {
+  content-visibility: auto;
+  contain-intrinsic-height: auto var(--sn2-tier-height);
+  overflow-clip-margin: 16px;
+}
 /* 段のヘッダーは自分のセルの合計で高さを決める。既定の stretch のままだと、行に書き込み済みの
    前回の高さまで引き伸ばされ、それを測って行へ書き戻すため、列を狭めても段が縮まなくなる。 */
 .sn2-scroll.sn2-vertical.sn2-wrap .sn2-column-group > .sn2-header {

@@ -420,29 +420,79 @@ function _chatBindFollowController(sessionId, container, options = {}) {
   if (state.container !== container) {
     state.cleanup?.();
     state.container = container;
-    const markIntent = () => { state.userIntent = true; };
+    // 上方向の操作は次の描画より先に追従を止める。移動開始時の小さな
+    // scroll（末尾から48px以内）では再開せず、下へ戻る操作で再判定する。
+    let movingDown = false;
+    const markIntent = (up, down = false) => {
+      movingDown = down;
+      state.userIntent = !up;
+      if (up && container.scrollHeight > container.clientHeight) {
+        state.programmatic = false;
+        state.mode = 'paused-by-user';
+      }
+    };
+    const onWheel = event => {
+      if (!event.defaultPrevented && !event.ctrlKey && event.deltaY) markIntent(event.deltaY < 0);
+    };
+    const onPointer = event => {
+      if (event.pointerType !== 'touch') markIntent(false);
+    };
+    const editing = target => target?.isContentEditable ||
+      target?.closest?.('input, textarea, select, [role="textbox"], [role="combobox"], [role="slider"]');
+    let touch = null;
+    const clearTouch = () => { touch = null; };
+    const onTouchStart = event => {
+      clearTouch();
+      if (event.defaultPrevented || event.touches.length !== 1 || editing(event.target)) return;
+      const point = event.touches[0];
+      touch = { id: point.identifier, x: point.clientX, y: point.clientY };
+    };
+    const onTouchMove = event => {
+      if (!touch) return;
+      const point = event.touches[0];
+      if (event.defaultPrevented || event.touches.length !== 1 || point.identifier !== touch.id) return clearTouch();
+      const dx = Math.abs(point.clientX - touch.x);
+      const dy = point.clientY - touch.y;
+      if (Math.max(dx, Math.abs(dy)) < 10) return;
+      if (dx >= Math.abs(dy)) return clearTouch();
+      if (touch.up === undefined) {
+        const pre = event.target.closest?.('pre');
+        if (pre && pre.scrollHeight > pre.clientHeight) return clearTouch();
+      }
+      // 指を下へ動かすと、会話は前の発言に向かってスクロールする。
+      if (touch.up !== (dy > 0)) {
+        touch.up = dy > 0;
+        markIntent(touch.up, !touch.up);
+      }
+      touch.x = point.clientX;
+      touch.y = point.clientY;
+    };
     const onKey = event => {
-      if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(event.key)) markIntent();
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+          editing(event.target) || (event.shiftKey && event.key !== ' ')) return;
+      if (event.key === ' ' && event.target.closest?.('button, [role="button"]')) return;
+      if (['PageUp', 'Home', 'ArrowUp'].includes(event.key) || (event.key === ' ' && event.shiftKey)) markIntent(true);
+      else if (['PageDown', 'End', 'ArrowDown', ' '].includes(event.key)) markIntent(false, true);
     };
     const onScroll = () => {
       if (state.programmatic) return;
       if (state.userIntent) {
         state.mode = _chatIsScrolledNearBottom(container) ? 'following' : 'paused-by-user';
-        state.userIntent = false;
+        // End や下方向の慣性スクロールは、途中フレームの後も末尾への到達を判定する。
+        state.userIntent = movingDown && state.mode !== 'following' && 'onscrollend' in container;
       }
       // DOM追加・高さ変更だけではpausedを解除しない。following中は描画側が末尾へ戻す。
     };
-    container.addEventListener('wheel', markIntent, { passive: true });
-    container.addEventListener('touchstart', markIntent, { passive: true });
-    container.addEventListener('pointerdown', markIntent, { passive: true });
-    container.addEventListener('keydown', onKey);
-    container.addEventListener('scroll', onScroll, { passive: true });
+    const onScrollEnd = () => { state.userIntent = false; };
+    const listeners = {
+      wheel: onWheel, pointerdown: onPointer, keydown: onKey, scroll: onScroll, scrollend: onScrollEnd,
+      touchstart: onTouchStart, touchmove: onTouchMove, touchend: clearTouch, touchcancel: clearTouch,
+    };
+    for (const [type, handler] of Object.entries(listeners)) {
+      container.addEventListener(type, handler, { passive: true });
+    }
     state.cleanup = () => {
-      container.removeEventListener('wheel', markIntent);
-      container.removeEventListener('touchstart', markIntent);
-      container.removeEventListener('pointerdown', markIntent);
-      container.removeEventListener('keydown', onKey);
-      container.removeEventListener('scroll', onScroll);
+      for (const [type, handler] of Object.entries(listeners)) container.removeEventListener(type, handler);
     };
   }
   if (options.resume === true) state.mode = 'following';

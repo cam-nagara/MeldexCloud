@@ -1,3 +1,70 @@
+    .filter(child => child && !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child.path)));
+  registerFileTypes(list);
+  _registerOutlinerConflictPaths(list);
+  if (typeof _registerFileIds === 'function') _registerFileIds(list);
+  list.forEach(child => { if (record.item.sourceId && !child.sourceId) child.sourceId = record.item.sourceId; });
+  return list;
+}
+
+async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, rootPath, apiSort, order, options = {}) {
+  if (window.MeldexRuntimeAdapter?.isDropboxMode?.() || !item?.path) return false;
+  if (globalThis.localStorage?.getItem?.('tree-layout') === 'grid') return false;
+  const base = '/browse-page?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + order
+    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
+  const isCurrent = () => childrenDiv.isConnected;
+  let probe;
+  try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0&form_hierarchy=true' + (options.detail ? '&detail=true' : ''), isCurrent); } catch { return false; }
+  // 最後まで受信済みなら、リンク・フォームを含む同じ一覧を読み直さず通常の描画へ渡す。
+  if (probe?.pending === false && probe.at_end === true && Array.isArray(probe.items)) return { items: probe.items };
+  if (!probe || !(Number(probe.total) > _outlinerPagedChildrenThreshold)) return false;
+  const first = await _outlinerFetchChildrenPage(base + '&limit=' + OUTLINER_PAGED_CHILDREN_PAGE + '&at=0', isCurrent);
+  if (!first) return false;
+  // start = 読み込み済みの範囲の先頭の位置（サーバーの並びでの番号）、fetched = サーバーから受け取った行数
+  // （削除待ちで外した行も数える。次のページの位置の計算に使う）、loaded = ツリーへ足した行数。
+  const record = {
+    childrenDiv, item, rootPath, base, total: Number(first.total) || 0, start: 0, fetched: 0, loaded: 0,
+    lastPath: '', loading: false, failedAt: 0, atEnd: false, signature: String(first.signature || ''),
+  };
+  const items = _outlinerPreparePagedChildren(record, first.items);
+  await _appendOrVirtualizeOutlinerChildren(childrenDiv, items, rootPath, { folderItem: item, folderNode, kind: 'folder' });
+  record.fetched = Array.isArray(first.items) ? first.items.length : 0;
+  record.loaded = items.length;
+  record.lastPath = items.length ? items[items.length - 1].path : '';
+  _outlinerPagedUpdateRecord(record, first);
+  childrenDiv._outlinerPagedRecord = record;
+  _outlinerPagedFolders.forEach(other => { if (other.childrenDiv === childrenDiv) _outlinerPagedFolders.delete(other); });
+  if (!record.atEnd) {
+    _outlinerPagedFolders.add(record);
+    _outlinerBindPagedScroll();
+    _outlinerQueuePagedCheck();
+  }
+  return true;
+}
+
+// 読み込み済みの範囲の後ろに残っている行数
+function _outlinerPagedTailRows(record) {
+  return Math.max(0, record.total - (record.start + record.fetched));
+}
+
+function _outlinerPagedUpdateRecord(record, result) {
+  if (result && Number.isFinite(Number(result.total))) record.total = Number(result.total);
+  record.atEnd = record.start === 0 && _outlinerPagedTailRows(record) === 0;
+  record.childrenDiv.dataset.pagedTotal = String(record.total);
+  record.childrenDiv.dataset.pagedLoaded = String(record.loaded);
+  record.childrenDiv.dataset.pagedStart = String(record.start);
+  _outlinerReservePagedRows(record);
+}
+
+// まだ読み込んでいない続きの分の高さを確保する（スクロールバーが、読み込み済みの分ではなく全体の長さを表す）
+function _outlinerReservePagedRows(record) {
+  window.GBOutlinerVirtualRender?.setPendingRows?.(record.childrenDiv, _outlinerPagedTailRows(record));
+}
+
+function _outlinerBindPagedScroll() {
+  if (_outlinerPagedScrollBound) return;
+  const scroller = document.getElementById('tree-scroll-container');
+  if (!scroller) return;
+  _outlinerPagedScrollBound = true;
   scroller.addEventListener('scroll', _outlinerQueuePagedCheck, { passive: true });
   window.addEventListener('resize', _outlinerQueuePagedCheck, { passive: true });
 }
@@ -787,113 +854,47 @@ if (typeof window !== 'undefined') {
   };
 }
 
+// 復元する行はまだ無いので、戻る先のフォルダの行を「処理中」にして受け付け済みと分かるようにする
+// （保存の往復が終わるまで何も変わらず、0.1秒以内の初動表示が無かった: 2026-12-22 M-014 被リンク）。
+// 戻る先の行は操作できるままにし、再描画された別の行には触れず、元の状態を戻す。
+function _showOutlinerRestorePending(records) {
+  const base = _normalizeOutlinerPathForCompare(typeof state !== 'undefined' ? state.vaultPath : '');
+  const parents = new Set();
+  for (const record of records) {
+    const path = _normalizeOutlinerPathForCompare(record?.item?.path || record?.currentPath || '');
+    if (path) parents.add(_normalizeOutlinerPathForCompare(_outlinerParentPath(path)) || base);
+  }
+  return _showOutlinerPathsPending(parents);
+}
+
+// 指定した場所のツリーの行を「処理中」にし、元へ戻す関数を返す（通信の前に呼び、終わったら戻す）。
+function _showOutlinerPathsPending(paths) {
+  const marked = [];
+  const base = _normalizeOutlinerPathForCompare(typeof state !== 'undefined' ? state.vaultPath : '');
+  for (const raw of new Set(paths)) {
+    const path = _normalizeOutlinerPathForCompare(raw || '');
+    if (!path || typeof _pruneTreeNodeCache !== 'function') continue;
+    const keys = [path];
+    if (base && path !== base && !/^(?:[a-z]:\/|\/)/i.test(path)) keys.push(base + '/' + path);
+    for (const key of keys) {
+      for (const node of _pruneTreeNodeCache(key)) {
+        const row = node.querySelector(':scope > .tree-node-row');
+        if (!row || node.getAttribute('aria-busy') === 'true') continue;
+        marked.push({ node, row, busy: node.getAttribute('aria-busy'), opacity: row.style.opacity });
+        node.setAttribute('aria-busy', 'true');
+        row.style.opacity = '0.62';
+      }
+    }
+  }
+  return () => {
+    for (const { node, row, busy, opacity } of marked) {
+      row.style.opacity = opacity;
+      if (busy == null) node.removeAttribute('aria-busy');
+      else node.setAttribute('aria-busy', busy);
+    }
+  };
+}
+
 async function _restoreOutlinerDeleteRecords(records) {
   const restored = [];
   const reflectedByParent = new Map();
-  const failures = [];
-  const skipped = [];
-  const pending = (records || []).filter(record => record?.deleted && record.trashRef?.trash_name);
-  const outcomes = await restoreTrashRefsWithConflicts(pending.map(record => record.trashRef));
-  pending.forEach((record, index) => {
-    const outcome = outcomes[index];
-    if (outcome?.ok && outcome.skipped) {
-      skipped.push(record);   // 利用者が戻さないと選んだ（ゴミ箱に残る）
-    } else if (outcome?.ok) {
-      const result = outcome.value;
-      record.currentPath = result?.restored_to || result?.restored_path || record.item.path;
-      record.deleted = false;
-      restored.push(result);
-      // The API has confirmed this exact restored path. Keep its original
-      // identity; renamed conflict results still use the normal disk refresh.
-      const basename = path => String(path || '').replace(/\\/g, '/').split('/').pop();
-      if (typeof _folderApplySavedDropResults === 'function' && basename(record.currentPath) === basename(record.item.path)) {
-        const parent = _outlinerParentPath(record.currentPath);
-        if (!reflectedByParent.has(parent)) reflectedByParent.set(parent, []);
-        reflectedByParent.get(parent).push({ item: { ...record.item, path: record.currentPath,
-          ...(result?.file_id ? { file_id: result.file_id } : {}) } });
-      }
-    } else {
-      const error = outcome?.error || new Error('復元できませんでした');
-      failures.push({ record, error });
-    }
-  });
-  for (const [parent, rows] of reflectedByParent) {
-    try {
-      if (typeof _folderApplySavedDropResults === 'function') _folderApplySavedDropResults(parent, rows, []);
-    } catch (error) { console.warn('[restore] 保存済みの表示反映に失敗', error); }
-  }
-  return { restored, failures, skipped };
-}
-
-async function _runOutlinerDeleteHistoryRefresh(refresh, phase, result, refreshSuccessfulRedo = false) {
-  // Successful Redo already updated the tree model and DOM through pending deletion.
-  if (phase === 'redo' && !result?.failedCount && !result?.skippedCount && !refreshSuccessfulRedo) return;
-  if (typeof refresh === 'function') {
-    await refresh(phase, result);
-    return;
-  }
-  const jobs = [];
-  if (typeof loadOutliner === 'function') jobs.push(Promise.resolve(loadOutliner()).catch(() => {}));
-  if (typeof renderHomeFolderTree === 'function') jobs.push(Promise.resolve(renderHomeFolderTree()).catch(() => {}));
-  if (typeof renderWorkspaceSidebar === 'function') jobs.push(Promise.resolve(renderWorkspaceSidebar()).catch(() => {}));
-  if (typeof _folderPath !== 'undefined' && _folderPath && typeof openFolder === 'function') {
-    jobs.push(Promise.resolve(openFolder(_folderPath.split('/').pop() || _folderPath, _folderPath, { ...(typeof _folderSurfaceOpts === 'function' ? _folderSurfaceOpts() : {}),
-      skipShowView: true,
-      skipSaveLastView: true,
-      skipNavPush: true,
-      skipHighlight: true,
-      skipGlobalUi: true,
-    })).catch(() => {}));
-  }
-  await Promise.allSettled(jobs);
-}
-
-// ファイル・フォルダ・シートを作る操作（新規作成・別名で保存・複製）を取り消せるようにする（2026-11-21 ユーザー決定）。
-// 取り消しは作ったものをゴミ箱へ移し、やり直しはゴミ箱から戻す（通常の削除と同じ参照の確認を通す）。
-function pushCreatedOutlinerItemHistory(item, label, options = {}) {
-  if (typeof historyPush !== 'function' || !item?.path) return null;
-  const current = { ...item };
-  let trashRef = null;
-  // 種類の決め方は通常の削除（_deleteOutlinerTargetsSequentially）と同じ（シートは file として扱う）
-  const kind = current.kind === 'folder' || current.type === 'folder' ? 'folder' : 'file';
-  const refresh = async (phase) => {
-    if (typeof options.refresh === 'function') { await options.refresh(phase, current); return; }
-    await _runOutlinerDeleteHistoryRefresh(null, 'undo', {});
-  };
-  const entry = historyPush(label,
-    async () => {
-      if (typeof options.beforeUndo === 'function') await options.beforeUndo(current);
-      const warning = typeof MeldexDeleteImpactWarning !== 'undefined' ? MeldexDeleteImpactWarning : null;
-      const confirmation = warning?.authorizeReversibleDelete
-        ? await warning.authorizeReversibleDelete([{ path: current.path, kind }])
-        : { confirmed: true, operation: 'trash' };
-      if (!confirmation) throw new Error('参照の確認ができなかったため取り消しを中止しました');
-      const [result] = await _deleteOutlinerTargetsSequentially([{ ...current, kind }], { confirmation });
-      if (result?.status !== 'fulfilled') throw new Error(String(result?.reason?.message || result?.reason || '作ったものをゴミ箱へ移せませんでした'));
-      trashRef = _outlinerTrashRefFromResponse(result.value);
-      if (!trashRef) throw new Error('作ったものをゴミ箱へ移せませんでした');
-      if (typeof options.onUndo === 'function') { try { await options.onUndo(current); } catch {} }
-      await refresh('undo');
-    },
-    async () => {
-      if (!trashRef) throw new Error('ゴミ箱の項目が見つかりません');
-      if (typeof options.beforeRedo === 'function') await options.beforeRedo(current);
-      const restored = await apiPost('/outliner/restore', {
-        trash_name: trashRef.trash_name,
-        ...(trashRef.trash_root ? { trash_root: trashRef.trash_root } : {}),
-      });
-      current.path = restored?.restored_to || restored?.restored_path || current.path;
-      if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: [current.path] });
-      trashRef = null;
-      if (typeof options.onRedo === 'function') { try { await options.onRedo(current); } catch {} }
-      await refresh('redo');
-    },
-    options.scope ?? (typeof _historyActiveScope !== 'undefined' ? _historyActiveScope : ''));
-  // 取り消すと作ったファイルを消す。別の画面からの Ctrl+Z で消さないための印（共通履歴の守りが使う）。
-  if (typeof historyMarkFileEffects === 'function') historyMarkFileEffects(entry, { undoDeletes: [current.path] });
-  return entry;
-}
-
-// 多数の項目の削除は、この件数ずつに分けて送る（参照の確認 → /outliner/delete-batch を塊ごとに行う）。
-// 1回の要求に数千件を載せると、応答までの間に進み具合が分からず、時間切れになると全体の結果が分からなくなる。
-const OUTLINER_DELETE_BATCH_CHUNK = 100;

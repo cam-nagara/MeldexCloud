@@ -1530,12 +1530,94 @@
       reverted.code = 'replace_batch_reverted';
       throw reverted;
     }
+    const restoreId = _cloudStashReplaceBatchRestore(committed.map(entry => ({
+      path: entry.plan.path, before: entry.plan.originalBytes, after: entry.plan.nextBytes, revision: entry.committedRevision,
+    })));
     return {
       ok: true,
       count: changed.reduce((sum, plan) => sum + plan.count, 0),
       file_count: changed.length,
       reverted: false,
+      // 取り消し・やり直し用。控えが大きすぎて持てない時は空。
+      restore_id: restoreId,
+      files: committed.map(entry => ({ path: entry.plan.path })),
     };
+  }
+
+  // 一括置換の取り消し・やり直し用の控え（置換前後の内容と、書いた直後の世代）。画面の履歴と同じく
+  // この画面を開いている間だけ持つ。件数と合計サイズに上限を置き、古いものから捨てる。
+  const _cloudReplaceBatchRestoreStash = new Map();
+  function _cloudStashReplaceBatchRestore(files) {
+    const sizeOf = bytes => Number(bytes?.byteLength ?? bytes?.length ?? 0);
+    const size = files.reduce((sum, item) => sum + sizeOf(item.before) + sizeOf(item.after), 0);
+    if (!files.length || size > 64 * 1024 * 1024) return '';
+    const id = (globalThis.crypto?.randomUUID?.() || String(Date.now()) + Math.random().toString(16).slice(2)).replace(/-/g, '');
+    _cloudReplaceBatchRestoreStash.set(id, { files, state: 'applied', size });
+    let total = 0;
+    _cloudReplaceBatchRestoreStash.forEach(entry => { total += entry.size; });
+    while (_cloudReplaceBatchRestoreStash.size > 8 || total > 64 * 1024 * 1024) {
+      const oldest = _cloudReplaceBatchRestoreStash.keys().next().value;
+      total -= _cloudReplaceBatchRestoreStash.get(oldest).size;
+      _cloudReplaceBatchRestoreStash.delete(oldest);
+    }
+    return id;
+  }
+
+  // 置換が書いた直後の世代のままのファイルだけを条件付きで書き戻す。他で更新されていれば、その書き込みは
+  // 断られるので、書き戻した分を元へ戻して全体を失敗にする（一部だけ戻した状態を成功として返さない）。
+  async function _cloudReplaceBatchRestore(provider, body) {
+    const restoreId = String(body?.restore_id || '').trim();
+    const direction = String(body?.direction || 'undo').trim();
+    if (direction !== 'undo' && direction !== 'redo') throw Object.assign(new Error('direction は undo か redo です'), { status: 400 });
+    const entry = _cloudReplaceBatchRestoreStash.get(restoreId);
+    if (!entry) {
+      throw Object.assign(new Error('一括置換の取り消し用の控えが残っていません。各ファイルの版の履歴から戻してください'),
+        { status: 410, code: 'replace_batch_restore_expired' });
+    }
+    if (entry.state !== (direction === 'undo' ? 'applied' : 'undone')) {
+      throw Object.assign(new Error('一括置換は既に' + (direction === 'undo' ? '取り消し済みです' : 'やり直し済みです')), { status: 409 });
+    }
+    const sourceKey = direction === 'undo' ? 'after' : 'before';
+    const targetKey = direction === 'undo' ? 'before' : 'after';
+    const committed = [];
+    try {
+      for (const item of entry.files) {
+        const saved = await provider.uploadBytesConditional(item.path, item[targetKey], item.revision);
+        const revision = String(saved?.revision || saved?.rev || '').trim();
+        if (!revision) throw Object.assign(new Error('書き戻し後の世代を確認できません'), { status: 503, code: 'strict_cas_unavailable' });
+        committed.push({ item, revision });
+      }
+    } catch (error) {
+      const compensationFailures = [];
+      for (const done of [...committed].reverse()) {
+        try {
+          const back = await provider.uploadBytesConditional(done.item.path, done.item[sourceKey], done.revision);
+          const backRevision = String(back?.revision || back?.rev || '').trim();
+          if (!backRevision) throw new Error('元へ戻した後の世代を確認できません');
+          done.item.revision = backRevision;
+        } catch (rollbackError) {
+          compensationFailures.push({ path: done.item.path, error: String(rollbackError?.message || rollbackError) });
+        }
+      }
+      if (compensationFailures.length) {
+        _cloudReplaceBatchRestoreStash.delete(restoreId);
+        const failed = new Error('一括置換の書き戻しを元へ戻せませんでした。対象ファイルを再読込してください');
+        failed.status = 500;
+        failed.code = 'replace_batch_compensation_failed';
+        failed.failures = compensationFailures;
+        throw failed;
+      }
+      const conflict = Number(error?.status || 0) === 409 || Number(error?.status || 0) === 412;
+      const reverted = new Error(conflict
+        ? '置換の後に更新されたファイルがあるため、一括では戻せません（変更は元に戻しました）'
+        : '一括置換の書き戻しは完了できなかったため、変更済みファイルを元に戻しました');
+      reverted.status = Number(error?.status || 500);
+      reverted.code = conflict ? 'replace_batch_restore_conflict' : 'replace_batch_reverted';
+      throw reverted;
+    }
+    committed.forEach(done => { done.item.revision = done.revision; });
+    entry.state = direction === 'undo' ? 'undone' : 'applied';
+    return { ok: true, file_count: entry.files.length, direction, files: entry.files.map(item => ({ path: item.path })) };
   }
 
   // ふりがな列の対象。rubyBaseProp があれば、その列の値の読み（無ければトピック名の読み）。
@@ -2175,6 +2257,7 @@
     if (pathname === '/search' && method === 'GET') return _cloudSearch(await _requirePwaProvider('read'), url);
     if (pathname === '/replace' && method === 'PUT') return _cloudReplace(await _requirePwaProvider('readwrite'), body || {});
     if (pathname === '/replace-batch' && method === 'PUT') return _cloudReplaceBatch(await _requirePwaProvider('readwrite'), body || {});
+    if (pathname === '/replace-batch/restore' && method === 'PUT') return _cloudReplaceBatchRestore(await _requirePwaProvider('readwrite'), body || {});
     if (pathname === '/link-dict' && method === 'GET') return _cloudLinkDict(await _requirePwaProvider('read'), url);
     // ルビの読み取得。デスクトップ版の /api/ruby と同じく、リンク辞書が集めた
     // 「ふりがな」系プロパティから引く（外部の日本語解析は使わない）。

@@ -1,3 +1,60 @@
+  try { window.MeldexDraftRecovery?.notifySystemLocksLoaded?.(); } catch (_) {}
+}
+function isSystemLockedItem(path) {
+  return _pathOrAncestorIn(_systemLockedItemPaths, path);
+}
+function _legacyLockedItems() {
+  try {
+    const data = JSON.parse(localStorage.getItem(LOCKED_ITEMS_KEY) || '{}');
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  } catch { return {}; }
+}
+function _isFileLockSystemExcluded(path) {
+  const parts = _normalizeLockedItemPath(path).split('/').filter(Boolean);
+  return parts.some(part => FILE_LOCK_SYSTEM_EXCLUDED.includes(part));
+}
+function _fileLockAuthHeaders() {
+  let token = '';
+  try { token = localStorage.getItem('meldex-auth-token') || localStorage.getItem('crossfolio-auth-token') || ''; } catch {}
+  return token ? { Authorization: 'Bearer ' + token } : {};
+}
+async function _fileLockApi(path, opts = {}) {
+  const headers = { ..._fileLockAuthHeaders(), ...(opts.headers || {}) };
+  if (opts.body != null && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+    && typeof window.MeldexDataAccess?.requestJson === 'function') {
+    return window.MeldexDataAccess.requestJson(path, { ...opts, headers });
+  }
+  const res = await fetch(API_BASE + path, { ...opts, headers });
+  const text = await res.text();
+  let payload = {};
+  if (text) {
+    try { payload = JSON.parse(text); } catch { payload = { detail: text }; }
+  }
+  if (!res.ok) {
+    const detail = payload?.detail?.message || payload?.detail || payload?.error || res.statusText;
+    throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+  }
+  return payload;
+}
+async function _ensureRoleLoaded(force = false) {
+  if (_fileLockRoleLoaded && !force) return _currentRoleCache;
+  if (_fileLockRolePromise && !force) return _fileLockRolePromise;
+  _fileLockRolePromise = (async () => {
+    try {
+      const me = await _fileLockApi('/auth/me');
+      _currentRoleCache = me?.role || 'viewer';
+    } catch {
+      _currentRoleCache = 'viewer';
+    }
+    _fileLockRoleLoaded = true;
+    return _currentRoleCache;
+  })();
+  try { return await _fileLockRolePromise; }
+  finally { _fileLockRolePromise = null; }
+}
+function isFileLockOwner() {
+  // 起動途中の役割キャッシュを、Cloud接続完了後や別ワークスペースへ持ち越さない。
   // ロック保存側のMeldexFileLockStoreと同じ現在の所有者情報で表示を判断する。
   if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
     return window.MeldexRuntimeAdapter.getWorkspaceState?.()?.isOwner === true;
@@ -841,60 +898,3 @@ function createTreeNodeFromBrowse(item, rootPath) {
           delete childrenDiv._outlinerPendingArrowRightFocusNode;
         }
         finally {
-          clearTimeout(spinnerTimer);
-          delete childrenDiv.dataset.loading;
-          spinner.remove();
-          previewList?.remove();
-        }
-      }
-    } else {
-      toggle.classList.remove('expanded');
-      toggle.dataset.expanded = 'false';
-      childrenDiv.classList.add('collapsed');
-      saveExpandedState(item.path, false);
-      if (parentVirtualContainer) {
-        window.GBOutlinerVirtualRender?.collapseNested(parentVirtualContainer, item.path);
-      }
-      window.GBOutlinerVirtualRender?.syncMountForVisibility(childrenDiv);
-      // 作品フォルダ動的アイコン切替（折畳み時）
-      if (currentIsFolder && !item.display_icon) {
-        const iconEl = row.querySelector('.tree-icon');
-        if (iconEl) {
-          const isWork = isWorkFolder(item.path);
-          iconEl.innerHTML = lucide(isWork ? 'folderDot' : 'folder', 18);
-          _outlinerAppendLinkMark(iconEl, item);
-        }
-      }
-    }
-  });
-
-  // 前回展開されていたら自動展開
-  if (!item._gbVirtualExpansionManaged) _queueSavedOutlinerExpansion(item, toggle);
-
-  // Row click: 選択のみ（メインパネルの切替・展開／折りたたみは行わない。§2.4）
-  row.addEventListener('click', (e) => {
-    try { row.focus({ preventScroll: true }); } catch {}
-    if (e.shiftKey) {
-      window.MeldexVisibleSelection?.beginTree?.({ preserveTreeSelection: true });
-      // Shift+クリック: 範囲選択（開かない）
-      e.preventDefault();
-      treeSelection.rangeTo(div);
-      treeSelection.lastClicked = div;
-      return;
-    }
-    if (e.ctrlKey || e.metaKey) {
-      window.MeldexVisibleSelection?.beginTree?.({ preserveTreeSelection: true });
-      // Ctrl+クリック: トグル選択（開かない）
-      treeSelection.toggle(div);
-      treeSelection.lastClicked = div;
-      return;
-    }
-
-    if (e.detail < 2 && e.target.closest('.tree-label') === label && treeSelection.has(div)
-        && window.GBOutlinerActivation?.startRenameForNode(div, label, item)) {
-      e.stopPropagation();
-      return;
-    }
-
-    // 通常クリック: 選択・フォーカス・オプションパネル対象の更新のみ
-    window.MeldexVisibleSelection?.beginTree?.();

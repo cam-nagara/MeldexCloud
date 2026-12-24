@@ -35,10 +35,15 @@
 
     const grid = document.createElement('div');
     grid.className = 'cloud-mobile-menu-grid';
+    const boardOwner = document.activeElement?.matches(BOARD_BODY) ? document.activeElement : null;
+    if (boardOwner) _overflowOverlay._bdFormatOwner = boardOwner;
+    const session = boardOwner?._bdEditSession;
     OVERFLOW_ITEMS.forEach((item, index) => {
       const itemId = _stableItemId(item, index);
       const button = _button('cloud-mobile-menu-item', item.label, item.icon, () => {
         _closeOverflowSheet();
+        if (boardOwner && (document.activeElement !== boardOwner || !_sameFormatOwner(boardOwner, session))) return;
+        if (!boardOwner && document.activeElement?.matches(BOARD_BODY)) return;
         item.action?.();
       });
       button.dataset.cloudMobileMenuAction = itemId;
@@ -48,7 +53,9 @@
     sheet.appendChild(grid);
     _overflowOverlay.appendChild(sheet);
     _overflowOverlay.addEventListener('pointerdown', (event) => {
-      if (event.target === _overflowOverlay) _closeOverflowSheet();
+      if (event.target !== _overflowOverlay) return;
+      if (boardOwner && document.activeElement === boardOwner) event.preventDefault();
+      _closeOverflowSheet();
     });
     document.body.appendChild(_overflowOverlay);
   }
@@ -319,6 +326,14 @@
       if (_chatInputFromNode(event.target)) _activeChatInput = event.target;
       if (_plainInputFromNode(event.target)) _activePlainInput = event.target;
     }, true);
+    // 書式メニューの取消を、キャンバス側の Escape（本文確定）まで届けない。
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || event.isComposing || !event.target?.matches?.(BOARD_BODY) ||
+          !_overflowOverlay?.querySelector('[data-e2e-id="cloud-mobile-overflow-callout"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      _closeOverflowSheet();
+    }, true);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         _closeMenuSheet();
@@ -380,6 +395,16 @@
   else _bind();
 
   window.MeldexCloudMobileEditBar = {
+    isBoardFormatTarget(focused, target) {
+      if (!_isEnabled()) return false;
+      // トピック本文（シート・フォームの回答）も、書式バーとその「その他」メニューを押した時は
+      // 編集を確定しない。確定するとバーが退いて、押した書式が実行されない。
+      if (focused.matches?.('.meldex-entity-detail-editor'))
+        return !!(_editBar?.contains(target) || target.closest?.('.cloud-mobile-overflow-overlay'));
+      if (!focused.matches?.(BOARD_BODY)) return false;
+      return _editBar?.contains(target) ||
+        target.closest?.('.cloud-mobile-overflow-overlay, .gb-palette-popup')?._bdFormatOwner === focused;
+    },
     refresh: _refresh,
     openMenu: _openMenuSheet,
     openToolMenu: _openToolMenuSheet,

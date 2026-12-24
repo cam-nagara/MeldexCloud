@@ -315,7 +315,7 @@ function bdNearestNodeFromPoint(x, y, excludeIds) {
   return bestId;
 }
 
-function bdSyncResizeHandles() {
+function bdSyncResizeHandles(recordMeasurements) {
   const _bdResizePerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdSyncResizeHandles') : 0;
   const root = typeof bdGetActiveBoardRoot === 'function' ? bdGetActiveBoardRoot() : document;
   const layer = root?.querySelector?.('[data-bd-role="resize-layer"], #bd-resize-layer')
@@ -345,7 +345,9 @@ function bdSyncResizeHandles() {
     const isEditing = el.classList.contains('bd-editing');
     const width = el.offsetWidth, height = el.offsetHeight;
     measuredNodes.push({node, isSelected, isEditing, width, height});
-    measurements.set(node.id, {el, width, height});
+    const size = {el, width, height};
+    measurements.set(node.id, size);
+    if (recordMeasurements instanceof Map) recordMeasurements.set(el, size);
   });
 
   // 全カードの寸法を読んだ後で選択枠とハンドルへ反映する。
@@ -413,8 +415,10 @@ function _bdSyncGroupAnchors(layer, boardRoot, measurements) {
     if (!el) return;
     x0 = Math.min(x0, n.x);
     y0 = Math.min(y0, n.y);
-    x1 = Math.max(x1, n.x + (measured?.width ?? el.offsetWidth));
-    y1 = Math.max(y1, n.y + (measured?.height ?? el.offsetHeight));
+    // 全描画はID、移動後の差分描画は同一DOM要素をキーにした寸法を渡す。
+    const size = measured || measurements?.get(el);
+    x1 = Math.max(x1, n.x + (size?.width ?? el.offsetWidth));
+    y1 = Math.max(y1, n.y + (size?.height ?? el.offsetHeight));
   });
   if (!isFinite(x0)) {
     if (canvas) canvas.classList.remove('bd-has-multi-selection');
@@ -619,6 +623,7 @@ const BD_LOAD_DAMAGE_LABELS = {
   depthStyles: '階層別スタイル',
   markers: 'マーカー',
   displayFilters: '表示フィルタ',
+  boardTextFormats: '本文の書式',
 };
 
 function _bdParseJsonOrFlowObject(text) {
@@ -653,6 +658,79 @@ function _bdLoadDamageMessage(damage) {
   if (!labels.length) return '';
   return `ボードの一部（${labels.join('、')}）が壊れていて読み込めませんでした。`
     + '内容を失わないよう、このボードの保存を止めています。ファイルの該当箇所を直してから開き直してください';
+}
+
+// n0, n1 は本文中の順番であり、カードの識別子ではない。曖昧なIDは採用しない。
+function _bdTextFormatId(value) {
+  return typeof value === 'string' && !!value && value === value.trim();
+}
+
+function _bdTextFormatRef(sourceId, topicId) {
+  return (sourceId === null && topicId === null) || (_bdTextFormatId(sourceId) && _bdTextFormatId(topicId));
+}
+
+function _bdUniqueTextFormatIds(nodes) {
+  const unique = new Set(), seen = new Set();
+  for (const { id } of nodes) {
+    if (seen.has(id)) unique.delete(id);
+    else if (_bdTextFormatId(id)) unique.add(id);
+    seen.add(id);
+  }
+  return unique;
+}
+
+function _bdWriteTextFormats(nodes) {
+  if (!nodes.some(node => node.textFormat)) return '';
+  const ids = _bdUniqueTextFormatIds(nodes);
+  const entries = [];
+  for (const { id, text, textFormat, topicRef } of nodes) {
+    if (!ids.has(id) || !textFormat || textFormat.text !== text || !bdValidTextFormat(textFormat, text)) continue;
+    const sourceId = topicRef?.sourceId ?? null, topicId = topicRef?.topicId ?? null;
+    if (!_bdTextFormatRef(sourceId, topicId)) continue;
+    const { v, runs } = textFormat;
+    entries.push({ id, sourceId, topicId, format: { v, text, runs } });
+  }
+  if (!entries.length) return '';
+  // YAML整形による単語境界での折返しや特殊な改行を避け、本文の空白もそのまま照合する。
+  const json = JSON.stringify(entries).replace(/[ \u007f-\u009f\u2028\u2029]/g,
+    ch => '\\u' + ch.charCodeAt(0).toString(16).padStart(4, '0'));
+  return 'boardTextFormats: ' + JSON.stringify(json) + '\n';
+}
+
+function _bdRestoreTextFormats(fm, nodes, ids, refs, damage) {
+  // 未知項目の保存処理と同じキー判定を使い、引用符付きの項目も黙って消さない。
+  if (!fm.includes('boardTextFormats')) return;
+  const fields = fm.split('\n').filter(line => line.startsWith('boardTextFormats:')
+    || (line.includes('boardTextFormats') && bdFrontmatterTopLevelKey(line) === 'boardTextFormats'));
+  if (!fields.length) return;
+  const entries = new Map();
+  try {
+    if (fields.length !== 1) throw new Error();
+    const scalar = fields[0].slice(fields[0].indexOf(':') + 1).trim();
+    // 保存先によってはJSON文字列がYAMLの単一引用符またはプレーンスカラーになる。
+    const records = JSON.parse(scalar.startsWith("'") && scalar.endsWith("'")
+      ? scalar.slice(1, -1).replace(/''/g, "'") : scalar.startsWith('"') ? JSON.parse(scalar) : scalar);
+    if (!Array.isArray(records)) throw new Error();
+    for (const item of records) {
+      if (!_bdTextFormatId(item?.id) || entries.has(item.id) || !_bdTextFormatRef(item.sourceId, item.topicId)
+          || !item.format || item.format.v !== 1
+          || !bdValidTextFormat(item.format, item.format.text)) throw new Error();
+      entries.set(item.id, item);
+    }
+  } catch (_) {
+    damage.push({ section: 'boardTextFormats' });
+    return;
+  }
+  const unique = _bdUniqueTextFormatIds(nodes);
+  nodes.forEach((node, index) => {
+    const key = 'n' + index;
+    const item = entries.get(node.id);
+    if (!item || !unique.has(node.id) || ids[key] !== node.id) return;
+    const ref = refs?.[key];
+    if (item.sourceId !== (ref?.sourceId ?? null) || item.topicId !== (ref?.topicId ?? null)) return;
+    const { v, text, runs } = item.format;
+    if (text === node.text) node.textFormat = { v, text, runs };
+  });
 }
 
 // --- Markdown解析 ---
@@ -1104,6 +1182,7 @@ function bdParseMd(raw) {
     if (refIds && typeof bdRefAttachParsed === 'function') bdRefAttachParsed(n, refIds, nid);
     if (transforms[nid]) Object.assign(n, transforms[nid]);
   });
+  if (fmMatch) _bdRestoreTextFormats(fmMatch[1], nodes, nodeIds, topicRuntime?.topicRefsByNodeKey, loadDamage);
   if (typeof bdNormalizeParentGraph === 'function') bdNormalizeParentGraph(nodes);
   if (canvasBg) bd._bgColor = canvasBg;
   // グループのID変換
@@ -1130,6 +1209,7 @@ function bdToMd(boardState = bd) {
   fm += 'sizes:\n';
   bd.nodes.forEach((n,i) => { if (n.w || n.h) fm += `  n${i}: {w: ${Math.round(n.w||160)}, h: ${Math.round(n.h||0)}}\n`; });
   if (typeof MeldexBoardTopicIntegration !== 'undefined') fm += MeldexBoardTopicIntegration.serializeFrontmatter(bd);
+  fm += _bdWriteTextFormats(bd.nodes);
   // 親子関係
   const m = {}; bd.nodes.forEach((n,i) => { m[n.id]='n'+i; });
   if (typeof bdEnsureConnectionSemanticIds === 'function') bdEnsureConnectionSemanticIds(bd.connections, m, bd.llmSemantics);

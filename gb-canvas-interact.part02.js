@@ -122,7 +122,6 @@
       }
     }
     if (drag) {
-      canvas.classList.remove('bd-node-dragging');
       // 2026-04-18: 自動整列がオンで、ドラッグ量が小さい場合に上下左右のカードへ吸着する。
       // bd.autoAlign は未定義時も true として扱う (defaultOn)。
       const autoAlignOn = typeof bd !== 'undefined' && bd.autoAlign !== false;
@@ -132,16 +131,20 @@
       const dragIdsForContainer = dragIdsAtDrop.filter(id => !_draggedOffsets?.[id]?.followOnly);
       const didDragMove = dragMoved || bdDragMovedBeyondClickThreshold(dragOffsets, e);
       if (!didDragMove) {
+        canvas.classList.remove('bd-node-dragging');
         document.querySelectorAll('.bd-node.bd-drop-target').forEach(el => el.classList.remove('bd-drop-target'));
         drag=null; dragOffsets=null; dragMoved=false; dragUndoCaptured=false; bd._dragExtracted=false;
         return;
       }
-      ensureDragUndoCaptured();
-      // ドロップターゲットがあればコンテナ内包を実行
-      const dropTarget = didDragMove
-        ? (bdFindNodeDropTargetAtPoint(e.clientX, e.clientY, dragIdsAtDrop)
-          || document.querySelector('.bd-node.bd-drop-target'))
-        : null;
+      // 判定中は選択ハンドルを透過させたままにし、判定直前の再配置を避ける。
+      let dropTarget;
+      try {
+        ensureDragUndoCaptured();
+        dropTarget = bdFindNodeDropTargetAtPoint(e.clientX, e.clientY, dragIdsAtDrop)
+          || document.querySelector('.bd-node.bd-drop-target');
+      } finally {
+        canvas.classList.remove('bd-node-dragging');
+      }
       let containerized = false;
       if (dropTarget && dragOffsets) {
         const parentId = dropTarget.id.replace('bdn-','');
@@ -210,9 +213,11 @@
                 if (el && nn && !nn.contained) { el.style.left = nn.x + 'px'; el.style.top = nn.y + 'px'; }
               });
               const snapIds = Object.keys(_draggedOffsets);
-              bdDrawConns({ nodeIds: snapIds, reason: 'drag-snap' });
+              // 吸着後の線が読んだ実寸は、同じ要素の選択枠にも使える。
+              const measurements = bd.connections?.length ? new Map() : undefined;
+              bdDrawConns({ nodeIds: snapIds, reason: 'drag-snap', recordMeasurements: measurements });
               snapIds.forEach(id => {
-                if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
+                if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id, undefined, measurements);
               });
               if (typeof bdSyncResizeHandleForNode !== 'function' && typeof bdSyncResizeHandles === 'function') bdSyncResizeHandles();
             }
@@ -274,6 +279,7 @@
         : null);
     if (ne) {
       const nid = ne.id.replace('bdn-','');
+      if (bd.editing === nid) return;
       // リンク付きカードはリンク先を開く。Ctrl+ダブルクリックはテキスト編集。
       if (!e.ctrlKey && bdOpenNodeLink(nid)) return;
       bdEditNode(nid);
@@ -303,12 +309,8 @@
     const oz = bd.zoom;
     const anchorWorldX = (mx - bd.panX) / oz;
     const anchorWorldY = (my - bd.panY) / oz;
-    // v0.5.319: ホイールズームを 10% 刻み (0.1 単位) にスナップ
-    const step = 0.1;
-    const dir = e.deltaY > 0 ? -1 : 1;
-    let newZoom = Math.round(oz / step) * step + dir * step;
-    newZoom = Math.round(newZoom / step) * step;  // 浮動小数点誤差の正規化
-    newZoom = bdClampZoom(newZoom);
+    if (!e.deltaY) return;
+    const newZoom = bdClampZoom(oz * (e.deltaY < 0 ? 1.1 : 1 / 1.1));
     bd.zoom = newZoom;
     bd.panX = mx - anchorWorldX * bd.zoom;
     bd.panY = my - anchorWorldY * bd.zoom;
@@ -835,6 +837,7 @@ function bdInitKeyboard(root) {
 
     // --- 編集中 ---
     if (bd.editing) {
+      if (e.isComposing || e.keyCode === 229) return;
       // Enter (修飾キーなし) で編集確定。Shift+Enter は改行を許可するためデフォルト挙動を残す。
       if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey)) {
         bdFinishEdit();
@@ -842,8 +845,10 @@ function bdInitKeyboard(root) {
       } else if (e.key === 'Tab' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
         // Tab / Ctrl+Enter: 編集を確定して子カードを追加
         e.preventDefault();
+        const { path, _openSeq, editing } = bd;
         bdFinishEdit();
         setTimeout(() => {
+          if (bd.path !== path || bd._openSeq !== _openSeq || bd.editing || !bd.selected.has(editing)) return;
           if (typeof bdAddChildToSelected === 'function') bdAddChildToSelected();
         }, 0);
       }
@@ -943,21 +948,18 @@ function bdInitKeyboard(root) {
     ) {
       const id = [...bd.selected][0];
       e.preventDefault();
-      const typed = e.key;
       bdEditNode(id);
-      setTimeout(() => {
-        const el = document.getElementById('bdn-' + id);
-        const txt = el?.querySelector('.bd-text');
-        if (!txt) return;
-        txt.innerText = (txt.innerText || '') + typed;
-        const sel = window.getSelection();
-        const range = document.createRange();
-        range.selectNodeContents(txt);
-        range.collapse(false);
-        sel.removeAllRanges();
-        sel.addRange(range);
-        if (typeof el._bdCaretUpdate === 'function') el._bdCaretUpdate();
-      }, 0);
+      const el = _bdEditNodeElement(id);
+      const txt = el?.querySelector('.bd-text');
+      if (!txt?._bdEditSession?.currentEdit()) return;
+      // 次の入力やボード切替より先に、既存の書式・リンクを壊さず最終段落に追記する。
+      let tail = txt;
+      while (tail.lastChild?.matches?.('div,p,h1,h2,h3,ul,ol,li')) tail = tail.lastChild;
+      const typed = document.createTextNode(e.key);
+      tail.appendChild(typed);
+      window.getSelection().collapse(typed, typed.length);
+      txt.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: e.key }));
+      el._bdCaretUpdate?.();
       return;
     }
   }

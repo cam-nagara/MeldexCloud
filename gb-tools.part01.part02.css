@@ -226,6 +226,8 @@
 .entity-props-grid-container .entry-prop-card .cell-value-more[hidden] { display: none !important; }
 @media (max-width: 700px), (pointer: coarse) {
   .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) { min-height: 44px; }
+  /* フォームでは短い数値も候補メニューの長押し対象になる。 */
+  .gb-form-app .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) { min-width: 44px; }
   .entity-props-grid-container .entry-prop-card .cell-value:not([data-more-place="corner"]) > .cell-value-more:not([hidden]),
   .entity-props-grid-container .entry-prop-card .cell-value[data-more-place="corner"] > .cell-value-more {
     display: none !important;

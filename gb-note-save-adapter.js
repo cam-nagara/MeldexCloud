@@ -539,6 +539,14 @@
             ? recovered.saved_frontmatter + uncertainSave.md.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
             : uncertainSave.md,
         });
+        // The recovered PUT already acknowledges an identical, unmodified autosave.
+        // A newer edit or a write with its own preconditions still needs its own PUT.
+        if (uncertainSave.auto && options.reason === 'auto' && !options.extra
+            && uncertainSave.md === md && uncertainSave.payload.content === md
+            && uncertainSave.payload.if_match_etag === etagAtRequestTime
+            && uncertainSave.payload.transport_revision === transportRevisionAtRequestTime) {
+          return previousResult;
+        }
         // A revision-pinned external undo can retry the very same operation.
         // Its recovered ACK already confirms that write; sending it again with
         // the original pinned revision would reject our own committed result.
@@ -584,7 +592,7 @@
         // ACK can mean the first write already committed (or is still running).
         // The backend converges identical content; different external content
         // still fails CAS. Never attach a freshly fetched revision to newer text.
-        uncertainSaves.set(path, { payload, md });
+        uncertainSaves.set(path, { payload, md, auto: options.reason === 'auto' && !options.extra });
         const recovered = await window.apiPut(url, payload);
         uncertainSaves.delete(path);
         return recovered;

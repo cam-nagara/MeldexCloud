@@ -398,9 +398,9 @@
   }
 
   async function readResolvedAssignment(provider, path) {
-    const scoped = await managedJson.readTargetAssignment?.(provider, path);
-    if (scoped) return scoped;
-    const store = await readAssignments(provider);
+    const scoped = await managedJson.readTargetAssignment?.(provider, path, {});
+    if (scoped && !Object.hasOwn(scoped, 'legacyStore')) return scoped;
+    const store = scoped ? tagSafety.normalizeAssignmentStore(scoped.legacyStore) : await readAssignments(provider);
     const resolved = await assetIdentity.resolveAsset(provider, store, path, { create: true });
     return { store, asset: resolved.asset };
   }
@@ -439,10 +439,9 @@
       return latest;
     };
     const commit = async (update, version) => {
-      const scoped = target && await managedJson.writeTargetAssignment?.(provider, target.asset.path, update);
-      if (!scoped) await writeManagedJsonMerged(
-        provider, ASSIGNMENTS_FILE, update, { version, assignments: {}, auto_assignments: {} },
-      );
+      const initial = { version, assignments: {}, auto_assignments: {} };
+      const scoped = target && await managedJson.writeTargetAssignment?.(provider, target.asset.path, update, initial);
+      if (!scoped) await writeManagedJsonMerged(provider, ASSIGNMENTS_FILE, update, initial);
     };
     await commit(apply, 5);
     const conflictAfter = await readManagedJson(provider, CATALOG_CONFLICT_FILE, null);

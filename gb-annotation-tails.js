@@ -257,9 +257,9 @@ const AnnotationStickyTail = (() => {
     });
   }
 
-  function _updateDom(note) {
+  function _updateDom(note, preview) {
     const ctx = note._annTailCtx;
-    const tail = ctx?.data?.tail || null;
+    const tail = preview || ctx?.data?.tail || null;
     if (!tail) {
       note.querySelectorAll(':scope > .ann-tail-shape,:scope > .ann-tail-handle').forEach(el => el.remove());
       return;
@@ -361,32 +361,96 @@ const AnnotationStickyTail = (() => {
     };
   }
 
+  // ボードの描画は同じモデルのままカード要素を交換する。仮の形は保存・履歴用の
+  // モデルに書かず、元の表示領域・読込世代・カード・しっぽが同じ間だけ引き継ぐ。
+  let boardDrag = null;
+  function _boardDragOrigin(note) {
+    if (boardDrag || typeof bd === 'undefined' || typeof bdGetBoardElement !== 'function') return null;
+    const layerSelector = '[data-bd-role="nodes"],#bd-nodes';
+    const layer = note.closest(layerSelector);
+    const pane = layer?.closest('.gb-pane');
+    const data = note._annTailCtx.data;
+    const { id, tail, x, y, parent } = data;
+    const { path, _openSeq, nodes } = bd;
+    const index = nodes.indexOf(data);
+    if (!layer || !id || index < 0) return null;
+    const signature = JSON.stringify(tail);
+    let card = note;
+    function resolve() {
+      if (!layer.isConnected || layer.closest('.gb-pane') !== pane || bdGetBoardElement('nodes') !== layer
+          || bd.path !== path || bd._openSeq !== _openSeq || bd.nodes !== nodes || nodes[index] !== data
+          || data.id !== id || data.x !== x || data.y !== y || data.parent !== parent
+          || data.tail !== tail || JSON.stringify(data.tail) !== signature) return null;
+      let candidate = card;
+      if (!card.isConnected) {
+        const matches = layer.querySelectorAll('#' + CSS.escape('bdn-' + id));
+        if (matches.length !== 1) return null;
+        candidate = matches[0];
+      }
+      if (candidate.closest(layerSelector) !== layer || candidate.closest('.gb-pane') !== pane
+          || !candidate.classList.contains('bd-node') || candidate.id !== 'bdn-' + id
+          || candidate.dataset.cardId !== String(id) || candidate._annTailCtx?.data !== data) return null;
+      card = candidate;
+      return card;
+    }
+    if (!resolve()) return null;
+    return {
+      data, resolve,
+      restore() {
+        if (card.isConnected && card._annTailCtx?.data === data) _updateDom(card);
+      },
+      refresh() {
+        if (card.isConnected) return;
+        if (resolve()) _updateDom(card, this.preview);
+        else this.cancel();
+      },
+    };
+  }
+
   // 中断後に遅れて届く pointerup が保存を確定しないよう、すべての入力を一緒に解除する。
-  function _bindTailDrag(note, startEvent, move, finish, restore) {
+  function _bindTailDrag(note, startEvent, move, finish, restore, board) {
+    const current = () => board ? board.resolve() : (note.isConnected ? note : null);
     const matches = ev => startEvent.pointerId == null || ev.pointerId == null || ev.pointerId === startEvent.pointerId;
     const cleanup = () => {
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup', onUp);
-      document.removeEventListener('pointercancel', onCancel);
+      document.removeEventListener('pointercancel', onCancel, !!board);
       window.removeEventListener('blur', cancel);
+      if (board) {
+        boardDrag = null;
+        document.removeEventListener('lostpointercapture', onCancel, true);
+        document.removeEventListener('pointerdown', onCancel, true);
+        document.removeEventListener('drop', cancel, true);
+        document.removeEventListener('dragend', cancel, true);
+      }
     };
     const cancel = () => { cleanup(); restore(); };
     const onMove = ev => {
       if (!matches(ev)) return;
-      if (!note.isConnected) { cancel(); return; }
-      move(ev);
+      const live = current();
+      if (!live || (board && ev.buttons === 0)) { cancel(); return; }
+      move(ev, live);
     };
     const onUp = ev => {
       if (!matches(ev)) return;
       cleanup();
-      if (!note.isConnected) { restore(); return; }
-      finish(ev);
+      const live = current();
+      if (!live) { restore(); return; }
+      finish(ev, live);
     };
     const onCancel = ev => { if (matches(ev)) cancel(); };
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
-    document.addEventListener('pointercancel', onCancel);
+    document.addEventListener('pointercancel', onCancel, !!board);
     window.addEventListener('blur', cancel);
+    if (board) {
+      board.cancel = cancel;
+      boardDrag = board;
+      document.addEventListener('lostpointercapture', onCancel, true);
+      document.addEventListener('pointerdown', onCancel, true);
+      document.addEventListener('drop', cancel, true);
+      document.addEventListener('dragend', cancel, true);
+    }
   }
 
   // 起点がアノテートの付箋以外（例: ボードのカード）の場合、端点ハンドルをドラッグしてよい条件が
@@ -401,29 +465,34 @@ const AnnotationStickyTail = (() => {
       const handle = e.target.closest?.('.ann-tail-handle');
       if (handle && e.button === 0) {
         if (!canDragHandles()) return;
-        e.preventDefault();
-        e.stopPropagation();
-        onDragStart?.({ kind: 'handle', which: handle.dataset.tailHandle });
-        _dragHandle(note, handle.dataset.tailHandle, e, persist, onDragCommit);
-        return;
+      } else {
+        // Alt 単独はボードのライン作成へそのまま渡す。
+        if (!e.altKey || !e.shiftKey || e.button !== 0 || e.target.closest?.(dragExcludeSelector)) return;
       }
-      // しっぽの新規作成は Alt+Shift+ドラッグに統一する (2026-08-13 ユーザー確定)。
-      // ボードの Alt+左ドラッグ (ライン作成) と衝突しないための変更。Shift なしの単独 Alt+ドラッグは
-      // 何もしない（既存のボード操作へそのままバブルする）。
-      if (!e.altKey || !e.shiftKey || e.button !== 0 || e.target.closest?.(dragExcludeSelector)) return;
       e.preventDefault();
       e.stopPropagation();
+      const isBoard = options.followTarget === false && options.legacyFallback === false && note.classList.contains('bd-node');
+      const board = isBoard ? _boardDragOrigin(note) : null;
+      if (isBoard && !board) return;
+      if (handle) {
+        onDragStart?.({ kind: 'handle', which: handle.dataset.tailHandle });
+        _dragHandle(note, handle.dataset.tailHandle, e, persist, onDragCommit, board);
+        return;
+      }
       onDragStart?.({ kind: 'create' });
-      const restore = _tailDragRestore(note);
+      const restore = board?.restore || _tailDragRestore(note);
       const start = _localPoint(note, e.clientX, e.clientY);
       const draft = { startX: start.x, startY: start.y, endX: start.x, endY: start.y, target: null };
-      _setTail(note, draft, null);
-      const onMove = (ev) => {
-        const pt = _localPoint(note, ev.clientX, ev.clientY);
+      if (board) {
+        board.preview = draft;
+        _updateDom(note, draft);
+      } else _setTail(note, draft, null);
+      const onMove = (ev, live) => {
+        const pt = _localPoint(live, ev.clientX, ev.clientY);
         Object.assign(draft, { endX: pt.x, endY: pt.y });
-        _updateDom(note);
+        _updateDom(live, board?.preview);
       };
-      const onUp = (ev) => {
+      const onUp = (ev, note) => {
         const noteRect = note.getBoundingClientRect();
         const outside = ev.clientX < noteRect.left || ev.clientX > noteRect.right || ev.clientY < noteRect.top || ev.clientY > noteRect.bottom;
         if (!outside) {
@@ -434,17 +503,18 @@ const AnnotationStickyTail = (() => {
         if (onDragCommit) { restore(); onDragCommit({ kind: 'create' }); }
         _setTail(note, draft, persist);
       };
-      _bindTailDrag(note, e, onMove, onUp, restore);
+      _bindTailDrag(note, e, onMove, onUp, restore, board);
     });
   }
 
-  function _dragHandle(note, which, startEvent, persist, onDragCommit) {
-    const ctx = note._annTailCtx;
-    const tail = ctx?.data?.tail;
-    if (!tail) return;
-    const restore = _tailDragRestore(note);
-    const onMove = (ev) => {
-      const pt = _localPoint(note, ev.clientX, ev.clientY);
+  function _dragHandle(note, which, startEvent, persist, onDragCommit, board) {
+    const original = note._annTailCtx?.data?.tail;
+    if (!original) return;
+    const tail = board ? { ...original } : original;
+    if (board) board.preview = tail;
+    const restore = board?.restore || _tailDragRestore(note);
+    const onMove = (ev, live) => {
+      const pt = _localPoint(live, ev.clientX, ev.clientY);
       if (which === 'start') {
         tail.startX = pt.x;
         tail.startY = pt.y;
@@ -453,14 +523,14 @@ const AnnotationStickyTail = (() => {
         tail.endY = pt.y;
         tail.target = null;
       }
-      _updateDom(note);
+      _updateDom(live, board?.preview);
     };
-    const onUp = (ev) => {
+    const onUp = (ev, note) => {
       if (which === 'end') tail.target = _targetFromPoint(ev.clientX, ev.clientY, note);
       if (onDragCommit) { restore(); onDragCommit({ kind: 'handle', which }); }
       _setTail(note, tail, persist);
     };
-    _bindTailDrag(note, startEvent, onMove, onUp, restore);
+    _bindTailDrag(note, startEvent, onMove, onUp, restore, board);
   }
 
   function _finiteNumber(value, fallback) {
@@ -506,11 +576,12 @@ const AnnotationStickyTail = (() => {
   }
 
   function _refreshTargets() {
+    boardDrag?.refresh();
     tracked.forEach(note => {
       if (!note.isConnected) { tracked.delete(note); return; }
       const ctx = note._annTailCtx;
       const tail = ctx?.data?.tail;
-      if (!tail?.target) return;
+      if (!tail?.target || boardDrag?.data === ctx.data) return;
       const targetEl = _findTarget(tail.target);
       if (!targetEl || !targetEl.isConnected) {
         // ターゲット要素が一時的に DOM に存在しない (ボード再レンダ直後等) 場合があるため、

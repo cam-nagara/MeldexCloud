@@ -298,6 +298,7 @@ function _isNewFormatDb() {
 }
 
 function _dbNormalizePath(path) {
+  if (typeof path === 'string' && !path.includes('\\') && !path.endsWith('/')) return path;
   return String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
 }
 
@@ -705,10 +706,21 @@ function _dbUpdateCellBaseAfterSave(entityPath, propName, candidates) {
 
 function _stampPivotValueEntityPaths(dbPath, pivotData) {
   if (!dbPath || !pivotData?.entities) return pivotData;
-  Object.entries(pivotData.entities).forEach(([entityName, entityData]) => {
+  const entities = pivotData.entities;
+  for (const entityName of Object.keys(entities)) {
+    const entityData = entities[entityName];
+    // 名前・ID・パスだけの行にはまだ競合判定に使えるセルがない。
+    // 値の到着時に通常の処理を通す。先行入力のある行はここでも対象にする。
+    if (entityData?._stub === true) {
+      let hasValues = false;
+      for (const key in entityData) {
+        if (Array.isArray(entityData[key]) && Object.hasOwn(entityData, key)) { hasValues = true; break; }
+      }
+      if (!hasValues) continue;
+    }
     const entryPath = _dbNormalizePath(_entityPath(dbPath, entityName, pivotData));
     const entryId = String(entityData?._id || entityData?.entry_id || '').trim();
-    if (!entryPath || !entityData || typeof entityData !== 'object') return;
+    if (!entryPath || !entityData || typeof entityData !== 'object') continue;
     if (!entityData._dbLoadedCellBases) _dbRecordLoadedCellBases(entityData);
     Object.values(entityData).forEach(values => {
       if (!Array.isArray(values)) return;
@@ -719,7 +731,7 @@ function _stampPivotValueEntityPaths(dbPath, pivotData) {
         }
       });
     });
-  });
+  }
   return pivotData;
 }
 

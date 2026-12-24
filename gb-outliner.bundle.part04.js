@@ -1,3 +1,60 @@
+          clearTimeout(spinnerTimer);
+          delete childrenDiv.dataset.loading;
+          spinner.remove();
+          previewList?.remove();
+        }
+      }
+    } else {
+      toggle.classList.remove('expanded');
+      toggle.dataset.expanded = 'false';
+      childrenDiv.classList.add('collapsed');
+      saveExpandedState(item.path, false);
+      if (parentVirtualContainer) {
+        window.GBOutlinerVirtualRender?.collapseNested(parentVirtualContainer, item.path);
+      }
+      window.GBOutlinerVirtualRender?.syncMountForVisibility(childrenDiv);
+      // 作品フォルダ動的アイコン切替（折畳み時）
+      if (currentIsFolder && !item.display_icon) {
+        const iconEl = row.querySelector('.tree-icon');
+        if (iconEl) {
+          const isWork = isWorkFolder(item.path);
+          iconEl.innerHTML = lucide(isWork ? 'folderDot' : 'folder', 18);
+          _outlinerAppendLinkMark(iconEl, item);
+        }
+      }
+    }
+  });
+
+  // 前回展開されていたら自動展開
+  if (!item._gbVirtualExpansionManaged) _queueSavedOutlinerExpansion(item, toggle);
+
+  // Row click: 選択のみ（メインパネルの切替・展開／折りたたみは行わない。§2.4）
+  row.addEventListener('click', (e) => {
+    try { row.focus({ preventScroll: true }); } catch {}
+    if (e.shiftKey) {
+      window.MeldexVisibleSelection?.beginTree?.({ preserveTreeSelection: true });
+      // Shift+クリック: 範囲選択（開かない）
+      e.preventDefault();
+      treeSelection.rangeTo(div);
+      treeSelection.lastClicked = div;
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      window.MeldexVisibleSelection?.beginTree?.({ preserveTreeSelection: true });
+      // Ctrl+クリック: トグル選択（開かない）
+      treeSelection.toggle(div);
+      treeSelection.lastClicked = div;
+      return;
+    }
+
+    if (e.detail < 2 && e.target.closest('.tree-label') === label && treeSelection.has(div)
+        && window.GBOutlinerActivation?.startRenameForNode(div, label, item)) {
+      e.stopPropagation();
+      return;
+    }
+
+    // 通常クリック: 選択・フォーカス・オプションパネル対象の更新のみ
+    window.MeldexVisibleSelection?.beginTree?.();
     window.GBOutlinerActivation?.selectNodeOnly(div, { focus: false });
 
     // open* 呼び出しが無くなったため、スクロール位置保護（pointerdown起点のガード）を念押し復元
@@ -182,7 +239,7 @@
         _cancelOutlinerDragExpand(row);
         return;
       }
-      e.dataTransfer.dropEffect = link ? 'link' : 'move';
+      e.dataTransfer.dropEffect = link ? 'link' : hint?.operation === 'copy' ? 'copy' : 'move';
       _outlinerMarkDropRow(row, position);
       _scheduleOutlinerDragExpand(row, toggle, position);
       return;
@@ -217,7 +274,7 @@
 
   row.addEventListener('dragleave', (e) => {
     if (e.relatedTarget && row.contains(e.relatedTarget)) return;
-    if (!e.relatedTarget?.closest?.('.tree-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
+    if (!e.relatedTarget?.closest?.('.tree-node-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
     _outlinerClearDropRow(row);
     _cancelOutlinerDragExpand(row);
   });
@@ -416,9 +473,28 @@
       }
       pendingMoves.delete(node);
     };
-    if (crossesFolders) nodes.forEach(node => pendingMoves.set(node, {
-      path: node.dataset.path, parent: node.parentElement, next: node.nextSibling, inert: node.inert,
-    }));
+    // 確定前の行は操作不可にする（失敗時は finishPendingMove が元へ戻す）。
+    const markPendingMove = n => {
+      n.inert = true;
+      n.setAttribute('aria-busy', 'true');
+      if (n._outlinerPendingMoveGuard) return;
+      n._outlinerPendingMoveGuard = true;
+      const guard = event => {
+        if (!n.inert || n.getAttribute('aria-busy') !== 'true') return;
+        if (event.type === 'keydown' && (event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+      };
+      ['click', 'dblclick', 'contextmenu', 'dragstart', 'keydown'].forEach(type => n.addEventListener(type, guard, true));
+    };
+    if (crossesFolders) nodes.forEach(node => {
+      pendingMoves.set(node, {
+        path: node.dataset.path, parent: node.parentElement, next: node.nextSibling, inert: node.inert,
+      });
+      // 処理中の表示は、移動先フォルダの読み込みや保存の往復を待たずに落とした時点で出す。
+      // 以前は移動先が閉じている・未読込だと、その読み込みが終わるまで何も変わらなかった
+      // （2026-12-22 実測: Cloudで初動 100〜109ms＝移動の完了と同時）。
+      markPendingMove(node);
+    });
     // フォルダをまたぐ移動は、保存の往復を待たずに先に移動先へ行を移す（app/AGENTS.md の0.3秒。以前は保存の往復と
     // 読み直しの後に出て0.4秒を超えていた: 2026-11-22 M-014 横断の検査）。移動先が読み込み済みで仮想化していない時だけ。
     // 保存の後の差分の反映（下の _outlinerSyncFoldersOrReload）が、成功・失敗のどちらでも保存先の状態へ揃える。
@@ -454,17 +530,7 @@
           // 確定前の行は操作不可にし、失敗時は元の位置とパスへ戻す。
           const oldPath = pendingMoves.get(n).path || '';
           n.dataset.path = destFolder + '/' + oldPath.slice(oldPath.lastIndexOf('/') + 1);
-          n.inert = true;
-          n.setAttribute('aria-busy', 'true');
-          if (!n._outlinerPendingMoveGuard) {
-            n._outlinerPendingMoveGuard = true;
-            const guard = event => {
-              if (!n.inert || n.getAttribute('aria-busy') !== 'true') return;
-              if (event.type === 'keydown' && (event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)) return;
-              event.preventDefault(); event.stopImmediatePropagation();
-            };
-            ['click', 'dblclick', 'contextmenu', 'dragstart', 'keydown'].forEach(type => n.addEventListener(type, guard, true));
-          }
+          markPendingMove(n);
         });
       };
       if (containerReady()) {
@@ -557,7 +623,7 @@
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
-          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath,
+          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath, originalName: dragData.name,
             name: res.new_name || dragData.name, provider_id: res.provider_id || dragData.provider_id });
           if (res.new_path) {
             // Rebind save targets before any fallible DOM/view callbacks.
@@ -615,6 +681,7 @@
               newPath: movedItem.path,
               currentPath: movedItem.path,
               name: movedItem.name,
+              originalName: movedItem.originalName,
               type: movedItem.type,
               fileId: movedItem.file_id || movedItem.fileId,
               providerId: movedItem.provider_id,
@@ -831,70 +898,3 @@ async function _outlinerFetchChildrenPage(url, isCurrent) {
 
 function _outlinerPreparePagedChildren(record, items) {
   const list = (Array.isArray(items) ? items : [])
-    .filter(child => child && !(typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(child.path)));
-  registerFileTypes(list);
-  _registerOutlinerConflictPaths(list);
-  if (typeof _registerFileIds === 'function') _registerFileIds(list);
-  list.forEach(child => { if (record.item.sourceId && !child.sourceId) child.sourceId = record.item.sourceId; });
-  return list;
-}
-
-async function _outlinerLoadPagedFolderChildren(childrenDiv, item, folderNode, rootPath, apiSort, order, options = {}) {
-  if (window.MeldexRuntimeAdapter?.isDropboxMode?.() || !item?.path) return false;
-  if (globalThis.localStorage?.getItem?.('tree-layout') === 'grid') return false;
-  const base = '/browse-page?path=' + encodeURIComponent(item.path) + '&sort=' + apiSort + '&order=' + order
-    + (rootPath ? '&root=' + encodeURIComponent(rootPath) : '') + '&all_files=true' + (window.MeldexFolderListingPrefs?.browseParam?.() || '');
-  const isCurrent = () => childrenDiv.isConnected;
-  let probe;
-  try { probe = await _outlinerFetchChildrenPage(base + '&limit=1&at=0&form_hierarchy=true' + (options.detail ? '&detail=true' : ''), isCurrent); } catch { return false; }
-  // 最後まで受信済みなら、リンク・フォームを含む同じ一覧を読み直さず通常の描画へ渡す。
-  if (probe?.pending === false && probe.at_end === true && Array.isArray(probe.items)) return { items: probe.items };
-  if (!probe || !(Number(probe.total) > _outlinerPagedChildrenThreshold)) return false;
-  const first = await _outlinerFetchChildrenPage(base + '&limit=' + OUTLINER_PAGED_CHILDREN_PAGE + '&at=0', isCurrent);
-  if (!first) return false;
-  // start = 読み込み済みの範囲の先頭の位置（サーバーの並びでの番号）、fetched = サーバーから受け取った行数
-  // （削除待ちで外した行も数える。次のページの位置の計算に使う）、loaded = ツリーへ足した行数。
-  const record = {
-    childrenDiv, item, rootPath, base, total: Number(first.total) || 0, start: 0, fetched: 0, loaded: 0,
-    lastPath: '', loading: false, failedAt: 0, atEnd: false, signature: String(first.signature || ''),
-  };
-  const items = _outlinerPreparePagedChildren(record, first.items);
-  await _appendOrVirtualizeOutlinerChildren(childrenDiv, items, rootPath, { folderItem: item, folderNode, kind: 'folder' });
-  record.fetched = Array.isArray(first.items) ? first.items.length : 0;
-  record.loaded = items.length;
-  record.lastPath = items.length ? items[items.length - 1].path : '';
-  _outlinerPagedUpdateRecord(record, first);
-  childrenDiv._outlinerPagedRecord = record;
-  _outlinerPagedFolders.forEach(other => { if (other.childrenDiv === childrenDiv) _outlinerPagedFolders.delete(other); });
-  if (!record.atEnd) {
-    _outlinerPagedFolders.add(record);
-    _outlinerBindPagedScroll();
-    _outlinerQueuePagedCheck();
-  }
-  return true;
-}
-
-// 読み込み済みの範囲の後ろに残っている行数
-function _outlinerPagedTailRows(record) {
-  return Math.max(0, record.total - (record.start + record.fetched));
-}
-
-function _outlinerPagedUpdateRecord(record, result) {
-  if (result && Number.isFinite(Number(result.total))) record.total = Number(result.total);
-  record.atEnd = record.start === 0 && _outlinerPagedTailRows(record) === 0;
-  record.childrenDiv.dataset.pagedTotal = String(record.total);
-  record.childrenDiv.dataset.pagedLoaded = String(record.loaded);
-  record.childrenDiv.dataset.pagedStart = String(record.start);
-  _outlinerReservePagedRows(record);
-}
-
-// まだ読み込んでいない続きの分の高さを確保する（スクロールバーが、読み込み済みの分ではなく全体の長さを表す）
-function _outlinerReservePagedRows(record) {
-  window.GBOutlinerVirtualRender?.setPendingRows?.(record.childrenDiv, _outlinerPagedTailRows(record));
-}
-
-function _outlinerBindPagedScroll() {
-  if (_outlinerPagedScrollBound) return;
-  const scroller = document.getElementById('tree-scroll-container');
-  if (!scroller) return;
-  _outlinerPagedScrollBound = true;

@@ -1467,12 +1467,27 @@
     }
     if (!path) return;
     try {
-      await apiPut('/source-folder-local-mappings', { sourceId, localPath: path });
+      const saved = await apiPut('/source-folder-local-mappings', { sourceId, localPath: path });
+      if (saved?.mapping && Object.hasOwn(saved, 'previousMapping') && typeof historyPush === 'function') {
+        const before = saved.previousMapping?.localPath ?? null;
+        const after = saved.mapping.localPath;
+        let expectedMapping = saved.mapping;
+        const restore = async localPath => {
+          const result = await apiPut('/source-folder-local-mappings', {sourceId, localPath, expectedMapping});
+          expectedMapping = result.mapping;
+          await refreshSourceFolderLocation();
+        };
+        if (before !== after) historyPush('ソースフォルダの場所を確認', () => restore(before), () => restore(after), '');
+      }
       if (typeof showStatus === 'function') showStatus('このPCでの場所を確認しました');
     } catch (e) {
       if (typeof showStatus === 'function') showStatus('場所を確認できませんでした: ' + _errorText(e), true);
       return;
     }
+    await refreshSourceFolderLocation();
+  }
+
+  async function refreshSourceFolderLocation() {
     if (typeof loadOutliner === 'function') {
       try { await loadOutliner(); } catch {}
     }

@@ -291,10 +291,14 @@
     // Narrow views keep the compact default until the calendar has its own gap.
     if (next['--cal-event-create-gap']) next['--cal-panel-event-create-gap'] = next['--cal-event-create-gap'];
     if (root.__meldexCalendarStyleVarKeys) {
-      root.__meldexCalendarStyleVarKeys.forEach(key => root.style.removeProperty(key));
+      root.__meldexCalendarStyleVarKeys.forEach(key => {
+        if (!(key in next)) root.style.removeProperty(key);
+      });
     }
     const keys = Object.keys(next);
-    keys.forEach(key => root.style.setProperty(key, next[key]));
+    keys.forEach(key => {
+      if (root.style.getPropertyValue(key) !== String(next[key])) root.style.setProperty(key, next[key]);
+    });
     root.__meldexCalendarStyleVarKeys = keys;
     document.querySelectorAll('.gb-cal-root').forEach(calendar => {
       ['bg', 'fg'].forEach(prop => {
@@ -306,12 +310,18 @@
     // Event colors belong to individual calendars and can be lighter or darker
     // than the application theme. Explicit event text settings still win.
     const eventFg = next['--cal-event-fg'] || document.documentElement.style.getPropertyValue('--cal-event-fg');
-    document.querySelectorAll('.gb-cal-day-event, .gb-cal-shift-cell').forEach(el => {
+    const cards = Array.from(document.querySelectorAll('.gb-cal-day-event, .gb-cal-shift-cell'));
+    const auto = String(eventFg).includes('--cal-event-auto-fg');
+    cards.forEach(el => {
       // Resolve the automatic variable at the card, rather than at :root where
       // inherited custom properties would already have consumed the fallback.
-      if (String(eventFg).includes('--cal-event-auto-fg')) el.style.setProperty('--cal-event-fg', eventFg);
+      if (auto) el.style.setProperty('--cal-event-fg', eventFg);
       else el.style.removeProperty('--cal-event-fg');
-      const rgb = getComputedStyle(el).backgroundColor.match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
+    });
+    // 全カードの背景色をまとめて読み、文字色の書き込みによる再計算を挟まない。
+    const backgrounds = cards.map(el => getComputedStyle(el).backgroundColor);
+    cards.forEach((el, i) => {
+      const rgb = backgrounds[i].match(/^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/);
       if (!rgb || typeof window.MeldexThemeManager?.getAccentTextColor !== 'function') {
         el.style.removeProperty('--cal-event-auto-fg');
         return;

@@ -43,10 +43,16 @@ const MeldexDnD = (() => {
   let nativeFileDrag = null;
   const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
+  const tabCache = new WeakMap();
+  // 受け口への伝播前に必要な判定を登録順で実行し、ブラウザからの通知と形式一覧を共有する。
+  const dragoverListeners = [];
+  function onDragOverCapture(listener) {
+    dragoverListeners.push(listener);
+  }
   const nativeDragoverTypes = new WeakMap();
   const nativeDragoverRoutes = new WeakMap();
-  const indicatorState = { kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
-  const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, width: 0, height: 0, sizeDirty: true, transform: '', frame: 0, event: null };
+  const indicatorState = { epoch: -1, kind: '', label: '', blocked: '', compact: null, labelHidden: null, geometry: '' };
+  const hintState = { text: '', blocked: '', operation: '', x: 0, y: 0, transform: '', frame: 0, event: null };
   // 共通の dragover（キャプチャ）が決めた既定の枠。個別の処理が同じ dragover で枠を出す・隠すと取り消され、
   // 取り消されなければ同じ dragover の最後（window の通知）か次のフレームで出す。
   // こうしないと、画像カードの上で「カード大の既定の枠」→「一覧全体の枠」を毎回書き直していた。
@@ -56,7 +62,7 @@ const MeldexDnD = (() => {
   const surfaceMemo = { element: null, kind: '', epoch: -1, result: null };
 
   function _isFeedbackNode(node) {
-    return !!node && ((dropIndicator && (node === dropIndicator || dropIndicator.contains(node)))
+    return !!node && (node.classList?.contains?.('meldex-drop-ghost') || (dropIndicator && (node === dropIndicator || dropIndicator.contains(node)))
       || (dropHint && (node === dropHint || dropHint.contains(node))));
   }
   function isDragFeedbackMutation(record) {
@@ -143,6 +149,7 @@ const MeldexDnD = (() => {
     layoutEpoch += 1;
     if (active) _observeLayoutDuringDrag();
     else {
+      _stopRenewingSourceOffers();
       if (layoutObserver) layoutObserver.disconnect();
       surfaceMemo.element = null;
       surfaceMemo.result = null;
@@ -160,16 +167,41 @@ const MeldexDnD = (() => {
     rectCache.set(element, { epoch: layoutEpoch, rect });
     return rect;
   }
+  // 並びと中点を、矩形と同じ有効期間だけ保持する。新しい列では印を
+  // 付ける前にまとめて読み、次のタブへ進むたびに再レイアウトしない。
+  function tabDropPosition(strip, clientX) {
+    let targets = dragActive && tabCache.get(strip);
+    if (!targets || targets.epoch !== layoutEpoch || targets.children !== strip.childElementCount) {
+      const tabs = Array.from(strip.querySelectorAll(':scope > .gb-tab'));
+      const centers = tabs.map(tab => {
+        const rect = cachedRect(tab);
+        return rect.left + rect.width / 2;
+      });
+      targets = { tabs, centers, epoch: layoutEpoch, children: strip.childElementCount };
+      if (dragActive) tabCache.set(strip, targets);
+    }
+    const { tabs, centers } = targets;
+    const index = centers.findIndex(center => clientX < center);
+    return { before: tabs[index] || null, last: tabs[tabs.length - 1] || null };
+  }
   // 「今付けている印」だけを外して付け替える。dragover のたびに文書全体を探して外さない。
   function createDropMark() {
     let element = null;
     let classes = [];
     return {
       set(next, className) {
+        if (!element && (!next || !className)) return false;
+        if (next === element && classes.length === 1 && classes[0] === className
+            && element.classList.contains(className)) return false;
         const nextClasses = next && className ? String(className).split(/\s+/).filter(Boolean) : [];
         // 他の処理が印を外していた時は付け直す（classList.contains は読み取りだけでレイアウトを起こさない）
         if (next === element && nextClasses.join(' ') === classes.join(' ')
             && (!element || classes.every(name => element.classList.contains(name)))) return false;
+        if (next === element && classes.length === 1 && nextClasses.length === 1
+            && element.classList.replace?.(classes[0], nextClasses[0])) {
+          classes = nextClasses;
+          return true;
+        }
         if (element && classes.length) {
           const keep = next === element ? nextClasses : [];
           const drop = classes.filter(name => !keep.includes(name));
@@ -178,7 +210,7 @@ const MeldexDnD = (() => {
         const before = next === element ? classes : [];
         element = nextClasses.length ? next : null;
         classes = nextClasses;
-        const add = classes.filter(name => !before.includes(name));
+        const add = classes.filter(name => !before.includes(name) || !element.classList.contains(name));
         if (element && add.length) element.classList.add(...add);
         return true;
       },
@@ -197,6 +229,7 @@ const MeldexDnD = (() => {
   // dragover で決め直して出し直す。実行できない時は理由を出し、別の操作へ黙って切り替えない。
   const DROP_OPERATION_LABELS = Object.freeze({
     move: 'ファイルを移動',
+    copy: 'ファイルをコピー',
     link: 'リンクファイルを作成',
     reorder: '並べ替え',
     'sheet-reference': '元ファイルを参照するトピックを追加',
@@ -208,6 +241,13 @@ const MeldexDnD = (() => {
   function dropOperationLabel(operation) {
     return DROP_OPERATION_LABELS[operation] || '';
   }
+  // 案内だけの変更で子を破棄すると、文書構造を監視するすべての処理が起きる。
+  // 同じテキストノードを同期で更新し、読み上げと表示を同時に切り替える。
+  function _writeFeedbackText(element, text) {
+    const child = element.firstChild;
+    if (child?.nodeType === 3 && !child.nextSibling) child.data = text;
+    else element.textContent = text;
+  }
   function _ensureDropHint() {
     if (dropHint?.isConnected) return dropHint;
     const hint = document.createElement('div');
@@ -218,6 +258,7 @@ const MeldexDnD = (() => {
     hint.setAttribute('aria-live', 'polite');
     (document.body || document.documentElement).appendChild(hint);
     dropHint = hint;
+    hintState.transform = '';
     return hint;
   }
   // decision: { operation, label?, blocked?, reason? }。カーソルの右下に小さく出す。
@@ -228,45 +269,44 @@ const MeldexDnD = (() => {
     if (!text) { hideDropHint(); return null; }
     // 文言・危険色・表示は同期で書く（読み上げと、dispatch 直後に読む既存の検査のため）。変わった時だけ。
     let changed = false;
-    if (hint.textContent !== text) { hint.textContent = text; hintState.sizeDirty = true; changed = true; }
     const blocked = decision.blocked ? '1' : '';
-    if ((hint.dataset.blocked || '') !== blocked) { hint.dataset.blocked = blocked; changed = true; }
     const operation = decision.blocked ? 'blocked' : (decision.operation || '');
-    if ((hint.dataset.operation || '') !== operation) hint.dataset.operation = operation;
+    if (!dragActive || hint.hidden || hintState.text !== text || hintState.blocked !== blocked || hintState.operation !== operation) {
+      if (hint.textContent !== text) { _writeFeedbackText(hint, text); changed = true; }
+      if ((hint.dataset.blocked || '') !== blocked) { hint.dataset.blocked = blocked; changed = true; }
+      if ((hint.dataset.operation || '') !== operation) hint.dataset.operation = operation;
+      hintState.text = text;
+      hintState.blocked = blocked;
+      hintState.operation = operation;
+    }
     hintState.event = event || null;
     hintState.x = Number(event?.clientX) || 0;
     hintState.y = Number(event?.clientY) || 0;
     if (hint.hidden) {
-      // 出す瞬間だけは、前回の大きさ（無ければ目安）で同期に置く。左上に一瞬出さないため。
       hint.hidden = false;
       changed = true;
-      _writeHintTransform(hint, hintState.width || 160, hintState.height || 24);
-    }
-    // 位置（移動の変形）は1フレームに1回だけ書く。大きさは文言が変わった時だけ測る。
-    if (!hintState.frame && typeof requestAnimationFrame === 'function') {
+      _writeHintTransform(hint);
+    } else if (!hintState.frame && typeof requestAnimationFrame === 'function') {
       hintState.frame = requestAnimationFrame(_flushDropHint);
     } else if (typeof requestAnimationFrame !== 'function') _flushDropHint();
     if (changed) _noteFeedback(false, event);
     return text;
   }
-  function _writeHintTransform(hint, width, height) {
-    const left = Math.max(4, Math.min(window.innerWidth - width - 4, hintState.x + 14));
-    const top = Math.max(4, Math.min(window.innerHeight - height - 4, hintState.y + 18));
-    const transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
+  // % は表示自体の寸法。文言を変えた直後も offsetWidth/Height を読まず、
+  // 同じ描画で右端・下端から 4px 内側に収める。
+  function _cursorTransform(x, y) {
+    return 'translate3d(clamp(4px, ' + Math.round(x) + 'px, 100vw - 100% - 4px), '
+      + 'clamp(4px, ' + Math.round(y) + 'px, 100vh - 100% - 4px), 0)';
+  }
+  function _writeHintTransform(hint) {
+    const transform = _cursorTransform(hintState.x + 14, hintState.y + 18);
     if (hintState.transform === transform) return;
     hintState.transform = transform;
     hint.style.transform = transform;
   }
   function _flushDropHint() {
     hintState.frame = 0;
-    const hint = dropHint;
-    if (!hint?.isConnected || hint.hidden) return;
-    if (hintState.sizeDirty) {
-      hintState.width = hint.offsetWidth || 160;
-      hintState.height = hint.offsetHeight || 24;
-      hintState.sizeDirty = false;
-    }
-    _writeHintTransform(hint, hintState.width, hintState.height);
+    if (dropHint?.isConnected && !dropHint.hidden) _writeHintTransform(dropHint);
   }
   function hideDropHint() {
     if (dropHint && !dropHint.hidden) dropHint.hidden = true;
@@ -284,6 +324,8 @@ const MeldexDnD = (() => {
     indicator.appendChild(label);
     (document.body || document.documentElement).appendChild(indicator);
     dropIndicator = indicator;
+    indicatorState.geometry = '';
+    indicatorState.compact = indicatorState.labelHidden = null;
     return indicator;
   }
 
@@ -313,8 +355,16 @@ const MeldexDnD = (() => {
   function showDropIndicator(element, options = {}) {
     // 個別の処理が同じ dragover で枠を出したので、共通の既定の枠は出さない。
     if (!options._default) pendingDefault = null;
-    const target = _dropIndicatorSurface(element) || element;
+    const target = options._resolvedNode ? element : (_dropIndicatorSurface(element) || element);
     if (!target?.getBoundingClientRect || !target.isConnected) return false;
+    const kind = options.kind === 'external' ? 'external' : 'internal';
+    const label = options.label || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
+    const blocked = options.blocked ? '1' : '';
+    // 同じ面のカードを横切っても、枠の位置と案内が変わらなければ表示範囲を計算し直さない。
+    // 矩形と同じ世代を使うので、スクロール・リサイズ・DOM変更時には読み直す。
+    if (dragActive && dropIndicatorTarget === target && dropIndicator?.isConnected && !dropIndicator.hidden
+        && indicatorState.epoch === layoutEpoch && indicatorState.kind === kind
+        && indicatorState.label === label && indicatorState.blocked === blocked) return true;
     const rect = cachedRect(target);
     const left = Math.max(0, rect.left);
     const top = Math.max(0, rect.top);
@@ -322,9 +372,6 @@ const MeldexDnD = (() => {
     const bottom = Math.min(window.innerHeight, rect.bottom);
     if (right - left < 2 || bottom - top < 2) return false;
     const indicator = _ensureDropIndicator();
-    const kind = options.kind === 'external' ? 'external' : 'internal';
-    const label = options.label || (kind === 'external' ? dropOperationLabel('import') : 'ここにドロップ');
-    const blocked = options.blocked ? '1' : '';
     const compact = right - left < 180 || bottom - top < 48;
     const labelHidden = right - left < 82 || bottom - top < 24;
     const geometry = `${left}|${top}|${right - left}|${bottom - top}`;
@@ -334,19 +381,19 @@ const MeldexDnD = (() => {
     if (indicatorState.compact !== compact) { indicator.classList.toggle('is-compact', compact); indicatorState.compact = compact; }
     if (indicatorState.labelHidden !== labelHidden) { indicator.classList.toggle('is-label-hidden', labelHidden); indicatorState.labelHidden = labelHidden; }
     const labelEl = indicator.firstElementChild;
-    if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;
+    if (labelEl && labelEl.textContent !== label) _writeFeedbackText(labelEl, label);
     indicatorState.label = label;
     if ((indicator.dataset.blocked || '') !== blocked) indicator.dataset.blocked = blocked;
     indicatorState.blocked = blocked;
     if (indicatorState.geometry !== geometry) {
       // 枠は専用の層（CSS の will-change）にあり、寸法を変えるのはドロップ先が変わった時だけ
-      Object.assign(indicator.style, {
-        left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
-      });
+      // この要素のインライン指定は矩形だけ。四辺を一度の属性変更で反映する。
+      indicator.style.cssText = `left:${left}px;top:${top}px;width:${right-left}px;height:${bottom-top}px`;
       indicatorState.geometry = geometry;
     }
     if (indicator.hidden) indicator.hidden = false;
     dropIndicatorTarget = target;
+    indicatorState.epoch = layoutEpoch;
     if (targetChanged) _noteFeedback(true, options._event || currentDragEvent);
     return true;
   }
@@ -378,7 +425,9 @@ const MeldexDnD = (() => {
       surfaceMemo.result = _internalDropSurface(element, kind) || null;
     }
     if (surfaceMemo.result) {
-      showDropIndicator(surfaceMemo.result, { kind: 'internal', _default: true, _event: event });
+      // 行からタブ列へ移る時は、案内を隠す書き込みより先に移動先の矩形を読む。
+      showDropIndicator(surfaceMemo.result, { kind: 'internal', _default: true, _event: event, _resolvedNode: kind === 'node' });
+      if (hintState.event !== event) hideDropHint();
       return;
     }
     // 既定では隠す。ただし同じ dragover で個別の処理が出した文字表示は残す（従来の順序と同じ結果）
@@ -410,7 +459,10 @@ const MeldexDnD = (() => {
     const types = _transferTypes(eventOrTransfer);
     if (!types?.length) return '';
     const list = typeof types.includes === 'function' ? types : Array.from(types);
-    return KIND_MIME_ENTRIES.find(([, type]) => list.includes(type))?.[0] || '';
+    for (let i = 0; i < KIND_MIME_ENTRIES.length; i++) {
+      if (list.includes(KIND_MIME_ENTRIES[i][1])) return KIND_MIME_ENTRIES[i][0];
+    }
+    return '';
   }
 
   function _internalDropSurface(element, kind) {
@@ -430,7 +482,104 @@ const MeldexDnD = (() => {
 
   function _installCommonDropIndicator() {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    // ブラウザに共通画像を渡せた時は二重に描かない。OS・別窓からは
+    // dragover 中に公開される種類と件数だけで内容を案内する。
+    // 枠と同じ受け口を含める。ゴーストは内容の案内だけで、受入可否は各面が判定する。
+    const ghostSurfaces = [
+      DROP_INDICATOR_SURFACES, '#outliner-tree', '#body-home', '#folder-view', '.gb-folder-root',
+      '#page-view', '.gb-note-root', '.gb-tool-editor',
+      '[data-bd-role="canvas"]', '.gb-canvas-root', '.gb-tool-board',
+      'input[type="file"]', '[data-e2e-id="entity-attachments-section"]', '.meldex-entity-attachments-section',
+      '.gb-chat-sidebar', '#rp-chat', '#chat-input',
+    ].join(',');
+    let sourceDrag = null;
+    let ghost = null;
+    let ghostTarget = null;
+    let ghostEpoch = -1;
+    let ghostSupported = false;
+    let ghostFrame = 0;
+    let ghostX = 0, ghostY = 0;
+    let ghostTransform = '';
+    let fileCount = 0, itemCount = -1;
+
+    function ghostLabel(event, kind) {
+      const advertised = _transferTypes(event);
+      const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+      if (types.includes('Files')) {
+        const items = event.dataTransfer.items;
+        // 同じ実ドラッグの項目は固定。複数形式の時もファイルだけを一度数える。
+        if (items && (items.length !== itemCount || !event.isTrusted)) {
+          itemCount = items.length;
+          fileCount = types.length === 1 ? itemCount : 0;
+          if (types.length > 1) {
+            for (let i = 0; i < itemCount; i++) if (items[i].kind === 'file') fileCount++;
+          }
+        }
+        return fileCount > 1 ? 'ファイル ' + fileCount + ' 件' : 'ファイル';
+      }
+      if (kind === 'topic' || kind === 'board-nodes' || types.includes(KIND_MIME.topic)) return 'トピック';
+      if (kind === 'node') return '項目';
+      if (types.includes('application/x-gb-tab') || types.includes('application/x-meldex-main-tab-reorder')
+          || types.includes('application/x-meldex-subpanel-tab') || types.includes('application/x-meldex-topic-tab')) return 'タブ';
+      if (types.includes('application/x-meldex-note-media')) return 'メディア';
+      if (types.includes('application/x-meldex-note-blocks')) return 'ブロック';
+      if (types.includes('text/uri-list') || types.includes('text/x-moz-url')) return 'リンク';
+      if (kind === 'text' || types.includes('text/plain') || types.includes('text/html')) return 'テキスト';
+      return '';
+    }
+    function moveGhost() {
+      ghostFrame = 0;
+      if (!ghost || ghost.hidden) return;
+      // 操作案内・OSのドラッグ画像は右下に出る。内容はその上（上端では案内の下）へ。
+      const transform = _cursorTransform(ghostX + 16, ghostY < 48 ? ghostY + 48 : ghostY - 44);
+      if (transform === ghostTransform) return;
+      ghostTransform = transform;
+      ghost.style.transform = transform;
+    }
+    function hideGhost() {
+      if (ghostFrame) cancelAnimationFrame(ghostFrame);
+      ghostFrame = 0;
+      if (ghost && !ghost.hidden) ghost.hidden = true;
+    }
+    function supportsGhost(target) {
+      if (ghostTarget !== target || ghostEpoch !== layoutEpoch) {
+        ghostTarget = target;
+        ghostEpoch = layoutEpoch;
+        ghostSupported = !!target?.closest?.(ghostSurfaces);
+      }
+      return ghostSupported;
+    }
+    function showGhost(event, kind) {
+      if (sourceDrag?.meldexDragImage) return;
+      const label = supportsGhost(event.target) && event.dataTransfer && ghostLabel(event, kind);
+      if (!label) { hideGhost(); return; }
+      ghostX = event.clientX;
+      ghostY = event.clientY;
+      if (!ghost) {
+        ghost = document.createElement('div');
+        ghost.className = 'meldex-drop-ghost';
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.hidden = true;
+        (document.body || document.documentElement).appendChild(ghost);
+      }
+      if (ghost.textContent !== label) _writeFeedbackText(ghost, label);
+      if (ghost.hidden) {
+        ghost.hidden = false;
+        moveGhost();
+      } else if (!ghostFrame && typeof requestAnimationFrame === 'function') {
+        ghostFrame = requestAnimationFrame(moveGhost);
+      } else if (typeof requestAnimationFrame !== 'function') moveGhost();
+    }
     const endDrag = () => {
+      if (ghostFrame) cancelAnimationFrame(ghostFrame);
+      ghostFrame = 0;
+      sourceDrag = ghostTarget = null;
+      hintState.event = null;
+      fileCount = 0;
+      itemCount = -1;
+      ghostTransform = '';
+      ghost?.remove();
+      ghost = null;
       hideDropCaret();
       hideDropIndicator();
       _setDragActive(false);
@@ -438,9 +587,9 @@ const MeldexDnD = (() => {
     };
     document.addEventListener('dragstart', event => {
       // 新しいドラッグ: 矩形の使い回しと「出現アニメーション済み」を捨てる
-      _setDragActive(false);
+      if (dragActive) endDrag();
+      sourceDrag = event;
       _setDragActive(true);
-      hintState.sizeDirty = true;
       queueMicrotask(() => { if (event.defaultPrevented) endDrag(); });
     }, true);
     // 共通の既定の枠は、ここでは決めるだけ。個別の処理が同じ dragover で枠を出す・隠すと取り消される。
@@ -448,15 +597,24 @@ const MeldexDnD = (() => {
       if (!dragActive) _setDragActive(true);
       currentDragEvent = event;
       const kind = _internalDropKind(event);
-      if (!kind) return;
-      pendingDefault = { element: event.target, kind, event };
-      if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
-        pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
+      showGhost(event, kind);
+      if (kind) {
+        pendingDefault = { element: event.target, kind, event };
+        if (!pendingDefaultFrame && typeof requestAnimationFrame === 'function') {
+          pendingDefaultFrame = requestAnimationFrame(() => { pendingDefaultFrame = 0; _applyPendingDefault(); });
+        }
+      }
+      const advertised = _transferTypes(event);
+      const types = Array.isArray(advertised) ? advertised : Array.from(advertised);
+      for (const listener of dragoverListeners) {
+        try { listener(event, types); }
+        catch (error) { window.reportError ? window.reportError(error) : console.error(error); }
       }
     }, true);
     document.addEventListener('scroll', invalidateDropRects, { capture: true, passive: true });
     document.addEventListener('load', invalidateDropRects, true);
     document.addEventListener('dragleave', event => {
+      if (ghost && !supportsGhost(event.relatedTarget)) hideGhost();
       if (!event.relatedTarget && (event.clientX <= 0 || event.clientY <= 0
           || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight)) {
         endDrag();
@@ -587,20 +745,24 @@ const MeldexDnD = (() => {
     return route;
   }
 
+  const placementRoute = Object.freeze({ kind: 'topic-placement', reason: 'placement-surface' });
+  const unsupportedRoute = Object.freeze({ kind: 'unsupported', reason: 'unsupported-target' });
+  const prioritySurfaces = '[data-meldex-drop-route],[contenteditable="true"],textarea[data-meldex-editable],input[data-meldex-editable],.gb-tabbar,.gb-tabbar-add,.gb-subpanel-titlebar,.gb-rail,.gb-dockbar';
   function _readTargetRoute(element) {
     if (!element?.closest) return Object.freeze({ kind: 'unsupported', reason: 'target-missing' });
-    const explicit = element.closest('[data-meldex-drop-route]')?.dataset?.meldexDropRoute;
-    if (explicit === 'node-link') return Object.freeze({ kind: 'node-link', reason: 'explicit-link-target' });
-    if (element.closest('[contenteditable="true"],textarea[data-meldex-editable],input[data-meldex-editable]')) {
-      return Object.freeze({ kind: 'node-link', reason: 'editable-content' });
+    // 通常のカード・ツリーは優先する受け口がないことを一度で判定。
+    // 入れ子なら従来通り、距離によらず明示リンク→編集面→タブの順を守る。
+    if (element.nodeType !== 1 || element.closest(prioritySurfaces)) {
+      const explicit = element.closest('[data-meldex-drop-route]')?.dataset?.meldexDropRoute;
+      if (explicit === 'node-link') return Object.freeze({ kind: 'node-link', reason: 'explicit-link-target' });
+      if (element.closest('[contenteditable="true"],textarea[data-meldex-editable],input[data-meldex-editable]')) {
+        return Object.freeze({ kind: 'node-link', reason: 'editable-content' });
+      }
+      if (element.closest('.gb-tabbar,.gb-tabbar-add,.gb-subpanel-titlebar,.gb-rail,.gb-dockbar')) {
+        return Object.freeze({ kind: 'panel', reason: 'panel-chrome' });
+      }
     }
-    if (element.closest('.gb-tabbar,.gb-tabbar-add,.gb-subpanel-titlebar,.gb-rail,.gb-dockbar')) {
-      return Object.freeze({ kind: 'panel', reason: 'panel-chrome' });
-    }
-    if (element.closest('.tree-node,.gb-pane,.gb-subpanel')) {
-      return Object.freeze({ kind: 'topic-placement', reason: 'placement-surface' });
-    }
-    return Object.freeze({ kind: 'unsupported', reason: 'unsupported-target' });
+    return element.closest('.tree-node,.gb-pane,.gb-subpanel') ? placementRoute : unsupportedRoute;
   }
 
   function _validOffer(offer, senderWindowId) {
@@ -741,6 +903,35 @@ const MeldexDnD = (() => {
     }
   }
 
+  // ドラッグ情報の有効期限（10秒）は、終わったドラッグの使い回しを防ぐためのもの。この画面から始めたドラッグが
+  // 続いている間は、期限を延ばし続ける。延ばさないと、10秒を超えて運んだ項目は落としても何も起きなかった
+  // （長い一覧を自動スクロールで運ぶ時など）。ドラッグが終わると延長を止め、そこから10秒で失効する。
+  const renewingNonces = new Set();
+  let renewTimer = null;
+  function _stopRenewingSourceOffers() {
+    renewingNonces.clear();
+    if (renewTimer) { clearInterval(renewTimer); renewTimer = null; }
+  }
+  function _renewSourceOffers() {
+    if (!dragActive) { _stopRenewingSourceOffers(); return; }
+    const transport = _transport();
+    for (const nonce of renewingNonces) {
+      const offer = sourceOffers.get(nonce);
+      if (!offer) { renewingNonces.delete(nonce); continue; }
+      const renewed = { ...offer, createdAt: _now() };
+      sourceOffers.set(nonce, renewed);
+      _scheduleExpiry(nonce);
+      if (transport) (transport.sendDndOffer || ((value) => transport.send('dnd-offer', value)))({ offer: renewed });
+    }
+    if (!renewingNonces.size) _stopRenewingSourceOffers();
+  }
+  function _keepSourceOfferAlive(nonce) {
+    renewingNonces.add(nonce);
+    if (renewTimer || typeof setInterval !== 'function') return;
+    renewTimer = setInterval(_renewSourceOffers, Math.floor(OFFER_TTL_MS / 3));
+    renewTimer?.unref?.();
+  }
+
   function _scheduleExpiry(nonce) {
     if (typeof setTimeout !== 'function') return;
     const previous = offerExpiryTimers.get(nonce);
@@ -824,6 +1015,7 @@ const MeldexDnD = (() => {
     };
     sourceOffers.set(nonce, offer);
     _scheduleExpiry(nonce);
+    _keepSourceOfferAlive(nonce);
     const mime = KIND_MIME[kind];
     try {
       if (!Array.from(dataTransfer.types || []).includes(mime)) {
@@ -1105,6 +1297,8 @@ const MeldexDnD = (() => {
     const normalized = { name, path, type, sourceSurface: surface || 'main' };
     const payload = { ...normalized, items: [normalized] };
     dataTransfer.setData('application/x-meldex-node', JSON.stringify(payload));
+    // dragover では値が保護される。案内だけに使い、実処理は drop 時の payload で決める。
+    if (surface === 'sheet-image') dataTransfer.setData('application/x-meldex-sheet-attachment', '1');
     dataTransfer.setData('text/plain', path);
     // 受け口は通常の移動／コピーに加えて、Altでリンクを作成できる。
     dataTransfer.effectAllowed = 'all';
@@ -1309,12 +1503,11 @@ const MeldexDnD = (() => {
           ? 'pdf'
           : declared);
     }
-    return _canonicalOpenTarget({
-      type,
-      path,
-      label,
-      state: openState,
-    });
+    // addTab は state、直後の navOpen と履歴再生は最上位の種別を読む。
+    const target = { type, path, label, state: openState };
+    if (type === 'media') target.mediaType = openState.mediaType;
+    if (type === 'timeline' && openState.calendarFile) target.calendarFile = true;
+    return _canonicalOpenTarget(target);
   }
 
   // チャット本文のリンクにはツリーの型メタデータがない。拡張子のない
@@ -1583,7 +1776,7 @@ const MeldexDnD = (() => {
     if (earlyGrants instanceof Map) {
       files.forEach(file => { if (!nativeFileGrants.has(file) && earlyGrants.has(file)) nativeFileGrants.set(file, earlyGrants.get(file)); });
     }
-    if (files.every(file => nativeFileGrants.has(file))) {
+    if (!window.BoardStandaloneFS?.isNativeMode?.() && files.every(file => nativeFileGrants.has(file))) {
       const grants = await Promise.all(files.map(file => nativeFileGrants.get(file)));
       files.forEach(file => { nativeFileGrants.delete(file); earlyGrants?.delete?.(file); });
       if (grants.every(Boolean)) {
@@ -1655,11 +1848,14 @@ const MeldexDnD = (() => {
   return {
     afterDrag,
     finishNodeDrag,
+    isDragFeedbackMutation,
     deferDragMutations,
     setExternalFileTransfer,
     isPanelDnD,
     beginCrossWindowDrag,
     hasDropKind,
+    onDragOverCapture,
+    transferTypes: _transferTypes,
     snapshotDataTransfer,
     resolveDropData,
     resolveTargetRoute,
@@ -1677,7 +1873,12 @@ const MeldexDnD = (() => {
     installFileInputDropTarget,
     showDropIndicator,
     hideDropIndicator,
+    // 伝播を止める受け口も、同じ入力の終了時に共通枠を確定できる。
+    flushDropFeedback(event) {
+      if (pendingDefault?.event === event) _applyPendingDefault();
+    },
     cachedRect,
+    tabDropPosition,
     invalidateDropRects,
     createDropMark,
     showDropHint,

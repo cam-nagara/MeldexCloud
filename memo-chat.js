@@ -49,6 +49,9 @@
     composerTags: [],
     clientId: '',
     sending: false,
+    draftSaveFailed: false,
+    pendingMedia: 0,
+    pendingWrites: 0,
     undo: [],
     redo: [],
     tagCatalog: [],
@@ -87,10 +90,10 @@
     const toast = $('standalone-toast');
     if (!toast || !message) return;
     toast.textContent = String(message);
-    toast.classList.toggle('is-error', !!isError);
-    toast.classList.add('is-visible');
+    toast.classList.toggle('error', !!isError);
+    toast.classList.add('visible');
     clearTimeout(setStatus._timer);
-    setStatus._timer = setTimeout(() => toast.classList.remove('is-visible'), isError ? 6000 : 2600);
+    setStatus._timer = setTimeout(() => toast.classList.remove('visible'), isError ? 6000 : 2600);
   }
 
   // Cloud版・スマホ版はDropboxへ直接読み書きする（memo-chat-cloud.js）。要求の形はパソコン版と同じ。
@@ -113,6 +116,14 @@
       init.body = JSON.stringify(options.body);
     }
     if (options.timeout) init.signal = AbortSignal.timeout(options.timeout);
+    // 開く要求の受け取りは起動時の読み取り。利用者による変更は応答の読み取りまで保護する。
+    if (init.method === 'GET' || path === '/api/memo-chat/open-request/consume') return requestJson(path, init);
+    state.pendingWrites++;
+    try { return await requestJson(path, init); }
+    finally { state.pendingWrites--; }
+  }
+
+  async function requestJson(path, init) {
     const response = await fetch(API_BASE + path, init);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -184,12 +195,14 @@
   }
 
   function blobToDataUrl(blob) {
+    state.pendingMedia++;
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result || ''));
       reader.onerror = () => reject(reader.error || new Error('ファイルを読み込めませんでした'));
+      reader.onabort = () => reject(new Error('読み込みが中断されました'));
       reader.readAsDataURL(blob);
-    });
+    }).finally(() => { state.pendingMedia--; });
   }
 
   function currentRoom() {
@@ -225,11 +238,22 @@
 
   async function switchRoom(roomId, options = {}) {
     if (!roomId) return;
+    // 選択の保存前に送信先を変えると、拒否時に別の会話を表示したままになる。
+    try {
+      localStorage.setItem(ROOM_KEY, roomId);
+    } catch {
+      const message = 'ルームの選択を保存できませんでした。空き容量と保存の許可を確認してください。';
+      if (!state.roomId) throw new Error(message); // 初回は startLoading の再試行を使う。
+      renderRoomSelect(state.roomId);
+      updateRoomMenu();
+      setStatus(message, true);
+      return false;
+    }
     state.roomId = roomId;
-    localStorage.setItem(ROOM_KEY, roomId);
     renderRoomSelect(roomId);
     updateRoomMenu();
     await loadLatest(options);
+    return true;
   }
 
   function showRoomNameDialog({ title, value = '', confirmLabel, save, afterSave }) {
@@ -305,7 +329,10 @@
       },
       async afterSave(room) {
         await loadRooms(room.id);
-        await switchRoom(room.id);
+        if (!await switchRoom(room.id)) {
+          setStatus('ルーム「' + room.name + '」は作成済みですが、選択を保存できませんでした。もう一度選択してください。', true);
+          return;
+        }
         setStatus('ルーム「' + room.name + '」を作成しました');
         // 作成直後に入力欄から発言を書き始められるようにする。
         if (state.mode === 'text') els.mcEditor.focus();
@@ -370,7 +397,15 @@
   // 発言の表示（最新10件 → 上へスクロールで過去を順に読む）
   // ------------------------------------------------------------------------------
 
+  // Only fixed startup stages are exposed to the native release probe.
+  function startupStage(stage) {
+    if (window.MeldexStandaloneNative && !window.__meldexNativeReady) {
+      window.__meldexMemoStartup = stage;
+    }
+  }
+
   async function loadLatest({ around = '' } = {}) {
+    startupStage('messages');
     const serial = ++state.loadSerial;
     els.mcMessages.replaceChildren();
     state.messages = [];
@@ -380,7 +415,9 @@
     try {
       const data = await api('/api/memo-chat/messages?' + query({ room: state.roomId, limit: PAGE_SIZE, around }));
       if (serial !== state.loadSerial) return;
-      state.messages = data.messages || [];
+      if (!Array.isArray(data.messages)) throw new Error('発言一覧を取得できませんでした');
+      startupStage('render');
+      state.messages = data.messages;
       state.hasBefore = !!data.has_before;
       state.hasAfter = !!data.has_after;
       renderAll();
@@ -390,6 +427,9 @@
         scrollToBottom();
       }
       updateJumpLatest();
+      // Only the successful current-room render can release the native deferred layer.
+      startupStage('paint');
+      window.MeldexStandaloneNative?.markReady?.();
     } catch (error) {
       if (serial === state.loadSerial) renderLoadError(error);
     } finally {
@@ -397,7 +437,7 @@
     }
   }
 
-  function renderLoadError(error) {
+  function renderLoadError(error, retryLoad = loadLatest) {
     const box = document.createElement('div');
     box.className = 'mc-empty';
     box.innerHTML = `<p>発言を読み込めませんでした: ${esc(error.message)}</p>`;
@@ -405,7 +445,7 @@
     retry.type = 'button';
     retry.className = 'gb-btn';
     retry.textContent = '再試行';
-    retry.addEventListener('click', () => loadLatest());
+    retry.addEventListener('click', () => retryLoad());
     box.appendChild(retry);
     els.mcMessages.replaceChildren(box);
   }
@@ -469,7 +509,7 @@
     const timeline = els.mcTimeline;
     timeline.scrollTop = timeline.scrollHeight;
     state.pinBottomUntil = Date.now() + 3000;
-    requestAnimationFrame(() => { timeline.scrollTop = timeline.scrollHeight; updateJumpLatest(); });
+    requestAnimationFrame(() => { keepPinnedToBottom(); updateJumpLatest(); });
   }
 
   function keepPinnedToBottom() {
@@ -477,7 +517,11 @@
   }
 
   function scrollToMessage(messageId, { highlight = false } = {}) {
+    // 直前の最下部への移動や、遅れて読み込まれた添付でリンク先から離れないようにする。
+    state.pinBottomUntil = 0;
+    const serial = state.loadSerial;
     requestAnimationFrame(() => {
+      if (serial !== state.loadSerial) return;
       const row = els.mcMessages.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`);
       if (!row) return;
       row.scrollIntoView({ block: 'center' });
@@ -1159,6 +1203,7 @@
     state.recordChunks = [];
     recorder.ondataavailable = event => { if (event.data?.size) state.recordChunks.push(event.data); };
     recorder.onstop = () => {
+      state.pendingMedia--;
       stream.getTracks().forEach(track => track.stop());
       const type = recorder.mimeType || 'audio/webm';
       const blob = new Blob(state.recordChunks, { type });
@@ -1170,6 +1215,7 @@
     };
     state.recorder = recorder;
     recorder.start(1000);
+    state.pendingMedia++; // stop() の後も、onstop で添付に変わるまでは録音を保護する。
     state.recordStart = Date.now();
     clearInterval(state.recordTimer);
     state.recordTimer = setInterval(() => {
@@ -1196,12 +1242,59 @@
       localStorage.setItem(DRAFT_KEY, JSON.stringify({
         html: els.mcEditor.innerHTML, tags: state.composerTags, clientId: state.clientId, roomId: state.roomId,
       }));
-    } catch {}
+      state.draftSaveFailed = false;
+    } catch { state.draftSaveFailed = true; }
+  }
+
+  // 本文とタグだけが下書きに残る。添付と手書きは送信か明示的な取り消しまで閉じない。
+  function installCloseGuard() {
+    const guard = window.MeldexStandaloneCloseGuard;
+    if (cloud || !guard) return;
+    let composing = false;
+    let penPointer = null;
+    els.mcEditor.addEventListener('compositionstart', () => { composing = true; });
+    els.mcEditor.addEventListener('compositionend', () => { composing = false; saveDraft(); });
+    els.mcCanvas.addEventListener('gotpointercapture', event => { penPointer = event.pointerId; });
+    els.mcCanvas.addEventListener('lostpointercapture', event => {
+      if (penPointer === event.pointerId) penPointer = null;
+    });
+
+    function closeReason() {
+      if (state.sending || state.pendingWrites) return '保存が終わるまでお待ちください';
+      if (composing) return '入力中の文字を確定してください';
+      if (state.recorder) return '録音を停止してください';
+      if (state.pendingMedia) return '添付の読み込みが終わるまでお待ちください';
+      if (penPointer !== null || drawing.hasDrawing()) return '手書きを送信するか消してから閉じてください';
+      if (state.attachments.length) return '添付を送信するか外してから閉じてください';
+      if (state.draftSaveFailed) return '下書きを保存できませんでした。内容を控えてから再試行してください';
+      return '';
+    }
+    guard.register({
+      appId: 'memo-chat',
+      getCloseState() {
+        const message = closeReason();
+        return { shouldWarn: !!message, message, failed: state.draftSaveFailed, hasFinalDestination: false };
+      },
+      prepareClose() {
+        if (state.draftSaveFailed) saveDraft();
+        const message = closeReason();
+        if (message) setStatus(message, true);
+        return !message;
+      },
+    });
+  }
+
+  function readDraft() {
+    try {
+      return JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}') || {};
+    } catch {
+      return {};
+    }
   }
 
   function restoreDraft() {
     try {
-      const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
+      const draft = readDraft();
       if (draft.html) els.mcEditor.innerHTML = draft.html;
       if (Array.isArray(draft.tags)) state.composerTags = draft.tags.map(String);
       state.clientId = /^[a-f0-9]{20}$/.test(draft.clientId || '') ? draft.clientId : newClientId();
@@ -1495,15 +1588,47 @@
       }
     });
     const composer = document.querySelector('.mc-composer');
-    composer.addEventListener('dragover', event => {
-      if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
-        event.preventDefault();
-        composer.classList.add('is-drop-target');
-      }
-    });
-    composer.addEventListener('dragleave', () => composer.classList.remove('is-drop-target'));
-    composer.addEventListener('drop', event => {
+    // メモチャットは単独ページでも動く。保護中のファイル名は読まず件数だけを表示する。
+    let dropGhost, ghostFrame = 0, ghostX, ghostY;
+    const moveGhost = () => {
+      ghostFrame = 0;
+      if (!dropGhost) return;
+      const y = ghostY < 48 ? ghostY + 48 : ghostY - 44;
+      dropGhost.style.transform = `translate3d(clamp(4px, ${ghostX + 16}px, 100vw - 100% - 4px), clamp(4px, ${y}px, 100vh - 100% - 4px), 0)`;
+    };
+    const endFileDrag = () => {
+      if (ghostFrame) cancelAnimationFrame(ghostFrame);
+      ghostFrame = 0;
+      dropGhost?.remove();
+      dropGhost = null;
       composer.classList.remove('is-drop-target');
+    };
+    composer.addEventListener('dragover', event => {
+      if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
+      event.preventDefault();
+      ghostX = event.clientX;
+      ghostY = event.clientY;
+      if (dropGhost) {
+        if (!ghostFrame) ghostFrame = requestAnimationFrame(moveGhost);
+        return;
+      }
+      composer.classList.add('is-drop-target');
+      const count = Array.from(event.dataTransfer.items || []).filter(item => item.kind === 'file').length;
+      dropGhost = document.createElement('div');
+      dropGhost.className = 'meldex-drop-ghost';
+      dropGhost.setAttribute('aria-hidden', 'true');
+      dropGhost.textContent = count > 1 ? 'ファイル ' + count + ' 件' : 'ファイル';
+      document.body.appendChild(dropGhost);
+      moveGhost();
+    });
+    composer.addEventListener('dragleave', event => {
+      if (!composer.contains(event.relatedTarget)) endFileDrag();
+    });
+    window.addEventListener('blur', endFileDrag);
+    window.addEventListener('dragend', endFileDrag);
+    window.addEventListener('keydown', event => { if (event.key === 'Escape') endFileDrag(); });
+    composer.addEventListener('drop', event => {
+      endFileDrag();
       if (!event.dataTransfer?.files?.length) return;
       event.preventDefault();
       addFiles(event.dataTransfer.files);
@@ -1565,16 +1690,19 @@
       clearBtn: els.mcClearDrawingBtn,
       onChanged: () => updateHistoryButtons(),
       onHistoryChange: () => updateHistoryButtons(),
-      onStatus: message => setStatus(message),
+      onStatus: setStatus,
     });
   }
 
   async function init() {
+    startupStage('init');
     hydrateIcons();
     restoreDraft();
     createComposerParts();
+    installCloseGuard();
     renderComposerTags();
-    if (window.MeldexSearchField?.create) {
+    function installSearchField() {
+      if (searchField || !window.MeldexSearchField?.create) return;
       searchField = window.MeldexSearchField.create({
         placeholder: '発言を検索',
         e2eId: 'memo-chat-search',
@@ -1582,6 +1710,11 @@
         onEscape: () => toggleSearch(false),
       });
       els.mcSearchFieldHost.appendChild(searchField.element);
+      if (!els.mcSearchPanel.hidden) searchField.focus();
+    }
+    installSearchField();
+    if (!searchField && window.MeldexStandaloneNative) {
+      window.addEventListener('meldex:standalone-native-deferred', installSearchField, { once: true });
     }
     bindEvents();
     setMode('text');
@@ -1607,12 +1740,15 @@
   }
 
   async function startLoading() {
+    startupStage('rooms');
     try {
-      const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
+      const draft = readDraft();
       const roomId = await loadRooms(localStorage.getItem(ROOM_KEY) || draft.roomId || '');
+      if (!roomId) throw new Error('ルームを取得できませんでした');
       await switchRoom(roomId);
     } catch (error) {
-      renderLoadError(error);
+      renderLoadError(error, startLoading);
+      return;
     }
     consumeOpenRequest();
     loadTagCatalog();

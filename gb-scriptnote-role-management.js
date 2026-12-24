@@ -742,7 +742,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (!preview || !appearance) return;
     const emptyCharacter = column.id === '_character' && preview.dataset.rolePreviewKind === 'type';
     const style = this._resolveRoleManagementPreviewStyle(
-      emptyCharacter ? { roleStyle: this._emptyCharacterStyle(appearance) } : appearance, column.id,
+      emptyCharacter ? { roleStyle: GBScriptNoteRoleModel.emptyCharacterStyle(this.doc, appearance) } : appearance, column.id,
     );
     const isGutter = column.id === '_gutter' || column.id === '_gutter2';
     const isCustom = !column.id.startsWith('_');
@@ -806,7 +806,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     preview.type = 'button';
     preview.className = 'sn2-role-style-preview';
     preview.dataset.rolePreviewKind = kind;
-    preview.dataset.rolePreviewId = item?.id || 'none';
+    preview.dataset.rolePreviewId = itemIndex === 'none' ? 'none' : item?.id || 'none';
     preview.dataset.rolePreviewColumn = column.id;
     const suffix = column.id.replace(/^_/, '') || 'column';
     preview.dataset.e2eId = column.id === '_role'
@@ -1146,7 +1146,13 @@ Object.assign(ScriptNoteEditor.prototype, {
       addColumn('sheet-link', 112);
     }
     table.appendChild(colgroup);
-    this._applyRoleManagementColumnWidths(table, kind);
+    // 取り消し直後のフォーカスなどで、描画前の実測より先にレイアウトが走る。
+    // 同じパネルで直前に測った表示幅を初期値にし、列構成・保存幅は今回の値で計算する。
+    // 挿入後の実測とリサイズ追従は幅が同じ場合も行う。
+    const last = this._lastRoleManagementRender;
+    const previous = last?.container === panelContainer && last?.path === (this._path || '')
+      ? last.roleRoot?.querySelector(`table[data-role-management-kind="${kind}"]`) : null;
+    this._applyRoleManagementColumnWidths(table, kind, null, null, previous?._sn2MeasuredWidth);
     const thead = document.createElement('thead');
     const headings = isType
       ? [
@@ -1442,6 +1448,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const MIN_WIDTH = 28;
     const saved = this._roleManagementColumnWidthStore();
     const available = Math.floor(Number.isFinite(availableWidth) ? availableWidth : (table.parentElement?.clientWidth || 0));
+    if (table.isConnected) table._sn2MeasuredWidth = available;
     const cols = [...table.querySelectorAll(':scope > colgroup > col[data-role-col-key]')];
     const pinned = pinnedKey || table.dataset.rolePinnedKey || '';
     let hasFlexible = false;
@@ -1699,7 +1706,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (editable) preview.type = 'text';
     if (editable) preview.readOnly = true;
     preview.dataset.rolePreviewKind = 'type';
-    preview.dataset.rolePreviewId = type?.id || 'none';
+    preview.dataset.rolePreviewId = editable ? type?.id || 'none' : 'none';
     preview.dataset.rolePreviewColumn = '_role';
     preview.dataset.e2eId = `scriptnote-type-name-${itemIndex}`;
     preview.setAttribute('aria-label', editable ? 'タイプ名' : 'タイプ名: （なし）');
@@ -1754,7 +1761,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const noneType = typeof ensureScriptNoteNoneType === 'function'
       ? ensureScriptNoteNoneType(this.doc.editor)
       : (this.doc.editor.noneType = this.doc.editor.noneType || { isRoleNone: true, name: '' });
-    noneType.id = 'none';
+    // 固定の表示用 ID は行と見本の DOM だけに置く。描画で履歴や保存内容を変更しない。
     noneType.isRoleNone = true;
     noneType.name = '';
 
@@ -2201,15 +2208,6 @@ Object.assign(ScriptNoteEditor.prototype, {
     return row;
   },
 
-  _emptyCharacterStyle(type) {
-    const none = this.doc.editor?.noneCharacter;
-    return {
-      ...(none?.nameColor ? { textColor: none.nameColor } : {}),
-      ...none?.roleStyle,
-      ...type?.customStyles?._character,
-    };
-  },
-
   _styleDefaultButton(kind, colId, readStyle) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -2312,6 +2310,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       this._refreshRoleManagementPreviews(panelContainer);
     };
     openFormatPopup(anchorEl, {
+      deferFontCatalog: true,
       values,
       fields: [
         'textColor', 'fontSize', 'fontFamily', 'bold', 'italic',

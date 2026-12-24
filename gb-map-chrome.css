@@ -11,7 +11,11 @@
 .gb-map-brush{display:flex;align-items:center;gap:8px;font-size:12px;white-space:nowrap}
 .gb-map-color-button{color:var(--map-color)!important}
 .gb-map-app .gb-map-sidebar{position:absolute;inset:8px auto 8px 8px;width:260px;max-width:calc(100% - 16px);z-index:801;padding:0;border:1px solid var(--ui-border-strong);border-radius:var(--ui-radius-md,4px);background:var(--ui-popup-bg,var(--bg));box-shadow:var(--ui-shadow-lg);display:flex;flex-direction:column;overflow:hidden}
-.gb-map-sidebar .gb-tabbar{flex-shrink:0;display:flex;align-items:center}.gb-map-sidebar .gb-tabbar>.tb-icon-btn{margin-left:auto}
+.gb-map-navigator-header{display:flex;flex-shrink:0;align-items:center}
+.gb-map-navigator-header>.gb-tabbar{display:flex;align-items:center;min-width:0;flex:1}
+.gb-map-navigator-header>.gb-mobile-tab-dropdown{min-width:0;flex:1}
+.gb-map-navigator-header>.tb-icon-btn{margin-left:auto;flex:none}
+@media(max-width:640px){.gb-map-navigator-header>.tb-icon-btn{min-width:44px;min-height:var(--ui-h-touch, 44px)}}
 .gb-map-navigator-page{min-height:0;overflow:auto;padding:12px}.gb-map-navigator-page>input,.gb-map-navigator-page>select{width:100%;box-sizing:border-box;margin-bottom:8px}
 .gb-map-options{color:var(--ui-fg,var(--fg));font-size:13px;padding:12px;box-sizing:border-box;min-width:0}
 .gb-map-options [hidden]{display:none!important}.gb-map-options h3{font-size:13px;margin:0 0 12px}.gb-map-options h4{font-size:12px;margin:16px 0 8px}

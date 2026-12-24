@@ -927,9 +927,20 @@
 
     async _rpc(route, body, location) {
       const freshMissingCheck = !!location?.freshMissingCheck;
+      const directFolderRead = !!location?.directFolderRead;
       // Skip only the parent-list cache hint for strict reads. Server access
       // and the caller's identity/revision checks still run on the real reply.
-      const skipMissingGuard = !!location?.skipMissingGuard;
+      let skipMissingGuard = !!location?.skipMissingGuard;
+      // ホームを同じ保管庫で確認済みなら、直後の保管庫一覧・メタデータの
+      // ためにアカウント直下を再度一覧しない。対象の RPC は必ず行う。
+      if (!skipMissingGuard && !freshMissingCheck && (route === 'files/list_folder' || route === 'files/get_metadata')
+          && body?.path && body.path === this.getVaultPath()) {
+        const home = this._metaCheckedAt.get('MeldexHome');
+        skipMissingGuard = !!home && Date.now() - home.at < 30000
+          && this._metaCache.get('MeldexHome')?.['.tag'] === 'folder'
+          && home.location === JSON.stringify(this._dropboxLocation('MeldexHome'))
+          && location?.namespaceKind === this._dropboxLocation('').namespaceKind;
+      }
       const queue = _queueOptions(location);
       if (location && _auth()?.resolveFileLocation) {
         await _auth().getCurrentAccount(false);
@@ -962,6 +973,7 @@
         namespaceKind: location?.namespaceKind || 'home',
         checkMissing: !skipMissingGuard && (route === 'files/list_folder' || route === 'files/get_metadata'),
         freshMissingCheck,
+        directFolderRead,
         ...queue,
       });
     }
@@ -1011,7 +1023,7 @@
 
     _findCachedMeta(relativePath) {
       const normalized = _normalizeRelativePath(relativePath);
-      if (this._metaCache.has(normalized)) return { hit: true, meta: this._metaCache.get(normalized) };
+      if (this._metaCache.has(normalized)) return { hit: true, meta: this._metaCache.get(normalized), key: normalized };
       const targetLoc = this._locationCacheKey(normalized);
       if (!targetLoc) return { hit: false, meta: undefined };
       const registry = _sourceRegistry();
@@ -1020,7 +1032,7 @@
         const source = registry?.parseSourcePath?.(path);
         return source ? path.split('/').slice(0, 2).join('/') : '';
       }, _auth()?.fileLocationScope?.() || '');
-      return known === undefined ? { hit: false, meta: undefined } : { hit: true, meta: this._metaCache.get(known) };
+      return known === undefined ? { hit: false, meta: undefined } : { hit: true, meta: this._metaCache.get(known), key: known };
     }
 
     // M-026: 通信せずに分かる範囲の番号とパス（一覧・照会・保存の応答で覚えたもの）。分からなければ空。
@@ -1768,7 +1780,7 @@
       const rawRef = String(relativePath || '').trim();
       const isDirectIdOrRev = /^(?:id:|rev:)/i.test(rawRef);
       const normalized = isDirectIdOrRev ? rawRef : _normalizeRelativePath(relativePath);
-      if (!isDirectIdOrRev) {
+      if (!isDirectIdOrRev && !options?.bypassMetaCache) {
         const cached = this._findCachedMeta(normalized);
         if (cached.hit) return cached.meta;
       }
@@ -1780,12 +1792,29 @@
           path: location.path,
           include_deleted: false,
           include_has_explicit_shared_members: false,
-        }, { ...location, skipMissingGuard: Boolean(options?.skipMissingGuard || isDirectIdOrRev), ..._queueOptions(options) });
+        }, {
+          ...location,
+          // 既定ホームは保管庫直下。存在確認は保管庫の一覧と対象自身の
+          // メタデータで行い、アカウント直下からの再帰的な一覧取得を省く。
+          directFolderRead: normalized === 'MeldexHome',
+          skipMissingGuard: Boolean(options?.skipMissingGuard || isDirectIdOrRev),
+          ..._queueOptions(options),
+        });
         if (!isDirectIdOrRev) this._rememberMeta(normalized, payload);
         return payload;
       } catch (err) {
         if (/not_found/i.test(err?.message || '')) {
-          if (!isDirectIdOrRev) this._rememberMeta(normalized, null);
+          if (!isDirectIdOrRev) {
+            // 取り直しで「無い」と分かった時は、同じ場所を別の表記で覚えた古い控えも捨てる。
+            if (options?.bypassMetaCache) {
+              for (let guard = 0; guard < 8; guard += 1) {
+                const stale = this._findCachedMeta(normalized);
+                if (!stale.hit || !stale.meta || typeof stale.key !== 'string') break;
+                this._forgetMeta(stale.key);
+              }
+            }
+            this._rememberMeta(normalized, null);
+          }
           return null;
         }
         throw err;
@@ -1795,7 +1824,9 @@
     async refreshMetadata(relativePath, options = {}) {
       const normalized = _normalizeRelativePath(relativePath);
       this._forgetMeta(normalized);
-      return this.getMetadata(normalized, options);
+      // 同じ場所を別の表記（保管庫からの表記とホームからの表記など）で覚えた控えが残っていても、
+      // 取り直しは控えで答えず、必ず保存先へ問い合わせる。
+      return this.getMetadata(normalized, { ...options, bypassMetaCache: true });
     }
 
     async resolveFileIdentity(id, pathHint, { kind = '' } = {}) {
@@ -2138,7 +2169,10 @@
           return [];
         }
         return [{ path, size: entry.size, providerId: entry.id, revision: entry.rev,
-          modified: entry.server_modified || entry.client_modified || '', cacheScope: key, isCurrent }];
+          modified: entry.server_modified || entry.client_modified || '', cacheScope: key, isCurrent,
+          downloadBlocked: entry.is_downloadable === false,
+          restricted: !!(entry.sharing_info || entry.file_lock_info),
+          contentHash: entry.content_hash }];
       });
       if (fromCursor === undefined) return rows;
       return { rows, deletedPaths, scope: key, cursor: snapshot.cursor, isCurrent, continued: entries === snapshot.delta };
@@ -2410,6 +2444,10 @@
               snapshot.entries.length <= folderSnapshotEntryLimit ? snapshot : null,
               () => isCurrent() && cacheGeneration === this._listCacheGeneration);
           }
+        } else {
+          // 取得中に別の書き込みが重なり、この一覧は控えへ入れない。画面へは返すので、そのフォルダの
+          // 古い「ある・ない」の控えは捨てる（残すと、いま見えている項目を開いた時に「無い」と誤判定する）。
+          void _auth()?.forgetReadFolderEntries?.(location.path, location);
         }
         return entries;
       })();

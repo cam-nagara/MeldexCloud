@@ -76,6 +76,9 @@
   }
 
   function _scheduleSelectionOpen(event) {
+    // 境界のドラッグでチャットの選択は始まらない。選択そのものの変化は
+    // selectionchange に任せ、幅変更直後に Selection を同期取得しない。
+    if (event?.target?.closest?.('.gb-split-handle')) return;
     _rememberRichInputSelection();
     clearTimeout(_timer);
     _timer = setTimeout(() => {

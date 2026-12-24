@@ -76,6 +76,50 @@
     return { created, entries: createdEntries };
   }
 
+  function _pmCloudIsConflictCopyEntry(entry) {
+    const name = String(entry?.name || entry?.path || '').replace(/\\/g, '/').split('/').pop();
+    return /(?:競合コピー|conflicted copy)/i.test(name);
+  }
+
+  // 作成の途中でできた競合コピーの片付けが失敗して残った場合に、次の作成で片付ける。
+  // 消すのは、同じ作成キーの元のタスクがちょうど1件あり、内容が1文字も違わない競合コピーだけ。
+  // 内容が違うもの、元のタスクが特定できないものは消さず、作成を断って利用者に確認を求める
+  // （黙って進めると、同じタスクが2つ並んだまま気づけない）。競合コピーが無ければ追加の通信は0回。
+  async function _pmCloudCleanupIdenticalTaskConflictCopies(provider, entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!list.some(_pmCloudIsConflictCopyEntry)) return list;
+    const byKey = new Map();
+    list.forEach(entry => {
+      const key = _pmCloudPropValue(entry.frontmatter, '作成キー');
+      if (!key) return;
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(entry);
+    });
+    const removed = new Set();
+    let unresolved = 0;
+    for (const group of byKey.values()) {
+      const copies = group.filter(_pmCloudIsConflictCopyEntry);
+      if (!copies.length) continue;
+      const originals = group.filter(entry => !_pmCloudIsConflictCopyEntry(entry));
+      if (originals.length !== 1) {
+        if (group.length > 1) unresolved += copies.length;
+        continue;
+      }
+      const originalText = await provider.readText(originals[0].path);
+      for (const copy of copies) {
+        const copyText = await provider.readText(copy.path);
+        if (copyText !== originalText) { unresolved += 1; continue; }
+        if (typeof provider?.deletePath !== 'function') throw new Error(`同一内容の競合コピーを削除できません: ${copy.path}`);
+        await provider.deletePath(copy.path);
+        removed.add(copy.path);
+      }
+    }
+    if (unresolved) {
+      throw new Error(`タスクリストに内容を自動統合できない行が${unresolved}件あります。競合コピーと、タスクリストの同じ作成キーを確認してください`);
+    }
+    return removed.size ? list.filter(entry => !removed.has(entry.path)) : list;
+  }
+
   async function _pmCloudTaskConflictExists(provider, internals, taskSheet, row, key) {
     const props = _pmTaskRowProps(row);
     const safeName = _pmSafeName(_pmTaskRowEntryName(row));

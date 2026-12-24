@@ -159,7 +159,12 @@ function _dbRunVirtualRowRenderer(ctx, config) {
   tbody.insertBefore(topSpacer, anchor);
   tbody.insertBefore(bottomSpacer, anchor);
 
-  const rowHeight = _dbVirtualEstimateRowHeight(config);
+  const largeGrid = rowTasks.length * ((config.visibleProps?.length || 0) + 1) >= DB_VIRTUAL_CELL_TASK_THRESHOLD;
+  // 画像列ではセル数が少なくても画像の生成と段の測定が重い。初回の
+  // 表示窓は大表と同じく実際の表示行と両端の余裕から始める。
+  const imageGrid = config.visibleProps?.some(name => config.propTypes?.[name]?.type === 'image');
+  const initialHeight = _dbVirtualEstimateRowHeight(config);
+  let rowHeight = initialHeight;
   // Store measured height deltas in a Fenwick tree: prefix offsets and updates
   // stay logarithmic even when a sheet has many rows and wrapped image cells.
   const measuredHeights = new Map();
@@ -218,12 +223,15 @@ function _dbRunVirtualRowRenderer(ctx, config) {
   ctx._dbVirtualRows = vState;
   if (table) table._dbVirtualRows = vState;
 
-  const renderVisibleRows = (force = false, remeasure = false) => {
+  const renderVisibleRows = (force = false, remeasure = false, append = false) => {
     if (vState.disposed) return;
     if (renderToken && ctx._renderToken !== renderToken) return;
     if (ctx.destroyed || bottomSpacer.parentNode !== tbody) return;
     const viewportHeight = Math.max(240, scroller.clientHeight || window.innerHeight || 600);
     const scrollTop = scroller.scrollTop || 0;
+    // 末尾までスクロールした直後は、未測定の行が折り返して高くなっても
+    // 最後の行を表示し続ける。途中を読んでいるときは先頭行を基準にする。
+    const atBottom = scrollTop > 0 && scroller.scrollHeight - scroller.clientHeight - scrollTop <= 1;
     const anchorIndex = indexAtOffset(scrollTop);
     const anchorOffset = scrollTop - offsetFor(anchorIndex);
     // 前後の余分の行数は、表示中の行の平均の高さから約900px分にする（3〜24行）。
@@ -234,28 +242,68 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     // 行の差し込み・取り外しの直後は、残した行を新しい位置（carryRows）で持っている。
     const carryRows = vState.carryRows;
     vState.carryRows = null;
-    if (carryRows) {
-      carryRows.forEach((row, index) => {
-        const height = measuredHeights.get(index);
-        if (height) { measuredSum += height; measuredCount += 1; }
-      });
-    }
-    vState.renderedRows.forEach((row, offset) => {
-      const height = measuredHeights.get(vState.start + offset);
+    // 基準と同じ高さの行は差分木に記録されない。実測で基準を決めた表では、
+    // 追加した短い行だけが平均に残り、削除のたびに表示窓が広がるのを防ぐ。
+    const countHeight = index => {
+      const height = measuredHeights.get(index) || (rowHeight !== initialHeight ? rowHeight : 0);
       if (height) { measuredSum += height; measuredCount += 1; }
-    });
+    };
+    carryRows?.forEach((row, index) => countHeight(index));
+    vState.renderedRows.forEach((row, offset) => countHeight(vState.start + offset));
     const averageHeight = measuredCount ? measuredSum / measuredCount : rowHeight;
-    const overscan = Math.max(DB_VIRTUAL_MIN_OVERSCAN_ROWS,
+    // 画面外まで一度に移ったときは、遠くの行の作成・実測を避ける。
+    const jumped = vState.start >= 0 && (anchorIndex >= vState.end || anchorIndex < vState.start);
+    // 遠くへ移った直後の窓を複数の描画に分けた、その続き（下の jumpSlice を参照）。
+    const continued = vState.jumpSlice === true;
+    vState.jumpSlice = false;
+    // 最初の数行を出した直後の、残りの行を埋める描画（とその続き）。
+    const filling = vState.fillSlice === true;
+    vState.fillSlice = false;
+    // ResizeObserver の追測だけで移動直後の窓を再び広げない。
+    // 行を外した直後の scrollTop は、ブラウザが残りの高さに合わせて補正する。
+    // その1行分の移動で大きな表の余白を一斉に作り直さない。
+    const keptAnchor = largeGrid && carryRows?.has(anchorIndex);
+    // 末尾への追従で表示位置が下がっても、最後まで描画済みなら同じ窓で足りる。
+    // 追加した短い行の実測後に、入力中の行より上へ余白の行を挿し直さない。
+    const keepTail = largeGrid && vState.narrow && vState.end === rowTasks.length
+      && !jumped;
+    // 矢印で表示位置が1行進むたびに、画面外の余白を一気に作り直さない。
+    // 表示に必要な範囲は引き続き毎回、実測した行高とスクロール位置から求める。
+    const singleStep = largeGrid && Math.abs(anchorIndex - vState.anchorIndex) === 1;
+    const narrow = jumped || ((largeGrid || imageGrid) && vState.start < 0 && !carryRows)
+      || (vState.narrow && (anchorIndex === vState.anchorIndex || singleStep || keptAnchor || keepTail));
+    vState.narrow = narrow;
+    vState.anchorIndex = anchorIndex;
+    // 先頭で実測した均一な大表では、遠くへ移動した直後は上下の部分行だけ余分に描く。
+    const margin = largeGrid && rowHeight !== initialHeight ? 1 : DB_VIRTUAL_MIN_OVERSCAN_ROWS;
+    const normalMargin = Math.max(DB_VIRTUAL_MIN_OVERSCAN_ROWS,
       Math.min(DB_VIRTUAL_ROW_OVERSCAN, Math.ceil(DB_VIRTUAL_OVERSCAN_PX / Math.max(1, averageHeight))));
-    const first = Math.max(0, anchorIndex - overscan);
+    const overscan = narrow ? margin : normalMargin;
+    // 手前に残っている行は通常の余白の範囲で保持する。戻ってすぐ編集でき、
+    // 先頭に戻る時も、まだ作っていない行まで余分に作らずに済む。
+    const previousFirst = carryRows?.keys().next().value ?? vState.start;
+    const retain = largeGrid && narrow && !jumped && previousFirst >= 0;
+    const first = append ? rowTasks.length - 1
+      : keepTail ? vState.start : retain
+      ? Math.max(0, anchorIndex - normalMargin, Math.min(previousFirst, anchorIndex - overscan))
+      : Math.max(0, anchorIndex - overscan);
+    // 大きい表の先頭では上側に存在しない余白を下側へ足さない。
+    const before = largeGrid || imageGrid ? anchorIndex - first : overscan;
     const visibleCount = Math.min(
       DB_VIRTUAL_MAX_RENDERED_TASKS,
       Math.max(Math.ceil(viewportHeight / Math.max(rowHeight, averageHeight)),
-        indexAtOffset(scrollTop + viewportHeight - 1) - anchorIndex + 1) + overscan * 2,
+        indexAtOffset(scrollTop + viewportHeight - 1) - anchorIndex + 1) + before + overscan,
     );
-    const last = Math.min(rowTasks.length, first + visibleCount);
+    let last = append ? rowTasks.length : keepTail ? vState.end : Math.min(rowTasks.length, first + visibleCount);
+    const sampleTop = largeGrid && !carryRows && vState.start < 0 && scrollTop === 0 && !config.groupByProp
+      && vState.rowResizeObserver && !config.visibleProps?.some(p => config.propTypes?.[p]?.type === 'image');
+    // 初回だけ推定行高の上限で窓を作る。4行目での同期レイアウトを避け、
+    // 一括実測後に低い行で表示範囲が不足した場合は次の描画で補う。
+    if (sampleTop) last = Math.min(last, Math.ceil(viewportHeight / (initialHeight * 2)) + 1);
     if (!carryRows && !force && !remeasure && first === vState.start && last === vState.end) return;
 
+    // 選択中のセルの行を取り外す前に、そのセルがキー入力を受けているかを控える（描画の後で受け手を保つ）。
+    const selectionHeldFocus = typeof _dbActiveCellHoldsFocus === 'function' && _dbActiveCellHoldsFocus(table);
     const previousRows = new Map();
     if (carryRows) {
       carryRows.forEach((row, index) => {
@@ -284,35 +332,100 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     // blurs it even when the same row DOM is inserted again immediately.
     let cursor = topSpacer.nextSibling || bottomSpacer;
     const unhydratedVisibleNames = [];
-    for (let i = first; i < last; i++) {
-      const task = rowTasks[i];
-      if (task?.kind === 'entity' && task.entityName && ctx.pivotData?.entities?.[task.entityName]?._stub === true) {
-        unhydratedVisibleNames.push(task.entityName);
+    const rowOptions = config.entityRowOpts;
+    const path = rowOptions?.dbPath;
+    const renderConfig = path ? { ...config, entityRowOpts: { ...rowOptions,
+      conditionalColors: typeof getConditionalColors === 'function' ? getConditionalColors(path, { ctx }) : undefined,
+    } } : config;
+    const fragment = !previousRows.size && typeof document.createDocumentFragment === 'function'
+      ? document.createDocumentFragment() : null;
+    // 最初の窓の作成が長引く時は、現在の行までを確定して同じ描画予約で続ける。
+    // 大きな表で遠くへ移った時も同じ。見えている十数行（1行に百数十要素）を1回で作ると、
+    // 行の組み立てとスタイルの計算で70〜120msかかり、描画が1フレーム100msを超える。
+    // 初回表示で最初の数行を出した後、残りの行を埋める時も同じ（1回で作ると63〜128msかかる回がある）。
+    const jumpSlice = largeGrid && (jumped || continued || filling) && !append && !carryRows && !force
+      && (!remeasure || filling);
+    const sliceEnd = sampleTop || jumpSlice ? performance.now() + 16 : Infinity;
+    const renderRows = () => {
+      for (let i = first; i < last; i++) {
+        const task = rowTasks[i];
+        if (task?.kind === 'entity' && task.entityName && ctx.pivotData?.entities?.[task.entityName]?._stub === true) {
+          unhydratedVisibleNames.push(task.entityName);
+        }
+        const row = previousRows.get(i) || _dbRenderVirtualTask(task, renderConfig);
+        // 区切って差し込む間は見せない（途中の行だけが並んだ状態を見せない）。出そろった描画でまとめて見せる。
+        if (jumpSlice && !row.classList.contains('db-virtual-row-pending')) {
+          row.classList.add('db-virtual-row-pending');
+          (vState.pendingRows || (vState.pendingRows = [])).push(row);
+        }
+        vState.renderedRows.push(row);
+        if (fragment) fragment.appendChild(row);
+        else if (row !== cursor) tbody.insertBefore(row, cursor);
+        cursor = row.nextSibling || bottomSpacer;
+        vState.rowIndexes.set(row, i);
+        vState.rowResizeObserver?.observe(row);
+        if ((sampleTop || jumpSlice) && i + 1 < last && performance.now() >= sliceEnd) {
+          last = i + 1;
+          if (jumpSlice) { vState.jumpSlice = true; vState.fillSlice = filling; }
+          else vState.fillSlice = true;
+          if (remeasure) vState.measureNextRender = true;
+          _dbSetVirtualSpacerHeight(bottomSpacer, offsetFor(rowTasks.length) - offsetFor(last));
+          requestRender();
+          break;
+        }
       }
-      const row = previousRows.get(i) || _dbRenderVirtualTask(task, config);
-      vState.renderedRows.push(row);
-      if (row !== cursor) tbody.insertBefore(row, cursor);
-      cursor = row.nextSibling || bottomSpacer;
-      vState.rowIndexes.set(row, i);
-      vState.rowResizeObserver?.observe(row);
+    };
+    if (path && typeof _withSheetRowStatus === 'function') _withSheetRowStatus(path, renderRows);
+    else renderRows();
+    if (!vState.jumpSlice && vState.pendingRows) {
+      for (const row of vState.pendingRows) row.classList.remove('db-virtual-row-pending');
+      vState.pendingRows = null;
     }
+    if (fragment) tbody.insertBefore(fragment, bottomSpacer);
     if (unhydratedVisibleNames.length && typeof window._dbRequestPivotWindowHydration === 'function') {
       window._dbRequestPivotWindowHydration(ctx, config.dbPath || ctx.dbPath, unhydratedVisibleNames);
     }
     let heightsChanged = false;
-    vState.renderedRows.forEach((row, offset) => {
-      if (measureRow(first + offset, row)) heightsChanged = true;
-    });
+    // 大きなジャンプ中は新規行の計測をブラウザのレイアウト後にまとめる。
+    // 高さが推定値と異なるときは既存の ResizeObserver が追測を要求する。
+    // 移動前の行に対する追測要求で、新しい窓のレイアウトまで同期確定しない。
+    // 埋めている途中（区切った回）は測らず、出そろった回でまとめて測る。
+    const fillCut = filling && vState.jumpSlice;
+    const measureRetained = remeasure && (!largeGrid || previousRows.size > 0) && !fillCut;
+    if ((filling ? !fillCut : (!jumped && !continued)) || !vState.rowResizeObserver || measureRetained || force) {
+      // 初回の先頭窓が均一なときだけ、未測定行の推定を実測値に合わせる。
+      // 差分木へ最初の高さを登録する前に決め、後のスクロールで基準を動かさない。
+      if (sampleTop) {
+        const firstHeight = vState.renderedRows[0]?.offsetHeight;
+        if (firstHeight > rowHeight && vState.renderedRows.every(row => row.offsetHeight === firstHeight)) {
+          // 先頭だけが長文でも、未測定部分の高さを過大に見積もらない。
+          rowHeight = Math.min(firstHeight, rowHeight * 2);
+          vState.rowHeight = rowHeight;
+          heightsChanged = true;
+        }
+      }
+      vState.renderedRows.forEach((row, offset) => {
+        if (measureRow(first + offset, row)) heightsChanged = true;
+      });
+      if (sampleTop && last < rowTasks.length && offsetFor(last) < viewportHeight) {
+        vState.fillSlice = true;
+        requestRender();
+      }
+    }
     if (heightsChanged) {
       _dbSetVirtualSpacerHeight(topSpacer, offsetFor(first));
       _dbSetVirtualSpacerHeight(bottomSpacer, offsetFor(rowTasks.length) - offsetFor(last));
-      scroller.scrollTop = Math.max(0, offsetFor(anchorIndex) + anchorOffset);
+      if (!atBottom || last !== rowTasks.length) scroller.scrollTop = Math.max(0, offsetFor(anchorIndex) + anchorOffset);
+    }
+    if (atBottom && last === rowTasks.length && (heightsChanged || jumped || continued)) {
+      scroller.scrollTop = scroller.scrollHeight;
     }
     vState.start = first;
     vState.end = last;
     ctx._renderDoneRows = Math.max(0, last - first);
     ctx._renderInProgress = false;
     _dbApplyVirtualPendingCell(vState);
+    if (typeof _dbKeepActiveCellAcrossVirtualRender === 'function') _dbKeepActiveCellAcrossVirtualRender(table, selectionHeldFocus);
     _dbVirtualAfterVisibleRows(ctx, renderToken);
 
     if (!vState.logged && typeof _logPerfEvent === 'function') {
@@ -364,8 +477,15 @@ function _dbRunVirtualRowRenderer(ctx, config) {
       const index = mapIndex(oldIndex);
       if (index >= 0) nextHeights.push([index, height]);
     });
-    for (let i = removedIndexes.length - 1; i >= 0; i--) rowTasks.splice(removedIndexes[i], 1);
-    insertions.forEach(item => rowTasks.splice(item.index, 0, item.task));
+    // グループ化のない表だけがここへ来る。表示順とタスクを同じ位置で更新する。
+    for (let i = removedIndexes.length - 1; i >= 0; i--) {
+      rowTasks.splice(removedIndexes[i], 1);
+      vState.entityNames.splice(removedIndexes[i], 1);
+    }
+    insertions.forEach(item => {
+      rowTasks.splice(item.index, 0, item.task);
+      vState.entityNames.splice(item.index, 0, item.task.entityName);
+    });
     measuredHeights.clear();
     heightDeltas = new Float64Array(rowTasks.length + 1);
     nextHeights.forEach(([index, height]) => {
@@ -373,7 +493,14 @@ function _dbRunVirtualRowRenderer(ctx, config) {
       const delta = height - rowHeight;
       for (let i = index + 1; i < heightDeltas.length; i += i & -i) heightDeltas[i] += delta;
     });
-    vState.entityNames = rowTasks.filter(task => task.kind === 'entity').map(task => task.entityName);
+    // 表示範囲より後ろだけが変わったら、下の余白以外は変化しない。
+    // end への挿入は表示中の末尾からの追加を含む。入力を始める行をここで必ず作る。
+    if (vState.start >= 0 && vState.end < rowTasks.length
+        && removedIndexes.every(index => index >= vState.end)
+        && insertions.every(item => item.index > vState.end)) {
+      _dbSetVirtualSpacerHeight(bottomSpacer, offsetFor(rowTasks.length) - offsetFor(vState.end));
+      return true;
+    }
     vState.renderedRows = [];
     vState.start = -1;
     vState.end = -1;
@@ -413,12 +540,33 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     if (vState.raf) return;
     vState.raf = requestAnimationFrame(() => {
       vState.raf = 0;
+      // 入力欄を付けたのと同じフレームで、画面幅いっぱいの隣接行の
+      // 組み立てとレイアウトまで重ねない。続くスクロールや強制描画は優先。
+      if (vState.appendFrame) {
+        vState.appendFrame = false;
+        if (!vState.forceNextRender && vState.end === rowTasks.length
+            && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 1) {
+          requestRender();
+          return;
+        }
+      }
       const shouldForce = vState.forceNextRender;
       const shouldMeasure = vState.measureNextRender;
       vState.forceNextRender = false;
       vState.measureNextRender = false;
       renderVisible(shouldForce, shouldMeasure);
     });
+  };
+  // 遠い位置から末尾へ追加したとき、入力する名前の行だけを先に
+  // 取り付ける。次の描画では入力欄を外さず、表示範囲の残りだけを補う。
+  vState.mountAppendedRow = name => {
+    if (!largeGrid || vState.end >= rowTasks.length || rowTasks.at(-1)?.entityName !== name
+        || indexAtOffset(scroller.scrollTop) < vState.end) return;
+    const mount = () => renderVisibleRows(false, false, true);
+    if (typeof _withDbViewConfigReadMemo === 'function') _withDbViewConfigReadMemo(mount);
+    else mount();
+    vState.appendFrame = true;
+    requestRender();
   };
   vState.renderNow = renderVisible;
   vState.onScroll = () => requestRender(false);
@@ -445,7 +593,11 @@ function _dbRunVirtualRowRenderer(ctx, config) {
     });
     vState.resizeObserver.observe(scroller);
   }
-  renderVisible(true);
+  if (largeGrid && vState.rowResizeObserver && ctx.pivotData?.windowed && ctx.pivotData._unhydratedCount > 0 && !scroller.scrollTop) {
+    // 表の枠（見出し・列幅）の準備と、最初の行の組み立てを同じフレームに重ねない
+    // （3万行の初回表示で合わせて86〜107msになり、1フレームが100msを超える）。
+    setTimeout(() => { if (!vState.disposed) requestRender(); }, 0);
+  } else renderVisible(true);
   return true;
 }
 

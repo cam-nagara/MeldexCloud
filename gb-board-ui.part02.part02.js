@@ -31,6 +31,59 @@ function _bdSyncDepthStyleTabForSelectionChange() {
   }
 }
 
+// 再選択の直前に表示した内容を、そのDOMの寿命だけ保持する。
+// IDが同じでも、読込・履歴で実体が替わった場合や別のタブから戻る場合は描き直す。
+function _bdSelectionView(node, reopeningTheme = false) {
+  const tab = node ? 'board-card' : 'file-style';
+  if (typeof _currentDetailTab === 'undefined' || _currentDetailTab !== tab) return null;
+  const panel = document.getElementById('detail-tab-' + tab);
+  const body = panel?.firstElementChild;
+  if (!body || panel.hidden || !body.isConnected || (panel._bdBoardFileStyleRefreshPending && !reopeningTheme)) return null;
+  if (node ? body.dataset.nodeId !== node.id : panel.dataset.fileStyleContext !== 'board') return null;
+  return body;
+}
+
+function _bdSelectionViewValues(node) {
+  // 背景画像のデータURLまで文字列化・複製しない。書式の各値は同じ参照のまま比較する。
+  const root = document.documentElement;
+  return [bd.path, bd._openSeq, bd.activeBoardViewId, bd.themeId, bd._bgColor, bd._showShadow,
+    bd.autoAlign, bd.gapSiblings, bd.gapLevels, root.className, root.getAttribute('style'), root.dataset.theme,
+    bd.activeCardStyle, bd.activeLineStyle, node && JSON.stringify(bdGetNodeStyle(node)),
+    // 非表示中のテーマ候補・パレット・OS アクセント変更も再表示時に照合する。
+    !node && typeof _fsRenderThemeControlSection === 'function' && typeof _fsGetAdapter === 'function'
+      ? _fsRenderThemeControlSection('board', _fsGetAdapter('board')) : null];
+}
+
+function _bdRememberSelectionView(node, html) {
+  const body = _bdSelectionView(node);
+  if (!body) return;
+  const style = { ...(bd._fileStyle || bd._fileTheme) };
+  body._bdSelectionView = { node, html, style, values: _bdSelectionViewValues(node) };
+}
+
+function _bdHasSameSelectionView(node, reopeningTheme = false) {
+  if (typeof _bdDirtyState === 'undefined') return false;
+  // 別カードの移動確定が残る場合も、詳細欄は実体・本文・座標・書式を照合できる。
+  // ツールバー・接続線・選択枠の予約はそのまま実行する。
+  const otherMove = node && _bdDirtyState.reasons.has('drag-end') && _bdDirtyState.dirtyMovedNodeIds.size
+    && !_bdDirtyState.dirtyMovedNodeIds.has(node.id) && !_bdDirtyState.dirtyNodeIds.size;
+  if ([..._bdDirtyState.reasons].some(reason => reason !== 'select' && !(otherMove && reason === 'drag-end'))
+      || _bdDirtyState.needsFullRender || _bdDirtyState.dirtyDetailPanel || (_bdDirtyState.dirtyBoardUi && !otherMove)
+      || (typeof _bdDeferredExtras !== 'undefined' && _bdDeferredExtras)) return false;
+  if (node === undefined || node?.link || node?.img || node?.contained || !_bdHasActiveBoardCanvas()) return false;
+  const body = _bdSelectionView(node, reopeningTheme);
+  const shown = body?._bdSelectionView;
+  if (!shown || shown.node !== node || _bdSelectionViewValues(node).some((value, i) => value !== shown.values[i])) return false;
+  const style = bd._fileStyle || bd._fileTheme || {};
+  const keys = Object.keys(style);
+  if (keys.length !== Object.keys(shown.style).length || keys.some(key =>
+      !Object.hasOwn(shown.style, key) || style[key] !== shown.style[key] || (style[key] && typeof style[key] === 'object'))) return false;
+  if (!node) return !document.getElementById('detail-tab-board-card')?.firstElementChild
+    && !document.getElementById('detail-tab-board-line')?.firstElementChild;
+  return body.querySelector('textarea[data-bd-field="text"]')?.value === node.text
+    && shown.html === _bdBuildNodeDetailHtml(node);
+}
+
 function bdRefreshSelectionDetails(forceEmpty) {
   if (typeof bd === 'undefined') return;
   if (!_bdHasActiveBoardCanvas()) return;
@@ -44,6 +97,7 @@ function bdRefreshSelectionDetails(forceEmpty) {
     // テーマタブをアクティブ (ユーザーが明示的に開いている board-note / backlinks は尊重)。
     _bdClearBoardCardLineTabContent();
     _bdRenderBoardPrimaryDetail();
+    _bdRememberSelectionView(null, null);
     return;
   }
   // タブ表示は維持し、カード/ラインタブのコンテンツだけクリアする。作業パネル再アクティブ時に
@@ -81,6 +135,7 @@ function bdRefreshSelectionDetails(forceEmpty) {
   if (bd.selected.size === 0) {
     if (!forceEmpty) return;
     _bdRenderBoardPrimaryDetail();
+    _bdRememberSelectionView(null, null);
     return;
   }
   const nodeId = [...bd.selected][0];
@@ -92,18 +147,21 @@ function bdRefreshSelectionDetails(forceEmpty) {
     : { nodeId: node.id, contentHtml: '' };
   _bdRenderNodeDetailPanels(node, panels, { activate: activateSelectionTab });
   _bdBindNodeDetailPanel(node.id);
+  _bdRememberSelectionView(node, panels.contentHtml);
 }
 
-function bdSyncBoardUi(forceEmptyDetail) {
+function bdSyncBoardUi(forceEmptyDetail, repeat = false) {
   const started = typeof bdPerfStart === 'function' ? bdPerfStart('bdSyncBoardUi') : 0;
-  const refresh = () => _bdSyncBoardUiContents(forceEmptyDetail, started);
+  const refresh = () => _bdSyncBoardUiContents(forceEmptyDetail, started, repeat);
   if (typeof bdWithNormalizedBoardUiState === 'function') return bdWithNormalizedBoardUiState(refresh);
   return refresh();
 }
 
-function _bdSyncBoardUiContents(forceEmptyDetail, started) {
+function _bdSyncBoardUiContents(forceEmptyDetail, started, repeat) {
+  let repeatedNode;
   if (typeof state === 'undefined' || state.view === 'board') {
-    const selected = bd.nodes.filter(node => bd.selected.has(node.id));
+    const selected = bd.selected.size ? bd.nodes.filter(node => bd.selected.has(node.id)) : [];
+    if (repeat) repeatedNode = bd.selected.size ? selected[0] : null;
     const targets = selected.map(node => {
       const path = String(node.link || '').trim();
       return path && !/^(?:https?:|mailto:|tel:)/i.test(path)
@@ -123,7 +181,9 @@ function _bdSyncBoardUiContents(forceEmptyDetail, started) {
     && context.nodes.length === bd.selected.size && context.connections.length === connIds.length
     && context.nodes.every(node => node && bd.selected.has(node.id) && bd.nodes.includes(node))
     && context.connections.every(conn => conn && connIds.includes(conn.id) && bd.connections.includes(conn));
-  if (forceEmptyDetail === true || !sameSelection) bdRefreshSelectionDetails(forceEmptyDetail);
+  if ((forceEmptyDetail === true || !sameSelection) && !(repeat && !context && _bdHasSameSelectionView(repeatedNode))) {
+    bdRefreshSelectionDetails(forceEmptyDetail);
+  }
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdSyncBoardUi', started);
 }
 

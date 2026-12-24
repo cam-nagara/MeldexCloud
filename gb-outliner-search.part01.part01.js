@@ -117,9 +117,10 @@ function _writeLegacyOutlinerFilterState(state) {
   localStorage.setItem('gb:filter-bar-visible', next.filterBarVisible ? '1' : '0');
 }
 
-function _writeSharedOutlinerFilterState(state) {
+function _writeSharedOutlinerFilterState(state, strict = false) {
   const next = _normalizeOutlinerFilterState(state);
-  try { localStorage.setItem(OUTLINER_FILTER_SHARED_STATE_KEY, JSON.stringify(next)); } catch {}
+  try { localStorage.setItem(OUTLINER_FILTER_SHARED_STATE_KEY, JSON.stringify(next)); }
+  catch (error) { if (strict) throw error; }
   _writeLegacyOutlinerFilterState(next);
 }
 
@@ -178,10 +179,10 @@ function _loadCurrentLayoutFilterState() {
   return null;
 }
 
-function saveCurrentLayoutFilterState() {
+function saveCurrentLayoutFilterState(strict = false) {
   const state = getCurrentOutlinerFilterState();
   if (isOutlinerFilterShared()) {
-    _writeSharedOutlinerFilterState(state);
+    _writeSharedOutlinerFilterState(state, strict);
     return true;
   }
   _writeLegacyOutlinerFilterState(state);
@@ -505,6 +506,7 @@ function _wireGlobalFilterPopupCloseButton(popup) {
 }
 
 function _renderGlobalFilterPopupBody(popup) {
+  const previousFilter = _normalizeGlobalFilter(_globalFilter);
   popup.innerHTML = '';
 
   // フィルタ有効トグル
@@ -515,7 +517,7 @@ function _renderGlobalFilterPopupBody(popup) {
     'gf-chip gf-filter-toggle' + (_isGlobalFilterEnabled() ? ' is-active' : ''),
     () => {
       _globalFilter.enabled = !_isGlobalFilterEnabled();
-      saveGlobalFilter();
+      saveGlobalFilter(previousFilter);
       renderGlobalFilterUI();
     },
     { e2eId: 'global-filter-enabled-toggle', pressed: _isGlobalFilterEnabled() }
@@ -553,7 +555,7 @@ function _renderGlobalFilterPopupBody(popup) {
         _globalFilter.types.push(typeVal);
       }
       _globalFilter.enabled = true;
-      saveGlobalFilter();
+      saveGlobalFilter(previousFilter);
       renderGlobalFilterUI();
     }, {
       e2eId: 'global-filter-type-' + typeVal,
@@ -592,7 +594,7 @@ function _renderGlobalFilterPopupBody(popup) {
   dateSelect.onchange = () => {
     _globalFilter.modifiedDays = parseInt(dateSelect.value, 10);
     _globalFilter.enabled = true;
-    saveGlobalFilter();
+    saveGlobalFilter(previousFilter);
     renderGlobalFilterUI();
   };
   dateRow.appendChild(dateSelect);
@@ -607,7 +609,7 @@ function _renderGlobalFilterPopupBody(popup) {
       _globalFilter.allTypes = true;
       _globalFilter.types = [...liveTypes];
       _globalFilter.enabled = true;
-      saveGlobalFilter();
+      saveGlobalFilter(previousFilter);
       renderGlobalFilterUI();
     }, { e2eId: 'global-filter-all-on' });
     cmdRow.appendChild(allOn);
@@ -616,7 +618,7 @@ function _renderGlobalFilterPopupBody(popup) {
     _globalFilter.allTypes = false;
     _globalFilter.types = [];
     _globalFilter.enabled = true;
-    saveGlobalFilter();
+    saveGlobalFilter(previousFilter);
     renderGlobalFilterUI();
   }, { e2eId: 'global-filter-all-off' });
   cmdRow.appendChild(allOff);
@@ -687,11 +689,37 @@ function renderGlobalFilterUI() {
   }
 }
 
-function saveGlobalFilter() {
-  localStorage.setItem('global-filter', JSON.stringify(_globalFilter));
-  // フォルダツリーとフォルダビューに適用
+function saveGlobalFilter(previousFilter, replay = false) {
+  // Shared state and the legacy keys must agree when the next layout opens.
+  const saved = new Map();
+  try {
+    for (const key of ['global-filter', 'tree-search-include-entities', 'gb:filter-bar-visible',
+      OUTLINER_FILTER_SHARED_STATE_KEY]) saved.set(key, localStorage.getItem(key));
+    saveCurrentLayoutFilterState(true);
+  } catch (error) {
+    if (previousFilter) _globalFilter = previousFilter;
+    for (const [key, value] of saved) {
+      try {
+        if (localStorage.getItem(key) === value) continue;
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+      } catch (rollbackError) { console.warn('フィルタの復元に失敗', rollbackError); }
+    }
+    showStatus('フィルタを保存できませんでした。端末の空き容量と保存設定を確認してください', true);
+    if (replay) throw error;
+    return;
+  }
   applyGlobalFilter();
-  saveCurrentLayoutFilterState();
+  if (replay || !previousFilter || typeof historyPush !== 'function') return;
+  const next = _normalizeGlobalFilter(_globalFilter);
+  if (JSON.stringify(previousFilter) === JSON.stringify(next)) return;
+  const restoreFilter = value => {
+    const before = _globalFilter;
+    _globalFilter = _normalizeGlobalFilter(value);
+    try { saveGlobalFilter(before, true); }
+    finally { renderGlobalFilterUI(); }
+  };
+  historyPush('フォルダツリー: 絞り込み', () => restoreFilter(previousFilter), () => restoreFilter(next), '');
 }
 
 // 起動時のフィルタ初期化は initApp 内の outlinerPromise 完了後に実行される
@@ -1035,7 +1063,7 @@ function _outlinerStoredItemType(item) {
   const lower = String(item?.path || '').toLowerCase();
   if (type === 'database' || lower.endsWith('.mel-sheet')) return 'database';
   if (type === 'form-app' || lower.endsWith('.mel-form')) return 'form-app';
-  if (type === 'scriptnote' || type === 'scenario' || lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
+  if (type === 'scriptnote' || type === 'scenario' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower) === 'scriptnote' || lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
   if (type === 'timer' || lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
   if (type === 'board' || lower.endsWith('.mel-board') || lower.endsWith('.board.md')) return 'board';
   if (type === 'csv' || lower.endsWith('.csv')) return 'csv';

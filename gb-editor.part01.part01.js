@@ -1515,6 +1515,23 @@ async function openPage(label, path, opts) {
         preloadedFileData = null;
       }
     }
+    // バックリンクからローカルの別ノートを開く場合、表示切替の前に本文と
+    // 現在の面の表示ロックを並行取得する。面が変わった場合は描画後にも再確認する。
+    if (openOpts.fromBacklink && !isDropbox && !preloadedFileData
+        && pc.dataset.path !== path && /\.mnot$/i.test(path)) {
+      const pane = window.GBAnnotationSurfaces?.enabled() ? window.GBAnnotationSurfaces.target() : null;
+      const active = pane?.host || document.querySelector('.gb-pane-active');
+      const key = window.ViewLock?.viewKey?.(path, pane?.id || active?.id || active?.dataset?.paneId || '');
+      try {
+        [preloadedFileData] = await Promise.all([
+          apiFetch(noteReadUrl(path)), key ? window.ViewLock.get(key) : null,
+        ]);
+      } catch (error) {
+        if (!isStaleInvocation()) showStatus('ノートを開けませんでした: ' + (error?.userMessage || error?.message || String(error)), true);
+        return false;
+      }
+      if (isStaleInvocation()) return false;
+    }
   if (preloadedFileData?.display_title) label = preloadedFileData.display_title;
   if (!openOpts.skipStateView) state.view = 'page';
   // ボードのリンクカード計画 Phase B-2（縮小スコープ）: 独立した描画先

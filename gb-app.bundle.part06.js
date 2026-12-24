@@ -1,3 +1,187 @@
+  }
+  const menu = document.createElement('div');
+  menu.className = 'ab-dropdown ss-menu';
+  menu.id = 'screenshot-menu';
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', 'スクリーンショット');
+  if (btn?.setAttribute) {
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'true');
+    btn.setAttribute('aria-controls', menu.id);
+  }
+  let closed = false;
+  let pointerCloser = null;
+  let keyCloser = null;
+  const closeMenu = (restoreFocus = false) => {
+    if (closed) return;
+    closed = true;
+    if (pointerCloser) document.removeEventListener('pointerdown', pointerCloser, true);
+    if (keyCloser) document.removeEventListener('keydown', keyCloser, true);
+    if (btn?.setAttribute) btn.setAttribute('aria-expanded', 'false');
+    menu.remove();
+    if (restoreFocus) btn?.focus?.();
+  };
+  function addItem(label, fn, mode) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'ab-dropdown-item';
+    item.setAttribute('role', 'menuitem');
+    if (mode) item.dataset.screenshotMode = mode;
+    item.textContent = label;
+    item.addEventListener('click', () => { closeMenu(false); fn(); });
+    menu.appendChild(item);
+  }
+  function addSep() {
+    const s = document.createElement('div');
+    s.className = 'ab-dropdown-sep';
+    s.setAttribute('role', 'separator');
+    menu.appendChild(s);
+  }
+  addItem('全画面キャプチャ', () => captureScreenshot('full'), 'full');
+  addItem('範囲選択キャプチャ', () => captureScreenshot('region'), 'region');
+  addItem('パネル単位で撮影', () => GBPanelScreenshot.start(), 'panel');
+  addSep();
+  addItem('全画面（GB非表示）', () => captureScreenshot('full-hide'), 'full-hide');
+  addItem('範囲選択（GB非表示）', () => captureScreenshot('region-hide'), 'region-hide');
+  addSep();
+  addItem('トレイアプリから操作', () => showStatus('Ctrl+Shift+S (全画面) / Ctrl+Shift+R (範囲) / Ctrl+Shift+W (ウィンドウ)'));
+  document.body.appendChild(menu);
+  const placeMenu = () => {
+    if (!btn?.getBoundingClientRect) return;
+    const rect = btn.getBoundingClientRect();
+    if (typeof positionPopup === 'function') {
+      positionPopup(menu, rect, { prefer: 'right', gap: 4 });
+      return;
+    }
+    const z = _getZoom();
+    menu.style.left = (rect.right / z + 4) + 'px';
+    menu.style.top = (rect.top / z) + 'px';
+    requestAnimationFrame(() => {
+      const mr = menu.getBoundingClientRect();
+      if (mr.bottom > window.innerHeight) menu.style.top = ((window.innerHeight - mr.height - 4) / z) + 'px';
+      if (mr.right > window.innerWidth) menu.style.left = ((rect.left - mr.width - 4) / z) + 'px';
+    });
+  };
+  placeMenu();
+  menu.addEventListener('keydown', (ev) => {
+    const items = [...menu.querySelectorAll('.ab-dropdown-item')];
+    const index = items.indexOf(document.activeElement);
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const delta = ev.key === 'ArrowDown' ? 1 : -1;
+      items[(index + delta + items.length) % items.length]?.focus();
+    } else if (ev.key === 'Home') {
+      ev.preventDefault();
+      items[0]?.focus();
+    } else if (ev.key === 'End') {
+      ev.preventDefault();
+      items.at(-1)?.focus();
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeMenu(true);
+    }
+  });
+  pointerCloser = (ev) => {
+    if (!menu.contains(ev.target) && !btn?.contains?.(ev.target)) closeMenu(false);
+  };
+  keyCloser = (ev) => {
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeMenu(true);
+    }
+  };
+  document.addEventListener('pointerdown', pointerCloser, true);
+  document.addEventListener('keydown', keyCloser, true);
+  requestAnimationFrame(() => menu.querySelector('.ab-dropdown-item')?.focus());
+}
+
+function _screenshotModeIsRegion(mode) {
+  return String(mode || '').includes('region');
+}
+
+async function _setMeldexWindowVisibilityForScreenshot(action, hwnds) {
+  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) return null;
+  try {
+    const res = await fetch(API_BASE + '/app-window-visibility', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, hwnds: hwnds || [] }),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function _hideMeldexWindowForScreenshot() {
+  const state = await _setMeldexWindowVisibilityForScreenshot('hide');
+  if (!state?.hidden) window.blur();
+  await new Promise(r => setTimeout(r, 500));
+  return state;
+}
+
+async function _restoreMeldexWindowForScreenshot(state) {
+  if (state?.hidden) await _setMeldexWindowVisibilityForScreenshot('restore', state.hwnds || []);
+  else window.focus();
+}
+
+function _cropScreenshotCanvas(canvas, region) {
+  const cropped = document.createElement('canvas');
+  cropped.width = Math.max(1, Math.round(region.width));
+  cropped.height = Math.max(1, Math.round(region.height));
+  cropped.getContext('2d').drawImage(
+    canvas,
+    Math.round(region.x),
+    Math.round(region.y),
+    cropped.width,
+    cropped.height,
+    0,
+    0,
+    cropped.width,
+    cropped.height
+  );
+  return cropped;
+}
+
+function _selectScreenshotRegionFromCanvas(canvas) {
+  return new Promise(resolve => {
+    if (typeof window.GBUI?.createModal !== 'function') {
+      resolve(null);
+      return;
+    }
+    const restoreFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const stage = document.createElement('div');
+    stage.className = 'screenshot-region-stage';
+    stage.dataset.e2eId = 'screenshot-region-stage';
+    stage.tabIndex = 0;
+    stage.setAttribute('role', 'group');
+    stage.setAttribute('aria-label', '保存する範囲');
+
+    const preview = document.createElement('canvas');
+    preview.className = 'screenshot-region-preview';
+    preview.setAttribute('aria-hidden', 'true');
+    preview.width = canvas.width;
+    preview.height = canvas.height;
+    preview.getContext('2d').drawImage(canvas, 0, 0);
+    const maxW = Math.max(1, Math.floor(window.innerWidth * 0.94));
+    const maxH = Math.max(1, Math.floor(window.innerHeight * 0.82));
+    const scale = Math.min(maxW / canvas.width, maxH / canvas.height, 1);
+    preview.style.width = Math.max(1, Math.round(canvas.width * scale)) + 'px';
+    preview.style.height = Math.max(1, Math.round(canvas.height * scale)) + 'px';
+
+    const selection = document.createElement('div');
+    selection.className = 'screenshot-region-selection';
+    selection.setAttribute('aria-hidden', 'true');
+    selection.style.display = 'none';
+
+    const actions = document.createElement('div');
+    actions.className = 'screenshot-region-actions';
+    actions.style.width = '100%';
+    actions.style.minWidth = '0';
+    actions.setAttribute('aria-label', '範囲選択の操作');
+
+    const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'gb-btn gb-btn-sm';
     cancel.style.flex = '0.8 1 0';
@@ -714,187 +898,3 @@ function _isTrustedEmbeddedMessage(e) {
 
 function _syncViewerCurrentFileFromMessage(msg) {
   const path = typeof msg?.path === 'string' ? msg.path : '';
-  if (!path) return false;
-  const previous = window._meldexEmbeddedViewerFilePath || '';
-  window._meldexEmbeddedViewerFilePath = path;
-  state.currentPagePath = path;
-  if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(path);
-  if (typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
-  // フォルダから埋込みPDFを開く場合、タブの論理pathはフォルダのままでも
-  // アノテート対象はビューワーが現在表示しているPDFを優先する。同一PDFの
-  // ページ送りでは再取得せず、ファイル切替時だけ一覧を更新する。
-  const base = value => String(value || '').replace(/#page=\d+$/i, '').replace(/[\\/]$/, '');
-  if (base(previous) !== base(path) && typeof _rememberRpAnnotationCurrentTarget === 'function') {
-    _rememberRpAnnotationCurrentTarget(path);
-    if (document.getElementById('rp-annotation')?.classList.contains('active') && typeof loadRpAnnotationList === 'function') {
-      void loadRpAnnotationList();
-    }
-  }
-  return true;
-}
-
-const _VIEWER_FOLDER_NAV_FILE_EXTS = new Set([
-  '.png', '.apng', '.jpg', '.jpeg', '.jpe', '.jfif', '.gif', '.bmp', '.webp',
-  '.svg', '.ico', '.avif', '.tif', '.tiff', '.heic', '.heif', '.psd', '.psb',
-  '.pdf',
-]);
-const _viewerFolderNavDisplayableCache = new Map();
-
-function _viewerFolderNavCleanPath(path) {
-  return String(path || '').replace(/\\/g, '/').split('#')[0].split('?')[0].replace(/\/+$/, '');
-}
-
-function _viewerFolderNavExt(path) {
-  const name = _viewerFolderNavCleanPath(path).split('/').pop() || '';
-  const index = name.lastIndexOf('.');
-  return index >= 0 ? name.slice(index).toLowerCase() : '';
-}
-
-function _viewerFolderNavIsDisplayableFile(path) {
-  return _VIEWER_FOLDER_NAV_FILE_EXTS.has(_viewerFolderNavExt(path));
-}
-
-function _viewerFolderNavParentPath(path) {
-  const clean = _viewerFolderNavCleanPath(path);
-  if (!clean) return '';
-  if (!_viewerFolderNavIsDisplayableFile(clean)) return clean;
-  const index = clean.lastIndexOf('/');
-  return index >= 0 ? clean.slice(0, index) : '';
-}
-
-function _viewerFolderNavCurrentFolderFromMessage(msg) {
-  const folderPath = _viewerFolderNavCleanPath(msg?.folderPath || '');
-  if (folderPath) return folderPath;
-  return _viewerFolderNavParentPath(msg?.currentPath || msg?.path || state.currentPagePath || '');
-}
-
-function _viewerFolderNavNodePath(node) {
-  return _viewerFolderNavCleanPath(node?._nodeData?.path || node?.dataset?.path || '');
-}
-
-function _viewerFolderNavPathMatches(nodePath, targetPath) {
-  if (typeof _outlinerHighlightPathMatches === 'function') return _outlinerHighlightPathMatches(nodePath, targetPath);
-  const a = _viewerFolderNavCleanPath(nodePath).toLowerCase();
-  const b = _viewerFolderNavCleanPath(targetPath).toLowerCase();
-  return !!a && !!b && (a === b || a.endsWith('/' + b) || b.endsWith('/' + a));
-}
-
-function _viewerFolderNavIsFolderNode(node) {
-  const data = node?._nodeData || {};
-  if (!node || node.style?.display === 'none') return false;
-  return data.type === 'folder' || data._isRoot === true;
-}
-
-function _viewerFolderNavFolderNodes() {
-  const candidates = [...document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node')];
-  return candidates.filter(node => _viewerFolderNavIsFolderNode(node) && _viewerFolderNavNodePath(node));
-}
-
-function _viewerFolderNavFindIndex(nodes, targetPath) {
-  if (!targetPath) return -1;
-  return nodes.findIndex(node => _viewerFolderNavPathMatches(_viewerFolderNavNodePath(node), targetPath));
-}
-
-function _viewerFolderNavDelay(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-async function _viewerFolderNavEnsureNodeExpanded(node) {
-  const toggle = node?.querySelector?.(':scope > .tree-node-row .tree-toggle');
-  if (!toggle || toggle.dataset.expanded === undefined || toggle.dataset.expanded === 'true') return false;
-  const childrenDiv = node.querySelector(':scope > .tree-children');
-  toggle.click();
-  for (let i = 0; i < 30; i++) {
-    await _viewerFolderNavDelay(100);
-    if (!childrenDiv) break;
-    if (!childrenDiv.classList.contains('collapsed') && childrenDiv.dataset.loaded === 'true') break;
-  }
-  return true;
-}
-
-async function _viewerFolderNavEnsureAncestorsExpanded(node) {
-  const ancestors = [];
-  let parent = node?.parentElement?.closest?.('.tree-node') || null;
-  while (parent) {
-    ancestors.unshift(parent);
-    parent = parent.parentElement?.closest?.('.tree-node') || null;
-  }
-  for (const ancestor of ancestors) {
-    await _viewerFolderNavEnsureNodeExpanded(ancestor);
-  }
-}
-
-async function _viewerFolderNavRevealCurrentFolder(folderPath, options = {}) {
-  if (!folderPath) return;
-  if (typeof _autoExpandToPath === 'function') {
-    try { await _autoExpandToPath(folderPath, true); } catch {}
-  }
-  if (!options.skipHighlight && typeof highlightOutlinerNode === 'function') {
-    try { highlightOutlinerNode(folderPath, { noScroll: true }); } catch {}
-  }
-  await _viewerFolderNavDelay(50);
-}
-
-function _viewerFolderNavDisplayableFromBrowseItems(items) {
-  const files = Array.isArray(items) ? items.filter(item => item && item.type !== 'folder') : [];
-  const images = files.filter(item => item.type === 'image' || _viewerFolderNavIsDisplayableFile(item.path || item.name || ''))
-    .filter(item => _viewerFolderNavExt(item.path || item.name || '') !== '.pdf');
-  const pdfs = files.filter(item => _viewerFolderNavExt(item.path || item.name || '') === '.pdf');
-  return {
-    has: images.length > 0 || pdfs.length > 0,
-    hasImage: images.length > 0,
-    firstImage: images[0] || null,
-    firstPdf: pdfs[0] || null,
-  };
-}
-
-async function _viewerFolderNavDisplayableInFolder(folderPath) {
-  const key = _viewerFolderNavCleanPath(folderPath);
-  if (!key) return { has: false, hasImage: false, firstImage: null, firstPdf: null };
-  if (_viewerFolderNavDisplayableCache.has(key)) return _viewerFolderNavDisplayableCache.get(key);
-  const result = await apiFetch('/browse?path=' + encodeURIComponent(key) + '&all_files=true')
-    .then(items => _viewerFolderNavDisplayableFromBrowseItems(items))
-    .catch(() => ({ has: false, hasImage: false, firstImage: null, firstPdf: null }));
-  _viewerFolderNavDisplayableCache.set(key, result);
-  return result;
-}
-
-function _viewerFolderNavOpenTarget(folderPath, result, targetIframe = null) {
-  const url = result?.hasImage
-    ? '/viewer?folder=' + encodeURIComponent(folderPath)
-    : (result?.firstPdf?.path ? '/viewer?pdf=' + encodeURIComponent(result.firstPdf.path) : '');
-  if (!url) return;
-  if (targetIframe) {
-    // サブパネルのビューワーからの移動は、そのビューワーだけを切り替える。メインのビューワー・
-    // フォルダツリーの選択・プロパティは動かさない（2つ目の表示面がメインを奪わないようにする）。
-    const resolvedUrl = window.MeldexResourceUrl?.rewriteInternalUrl?.(url) || url;
-    const preparedIframe = typeof _gbPrepareUntrustedIframe === 'function'
-      ? _gbPrepareUntrustedIframe(targetIframe, resolvedUrl)
-      : targetIframe;
-    _gbOpenViewerIframe(preparedIframe || targetIframe, url, resolvedUrl, { skipGlobalUi: true, skipHighlight: true });
-    return;
-  }
-  const targetPath = result?.hasImage ? folderPath : (result?.firstPdf?.path || folderPath);
-  if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(targetPath);
-  openViewer(url);
-}
-
-async function _navigateViewerFolderByTreeOrder(direction, currentFolderPath, targetIframe = null) {
-  await _viewerFolderNavRevealCurrentFolder(currentFolderPath, { skipHighlight: !!targetIframe });
-  let cursorPath = currentFolderPath;
-  for (let guard = 0; guard < 400; guard++) {
-    const nodes = _viewerFolderNavFolderNodes();
-    if (!nodes.length) break;
-    let cursorIndex = _viewerFolderNavFindIndex(nodes, cursorPath);
-    if (cursorIndex < 0) cursorIndex = direction > 0 ? -1 : nodes.length;
-    const candidate = nodes[cursorIndex + direction];
-    if (!candidate) break;
-    await _viewerFolderNavEnsureAncestorsExpanded(candidate);
-    const candidatePath = _viewerFolderNavNodePath(candidate);
-    if (!candidatePath) {
-      cursorPath = '';
-      continue;
-    }
-    const result = await _viewerFolderNavDisplayableInFolder(candidatePath);
-    if (result.has) {
-      _viewerFolderNavOpenTarget(candidatePath, result, targetIframe);

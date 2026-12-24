@@ -231,6 +231,12 @@
     modalOpen = false;
   }
 
+  function _isMoveSameNameQuestion(path, opts, error) {
+    if (Number(error?.status || 0) !== 409 || _apiPathname(path) !== '/outliner/move') return false;
+    if (!/(?:同じ名前の項目があります|to\/conflict)/i.test(_message(error))) return false;
+    try { return JSON.parse(typeof opts?.body === 'string' ? opts.body : '{}').conflict_policy === 'error'; } catch (_) { return false; }
+  }
+
   function reportApiError(path, opts, error) {
     if (!isSaveMutation(path, opts)) return false;
     // These operations confirm the filesystem result after a transport timeout.
@@ -247,6 +253,9 @@
       }
       return true;
     }
+    // 移動先に同じ名前がある時は、呼び出し側が「両方残す／スキップ」を利用者に尋ねる（conflict_policy: 'error' はその問い合わせ）。
+    // 保存の失敗ではないので、失敗の表示も連続失敗の件数も増やさない。以前はスキップを3回選ぶと「保存に失敗しています」が出ていた。
+    if (_isMoveSameNameQuestion(path, opts, error)) return true;
     if (_isConflict(error)) {
       consecutiveSaveFailures = 0;
       markConflict(_extractMutationPath(path, opts), _message(error));

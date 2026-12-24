@@ -788,6 +788,10 @@
   return {
     init,
     rememberDetailTab: _rememberDetailTab,
+    rememberFolderViewport() {
+      const id = _getTabContainerId('folder');
+      _captureLiveScrollState(id, document.getElementById(id));
+    },
     rememberChatViewport() {
       const id = _getTabContainerId('chat');
       _captureLiveScrollState(id, document.getElementById(id));
@@ -804,8 +808,24 @@
       if (!position) return false;
       messages.scrollTop = position.top;
       messages.scrollLeft = position.left;
+      // スマホ幅では、開いた直後に入力欄の上の編集バーが出て本文の高さが縮む。
+      // 縮む前は保存した位置まで届かず手前で止まるので、高さが変わった時に一度だけ戻し直す。
+      // 監視はチャット本文だけ・1回だけで、利用者が動かした後や1秒後には何もしない。
+      if (messages.scrollTop < position.top - 0.5 && typeof ResizeObserver === 'function') {
+        const clamped = messages.scrollTop;
+        let observer = null;
+        const stop = () => { observer?.disconnect(); observer = null; };
+        observer = new ResizeObserver(() => {
+          if (!messages.isConnected || Math.abs(messages.scrollTop - clamped) > 0.5) { stop(); return; }
+          messages.scrollTop = position.top;
+          if (messages.scrollTop >= position.top - 0.5) stop();
+        });
+        observer.observe(messages);
+        setTimeout(stop, 1000);
+      }
       return true;
     },
+    sheetHistorySnapshot: _sheetHistorySnapshot,
     mountAllPanes: _mountAllPanes,
     mountFloatingAnnotationUi: _mountFloatingAnnotationUi,
     mountVirtualPane: _mountVirtualPane,

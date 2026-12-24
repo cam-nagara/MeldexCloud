@@ -14,7 +14,7 @@
       const listing = await apiFetch('/sheet-entry/attachments?entry_path=' + encodeURIComponent(entryPath));
       const resolved = listing?.attachments?.find(value => value.id === item.id);
       const path = resolved?.client_path || item.path;
-      const kind = /\.mel-form$/i.test(path) ? 'form' : (!item.kind || item.kind === 'file') && /\.md$/i.test(path) ? 'note' : item.kind;
+      const kind = /\.(?:mel-form|mfrm)$/i.test(path) ? 'form' : (!item.kind || item.kind === 'file') && /\.md$/i.test(path) ? 'note' : item.kind;
       const access = await window.MeldexEntityDetail.resolveReadOnly(path, options.readOnly);
       root.dataset.readOnly = access.readOnly ? '1' : '0';
       if (disposed) return false;
@@ -88,7 +88,7 @@
         };
         return await instance.open(path);
       }
-      if (kind === 'form' || kind === 'form-app' || /\.mel-form$/i.test(path)) {
+      if (kind === 'form' || kind === 'form-app' || /\.(?:mel-form|mfrm)$/i.test(path)) {
         instance = createToolComponent('form-app', id, id);
         instance._embedded = true;
         instance._embeddedReadOnly = access.readOnly;

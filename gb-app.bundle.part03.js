@@ -1,3 +1,17 @@
+  const openType = _normalizeOpenTypeForNav(type);
+  const id = 'tab-' + (++_tabIdCounter);
+  _tabs.push({ id, label: label || '(無題)', type: openType, path: path || '', icon: _tabIcon(openType) });
+  _activeTabId = id;
+  renderTabs();
+  // コンテンツを開く
+  _addingTab = true;
+  try {
+    return navOpen({ type: openType, label, path });
+  } finally {
+    _addingTab = false;
+  }
+}
+
 // タブバーへのフォルダツリーD&Dドロップ
 (function() {
   const bar = document.getElementById('tab-bar');
@@ -807,7 +821,7 @@ function _gbAppApiFetchCanonicalGetPath(path) {
 
 function _apiFetchInFlightKey(path, opts) {
   if (_gbAppApiFetchMethod(opts) !== 'GET' || opts?.body != null || opts?.signal) return '';
-  const nonBenignKeys = Object.keys(opts || {}).filter(key => !['method', 'silentError', 'skipBrowseCache'].includes(key));
+  const nonBenignKeys = Object.keys(opts || {}).filter(key => !['method', 'silentError', 'skipBrowseCache', 'readOnlyPayload'].includes(key));
   if (nonBenignKeys.length > 0) return '';
   return _gbAppApiFetchCanonicalGetPath(path)
     + '|silent=' + (opts?.silentError === true ? '1' : '0')
@@ -884,17 +898,3 @@ function _logPerfEvent(label, startedAt, detail) {
     return payload;
   } catch {
     return null;
-  }
-}
-
-function _gbAppApiFetchIsAbortError(e) {
-  return !!e && (e.name === 'AbortError' || e.code === 20);
-}
-
-// 呼び出し元のsignalを尊重しつつ、一定時間で自動中断するfetchラッパー。
-// タイムアウトで中断した場合はisTimeout=trueを付与し、呼び出し元キャンセルと区別できるようにする。
-async function _gbAppApiFetchDoFetch(url, requestOpts, timeoutMs, consumeResponse) {
-  const controller = new AbortController();
-  const externalSignal = requestOpts?.signal || null;
-  const fetchOpts = { ...(requestOpts || {}) };
-  delete fetchOpts.timeoutMs;

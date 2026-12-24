@@ -524,7 +524,7 @@ const MeldexExportImage = (() => {
         capturePadding: 16,
         forbidLegacyFallback: true,
         htmlOptions,
-        ignoreElements: _ignoreElementsForView(viewType),
+        ignoreElements: _ignoreElementsForView(viewType, el),
       });
       return;
     }
@@ -545,7 +545,7 @@ const MeldexExportImage = (() => {
         const table = doc.getElementById('pivot-table');
         if (table) htmlOptions.preTransform(table);
       } : undefined,
-      ignoreElements: _ignoreElementsForView(viewType),
+      ignoreElements: _ignoreElementsForView(viewType, el),
       ...extraOptions,
     });
   }
@@ -555,11 +555,22 @@ const MeldexExportImage = (() => {
   // 現状シナリオの行選択チェックボックス（.sn2-row-check）がネイティブ描画で
   // color() 構文の computed style になり html2canvas が解析に失敗するため、
   // ここで撮影自体から外す（見た目のオン/オフ状態は元々エクスポート対象外）。
-  function _ignoreElementsForView(viewType) {
+  function _ignoreElementsForView(viewType, target) {
     if (viewType === 'entity-layout') {
       // サーバー経路の preTransform と同じ編集チロームをフォールバック撮影からも除外する
       const selector = '.el-cell-remove, .el-cell-settings, .el-cell-resize';
-      return (el) => { try { return el.matches?.(selector) === true; } catch { return false; } };
+      // html2canvas は撮影対象が一部でも文書全体を複製する。フォルダツリー等、配置と無関係な面の
+      // 中身まで複製すると項目数に比例して遅くなり、数百件で1分を超えて返らなかった。対象の祖先と
+      // その直接の兄弟（並びの枠）だけを残し、兄弟の中身は複製しない。
+      return (el) => {
+        try {
+          if (el.matches?.(selector) === true) return true;
+          if (!target?.isConnected || el.closest?.('head')) return false;
+          if (el === target || el.contains(target) || target.contains(el)) return false;
+          const parent = el.parentElement;
+          return !!parent && !parent.contains(target);
+        } catch { return false; }
+      };
     }
     if (viewType !== 'scriptnote') return undefined;
     const selector = '.sn2-row-bulk-bar, .sn2-handle-zone, .sn2-handle, .sn2-add-row, .sn2-add-col-btn, .sn2-row-check';

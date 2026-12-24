@@ -546,7 +546,7 @@
         _cancelOutlinerDragExpand(row);
         return;
       }
-      e.dataTransfer.dropEffect = link ? 'link' : 'move';
+      e.dataTransfer.dropEffect = link ? 'link' : hint?.operation === 'copy' ? 'copy' : 'move';
       _outlinerMarkDropRow(row, position);
       _scheduleOutlinerDragExpand(row, toggle, position);
       return;
@@ -581,7 +581,7 @@
 
   row.addEventListener('dragleave', (e) => {
     if (e.relatedTarget && row.contains(e.relatedTarget)) return;
-    if (!e.relatedTarget?.closest?.('.tree-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
+    if (!e.relatedTarget?.closest?.('.tree-node-row')) (typeof MeldexDnD !== 'undefined' ? MeldexDnD : null)?.hideDropHint?.();
     _outlinerClearDropRow(row);
     _cancelOutlinerDragExpand(row);
   });
@@ -780,9 +780,28 @@
       }
       pendingMoves.delete(node);
     };
-    if (crossesFolders) nodes.forEach(node => pendingMoves.set(node, {
-      path: node.dataset.path, parent: node.parentElement, next: node.nextSibling, inert: node.inert,
-    }));
+    // 確定前の行は操作不可にする（失敗時は finishPendingMove が元へ戻す）。
+    const markPendingMove = n => {
+      n.inert = true;
+      n.setAttribute('aria-busy', 'true');
+      if (n._outlinerPendingMoveGuard) return;
+      n._outlinerPendingMoveGuard = true;
+      const guard = event => {
+        if (!n.inert || n.getAttribute('aria-busy') !== 'true') return;
+        if (event.type === 'keydown' && (event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)) return;
+        event.preventDefault(); event.stopImmediatePropagation();
+      };
+      ['click', 'dblclick', 'contextmenu', 'dragstart', 'keydown'].forEach(type => n.addEventListener(type, guard, true));
+    };
+    if (crossesFolders) nodes.forEach(node => {
+      pendingMoves.set(node, {
+        path: node.dataset.path, parent: node.parentElement, next: node.nextSibling, inert: node.inert,
+      });
+      // 処理中の表示は、移動先フォルダの読み込みや保存の往復を待たずに落とした時点で出す。
+      // 以前は移動先が閉じている・未読込だと、その読み込みが終わるまで何も変わらなかった
+      // （2026-12-22 実測: Cloudで初動 100〜109ms＝移動の完了と同時）。
+      markPendingMove(node);
+    });
     // フォルダをまたぐ移動は、保存の往復を待たずに先に移動先へ行を移す（app/AGENTS.md の0.3秒。以前は保存の往復と
     // 読み直しの後に出て0.4秒を超えていた: 2026-11-22 M-014 横断の検査）。移動先が読み込み済みで仮想化していない時だけ。
     // 保存の後の差分の反映（下の _outlinerSyncFoldersOrReload）が、成功・失敗のどちらでも保存先の状態へ揃える。
@@ -818,17 +837,7 @@
           // 確定前の行は操作不可にし、失敗時は元の位置とパスへ戻す。
           const oldPath = pendingMoves.get(n).path || '';
           n.dataset.path = destFolder + '/' + oldPath.slice(oldPath.lastIndexOf('/') + 1);
-          n.inert = true;
-          n.setAttribute('aria-busy', 'true');
-          if (!n._outlinerPendingMoveGuard) {
-            n._outlinerPendingMoveGuard = true;
-            const guard = event => {
-              if (!n.inert || n.getAttribute('aria-busy') !== 'true') return;
-              if (event.type === 'keydown' && (event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)) return;
-              event.preventDefault(); event.stopImmediatePropagation();
-            };
-            ['click', 'dblclick', 'contextmenu', 'dragstart', 'keydown'].forEach(type => n.addEventListener(type, guard, true));
-          }
+          markPendingMove(n);
         });
       };
       if (containerReady()) {
@@ -921,7 +930,7 @@
           moveCommitted = true;
           finishPendingMove(n, false);
           moved.push(n);
-          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath,
+          movedItems.push({ ...dragData, oldPath, path: res.new_path || oldPath, originalName: dragData.name,
             name: res.new_name || dragData.name, provider_id: res.provider_id || dragData.provider_id });
           if (res.new_path) {
             // Rebind save targets before any fallible DOM/view callbacks.
@@ -979,6 +988,7 @@
               newPath: movedItem.path,
               currentPath: movedItem.path,
               name: movedItem.name,
+              originalName: movedItem.originalName,
               type: movedItem.type,
               fileId: movedItem.file_id || movedItem.fileId,
               providerId: movedItem.provider_id,

@@ -592,6 +592,7 @@
     _pathPolicy();
     const endpoint = _endpoint(path);
     const method = String(options?.method || 'GET').toUpperCase();
+    const currentBoard = endpoint === '/file' && method !== 'GET' && window.MeldexBoardStandalone?.saveDestination?.();
     if (endpoint === '/board-app/open-link' && method === 'POST') return _openCloudLink(_bodyObject(options?.body));
     await ensureReady({ requireConnection: true });
     const write = method !== 'GET' && WRITE_ENDPOINTS.has(endpoint);
@@ -660,7 +661,9 @@
         if (expected) body.if_match_etag = expected;
         opts.body = body;
       }
+      if (currentBoard && !currentBoard()) throw new Error('保存先が変わりました');
       let result = await _callDataOrProvider(path, opts);
+      if (currentBoard && !currentBoard()) throw new Error('保存中に保存先が変わりました');
       if (moveRequests?.finishResponse && moveEntries.length) {
         moveRequests.finishResponse(result, moveEntries, endpoint === '/outliner/move-batch');
       }
@@ -758,7 +761,6 @@
     await ensureReady({ requireConnection: true });
     return _directRead(_pathPolicy().assertFile(path, { action: 'ファイルを開く' }));
   }
-
   async function writeText(path, content, extra) {
     const normalized = _pathPolicy().assertFile(path, { action: 'ファイルを保存' });
     if (!normalized) throw new Error('保存先ファイルを選択してください');
@@ -879,17 +881,17 @@
       defaultFilename: spec.defaultFilename, defaultExtension: spec.defaultExtension, extensions: [...spec.extensions],
     };
   }
-
   async function saveContentAs(content, suggestedName, options) {
     const spec = APP_SPECS[options?.appId] || getAppSpec();
     const picked = await pickSaveAs({ suggestedName, extensions: spec.extensions, defaultExtension: spec.defaultExtension });
     if (!picked?.path) return null;
+    if (options?.isDestinationCurrent && !options.isDestinationCurrent()) throw new Error('保存先が変わりました');
     const result = await writeText(picked.path, content,
       picked.existing ? { if_match_etag: picked.etag } : { create_only: true });
+    if (options?.isDestinationCurrent && !options.isDestinationCurrent()) throw new Error('保存中に保存先が変わりました');
     _safeSet(LAST_PATH_KEY + ':' + spec.id, picked.path);
     return { path: picked.path, config: _makeConfig(picked.path), etag: result?.etag || '' };
   }
-
   function _virtualHandle(path) {
     const normalized = normalizePath(path);
     return { cloud: true, path: normalized, name: folderName(normalized) };

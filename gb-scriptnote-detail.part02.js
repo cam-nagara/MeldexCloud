@@ -109,6 +109,7 @@
       return (i >= 0 && ths[i]) ? ths[i] : anchorEl;
     };
     const bulkPopup = openFormatPopup(anchorEl, {
+      deferFontCatalog: true,
       values: popupValues,
       fields: popupFields,
       verticalWriting: this.doc.editor?.viewMode === 'vertical',

@@ -557,7 +557,13 @@ function setLowOpacityDragImage(e, sourceEl, opacity) {
     wrap.appendChild(ghost);
     document.body.appendChild(wrap);
     // カーソルホットポイントをラッパーの (0,0) に指定 → 可視部分は pad だけオフセット
-    e.dataTransfer.setDragImage(wrap, 0, 0);
+    try {
+      e.dataTransfer.setDragImage(wrap, 0, 0);
+      e.meldexDragImage = true;
+    } catch {
+      wrap.remove();
+      return;
+    }
     // dragstart 完了後にラッパーを破棄（Chrome が snapshot を取った後に消す）
     setTimeout(() => { try { wrap.remove(); } catch {} }, 0);
   } catch {}
@@ -892,9 +898,3 @@ function _drainSaveDialogQueue() {
     }
     _saveDialogQueue.shift();
     if (typeof alert === 'function') {
-      alert(item.message);
-      item.resolve(true);
-    } else {
-      item.resolve(false);
-    }
-    _drainSaveDialogQueue();

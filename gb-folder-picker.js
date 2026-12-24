@@ -373,6 +373,24 @@
 
     const expand = async () => {
       const expanded = children.style.display !== 'none';
+      // 一覧は中身を読まずに「フォルダ（種類は未確認）」と返すことがある（定義ファイルの無いシートなど）。
+      // ファイルも選べる時は、利用者がその行を初めて開く時に1回だけ種類を確かめ（フォルダツリーと同じ確認）、
+      // シートなどと分かったら、その種類の行へ置き換える。一覧を出す時点では何も読み足さない。
+      if (!expanded && state.selectFiles && folder?.needs_type_check === true && folder.type_resolved !== true
+          && typeof _resolveBrowseItemTypeOnDemand === 'function') {
+        const type = await _resolveBrowseItemTypeOnDemand(folder);
+        if (!node.isConnected) return;
+        if (type && type !== 'folder' && (!state.fileTypes || state.fileTypes.includes(type))
+            && (typeof state.fileFilter !== 'function' || state.fileFilter(folder))) {
+          const typed = _createFolderNode(root, folder, depth, state);
+          node.replaceWith(typed);
+          state.applyTreeView?.();
+          if (typeof replaceIcons === 'function') replaceIcons(typed);
+          const entry = state.nodeByPath?.get(path);
+          if (entry?.expand) await entry.expand();
+          return;
+        }
+      }
       if (expanded) {
         children.style.display = 'none';
         row.setAttribute('aria-expanded', 'false');
@@ -827,7 +845,9 @@
           if (current() && matches.length) _renderSearchResults(matches, query, { append: true });
         }
         if (current()) {
-          _renderSearchResults([...found.values()], query);
+          // 見つかった行は、届いた時点で並び順どおりに出し終えている。完了時に全行を作り直すと、
+          // 押している途中の行が別の要素へ入れ替わるので、1件も出ていない時（該当なしの表示）だけ描く。
+          if (!searchResults.querySelector('[data-path]')) _renderSearchResults([...found.values()], query);
           if (errors.length) status.textContent = '一部のフォルダを検索できませんでした。';
         }
       } catch (_) {

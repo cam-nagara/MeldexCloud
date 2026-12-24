@@ -440,8 +440,7 @@ historyRegisterSnapshotProvider('board:', {
   capture: () => (typeof _bdSnapshot === 'function' ? _bdSnapshot() : null),
   restore: (snap) => {
     if (snap == null || typeof _bdApplySnapshot !== 'function') return false;
-    _bdApplySnapshot(JSON.parse(snap));
-    if (typeof bdRender === 'function') bdRender();
+    if (_bdApplySnapshot(JSON.parse(snap), true) !== true && typeof bdRender === 'function') bdRender();
     if (typeof bdDirty === 'function') bdDirty();
   },
 });
@@ -535,7 +534,8 @@ function historyReserve(label, scope, detail, options = {}) {
         if (!finished) reservation.cancel();
       }
     },
-    cancel() {
+    // changed: 保存先は変わったが取り消しの手段を持てなかった時に渡す（やり直しの履歴は古くなるので戻さない）。
+    cancel(cancelOptions = {}) {
       if (finished) return;
       const scoped = _getStack(entry.scope);
       const stillReserved = scoped.undo.includes(entry) || scoped.redo.includes(entry);
@@ -547,7 +547,7 @@ function historyReserve(label, scope, detail, options = {}) {
         });
       });
       for (const wave of waves) {
-        if (!stillReserved) wave.invalidated = true;
+        if (!stillReserved || cancelOptions.changed) wave.invalidated = true;
         if (wave.pending === 1 && !wave.invalidated && !wave.stack.redo.length) {
           wave.stack.redo.push(...wave.redo);
         }
@@ -852,6 +852,8 @@ function renderHistoryList() {
   if (typeof updateUndoRedoButtonStates === 'function') updateUndoRedoButtonStates();
   const el = document.getElementById('rp-history-list');
   if (!el) return;
+  // パネルレイアウトで退避した履歴は再マウント時に pane-bridge が更新する。
+  if (el.parentElement?.matches?.('#legacy-views > #rp-history')) return;
   // 右側の非選択タブは、開いた時に最新の履歴を描く。独立パネルとボタン更新は従来どおり。
   if (el.parentElement?.matches?.('#right-panel > #rp-history.rp-content:not(.active)')) return;
   const html = _historyPanelHtml('rp-history-filter');

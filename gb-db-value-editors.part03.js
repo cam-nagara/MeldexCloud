@@ -850,11 +850,19 @@ function _showAutoFillStatusInput(dbPath, propName, ptc, currentValue) {
     busy = true;
     cancelButton.disabled = true;
     applyButton.disabled = true;
+    // 取り消しの枠は保存の前に取る（保存の完了後に積むと、保存中の Ctrl+Z が前の操作を戻す）。失敗したら枠を取り除く。
+    const changed = JSON.stringify(ptc || {}) !== JSON.stringify(newPtc);
+    const historyScope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
+    const reservation = changed && historyScope && typeof historyReserve === 'function'
+      ? historyReserve('列設定変更: ' + propName, historyScope) : null;
     try {
-      await Promise.resolve(setPropertyType(dbPath, propName, newPtc));
+      const saved = await Promise.resolve(setPropertyType(dbPath, propName, newPtc));
+      if (saved === false) { reservation?.cancel(); throw new Error('列が保護されているため変更できません'); }
+      if (reservation) reservation.capture(() => _ptPushTypeChangeHistory(dbPath, propName, ptc || {}, newPtc, null));
       showStatus(raw ? 'ステータス連動自動入力を設定' : '自動入力を解除');
       modalApi.close('saved');
     } catch (e) {
+      reservation?.cancel();
       showStatus('自動入力設定の保存に失敗: ' + (e?.message || e), true);
       busy = false;
       cancelButton.disabled = false;
@@ -864,7 +872,7 @@ function _showAutoFillStatusInput(dbPath, propName, ptc, currentValue) {
   };
 
   applyButton.addEventListener('click', confirm);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirm(); });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) confirm(); });
   modalApi.open();
   setTimeout(() => input.select(), 0);
   return modalApi;

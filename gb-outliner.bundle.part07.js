@@ -1,3 +1,216 @@
+  return finish;
+}
+
+function _outlinerRevealCopyDestination(path) {
+  const node = (typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(path) : null)
+    || Array.from(document.querySelectorAll('.tree-node[data-path]')).find(node => _folderDropPathsEqual(node.dataset.path, path));
+  const toggle = node?.querySelector(':scope > .tree-node-row > .tree-toggle');
+  if (toggle && toggle.dataset.expanded !== 'true') toggle.click();
+}
+
+function _outlinerUsesDesktopCopyProgress() {
+  const runtime = window.MeldexRuntimeAdapter;
+  return runtime?.isPwaMode?.() !== true && runtime?.isBrowserDataMode?.() !== true;
+}
+
+async function _outlinerPostCopyWithPreview(route, body, item, options = {}) {
+  if (typeof window.addEventListener !== 'function' || typeof window.removeEventListener !== 'function') return apiPost(route, body);
+  const prepared = window.MeldexStableCopyOperationIds?.prepare?.(route, body)
+    || { body: { ...body, operation_id: crypto.randomUUID() }, key: '' };
+  const origin = typeof state !== 'undefined' ? state.vaultPath : '';
+  let active = true, succeeded = false, finishPreview = null;
+  const abandon = () => {
+    active = false;
+    try { finishPreview?.('abandon'); } catch {} finishPreview = null;
+  };
+  const published = event => {
+    const detail = event.detail || {};
+    if (!active || finishPreview || detail.operation_id !== prepared.body.operation_id || !detail.new_path) return;
+    if ((typeof state !== 'undefined' ? state.vaultPath : '') !== origin) { abandon(); return; }
+    try { finishPreview = _beginOutlinerPublishedCopyPreview(item, detail); }
+    catch (error) { console.warn('[copy preview] 表示に失敗', error); }
+  };
+  window.addEventListener('meldex:copy-published', published);
+  window.addEventListener('meldex:dropbox-auth-session-changed', abandon);
+  window.addEventListener('meldex:mode-changed', abandon);
+  try {
+    if (options.revealTreeDestination) _outlinerRevealCopyDestination(body.dest_folder || _outlinerParentPath(body.path));
+    const nativeProgress = _outlinerUsesDesktopCopyProgress();
+    const result = await apiPost(route, nativeProgress ? { ...prepared.body, copy_publish_stream: true,
+      ...(options.nativeCopySnapshotGroup ? { copy_snapshot_group: options.nativeCopySnapshotGroup } : {}) } : prepared.body,
+      nativeProgress ? { priority: 'high', copyPublishStream: { operationId: prepared.body.operation_id, sourcePath: prepared.body.path } } : {});
+    succeeded = result?.ok !== false;
+    if (succeeded && active) window.MeldexStableCopyOperationIds?.complete?.(prepared.key);
+    return result;
+  } finally {
+    window.removeEventListener('meldex:copy-published', published);
+    window.removeEventListener('meldex:dropbox-auth-session-changed', abandon);
+    window.removeEventListener('meldex:mode-changed', abandon);
+    try { finishPreview?.(succeeded); } catch (error) { console.warn('[copy preview] 表示の確定に失敗', error); }
+  }
+}
+
+// ---- 複数の複製・貼り付けのコピーをまとめて送る（M-029 方針9。移動の move-batch と同じ考え方） ----
+// 以前は複製を2件ずつ /outliner/duplicate、貼り付けのコピーを1件ずつ /outliner/save-as で送り、
+// 1件ごとに編集ロックの取得・解除と表示の更新が走っていた（複製20件で約60回の要求・4.4秒）。
+// 2件以上は /outliner/copy-batch へまとめる。サーバーは1件の要求と同じ処理を項目ごとに通し、結果を項目ごとに返す
+// （ある項目の失敗は他へ影響しない）。項目ごとの operation_id は1件の要求と同じ作り方なので、応答を受け取れな
+// かった項目の再試行は同じ記録を引き継ぐ。ブラウザ内保存とまとめての経路が無い古い本体は従来どおり。
+const OUTLINER_COPY_BATCH_CHUNK = 100;
+let _outlinerCopyBatchUnsupported = false;
+
+function _outlinerCopyBatchUsable() {
+  const runtime = window.MeldexRuntimeAdapter;
+  return !_outlinerCopyBatchUnsupported && typeof apiPost === 'function'
+    && (runtime?.isDropboxMode?.() === true || (runtime?.isBrowserDataMode?.() !== true && runtime?.isPwaMode?.() !== true));
+}
+
+function _outlinerCopyBatchError(entry) {
+  const detail = entry?.detail;
+  const text = typeof detail === 'string' ? detail
+    : String(detail?.message || detail?.detail || (detail ? JSON.stringify(detail) : '') || 'コピーできませんでした');
+  const error = new Error(text);
+  error.status = Number(entry?.status) || 500;
+  error.userMessage = text;
+  error.payload = { detail };
+  return error;
+}
+
+// operation: 'duplicate'（同じフォルダへ複製）か 'save-as'（destFolder へ貼り付けのコピー）。
+// 戻り値: targets と同じ順の [{ target, res } | { target, error }]。まとめて送れない時は null（呼び出し側が1件ずつ送る）。
+async function _outlinerPostCopyBatch(operation, targets, destFolder, options = {}) {
+  const list = Array.from(targets || []);
+  if (list.length < 2 || !_outlinerCopyBatchUsable()) return null;
+  const route = operation === 'save-as' ? '/outliner/save-as' : '/outliner/duplicate';
+  const outcomes = [];
+  for (let start = 0; start < list.length; start += OUTLINER_COPY_BATCH_CHUNK) {
+    const chunk = list.slice(start, start + OUTLINER_COPY_BATCH_CHUNK);
+    const prepared = chunk.map(target => {
+      const body = operation === 'save-as' ? { path: target.path, dest_folder: destFolder } : { path: target.path };
+      return window.MeldexStableCopyOperationIds?.prepare?.(route, body)
+        || { body: { ...body, operation_id: crypto.randomUUID() }, key: '' };
+    });
+    const previews = new Map();
+    const originals = new Map(prepared.map((entry, index) => [entry.body.operation_id, chunk[index]]));
+    const previewOnSurface = options.onSurface || (fn => fn());
+    const previewGroups = new Map();
+    let previewFrame = 0;
+    let previewAbandoned = false;
+    const cancelPreviewFrame = () => {
+      if (previewFrame) cancelAnimationFrame(previewFrame);
+      previewFrame = 0;
+    };
+    const abandonPreview = () => {
+      previewAbandoned = true;
+      cancelPreviewFrame();
+      previewGroups.clear();
+      previews.forEach(finish => finish('abandon'));
+    };
+    const abandonedOutcomes = () => {
+      const error = new Error('接続先が変わったため、コピー結果は元の保存先で確認してください');
+      list.slice(start).forEach(target => outcomes.push({ target, error }));
+      return outcomes;
+    };
+    const queueRows = (parent, row, markPending) => {
+      if (!previewGroups.has(parent)) previewGroups.set(parent, []);
+      previewGroups.get(parent).push({ row, markPending });
+    };
+    const flushPreviews = () => {
+      previewFrame = 0;
+      previewOnSurface(() => {
+        for (const [parent, group] of previewGroups) {
+          try {
+            _folderApplySavedDropResults(parent, group.map(entry => entry.row), []);
+            group.forEach(entry => entry.markPending());
+          } catch (error) { console.warn('[copy preview] 表示に失敗', error); }
+        }
+      });
+      previewGroups.clear();
+    };
+    const published = ({ detail }) => {
+      const target = originals.get(detail?.operation_id);
+      if (previewAbandoned || !target || target.path !== detail.source_path || !detail.new_path || previews.has(target)) return;
+      previewOnSurface(() => previews.set(target, _beginOutlinerPublishedCopyPreview(target, detail, queueRows)));
+      if (!previewFrame && previewGroups.size) previewFrame = requestAnimationFrame(flushPreviews);
+    };
+    window.addEventListener?.('meldex:copy-published', published);
+    window.addEventListener?.('meldex:dropbox-auth-session-changed', abandonPreview);
+    window.addEventListener?.('meldex:mode-changed', abandonPreview);
+    let payload;
+    try {
+      const items = prepared.map(entry => ({ path: entry.body.path, operation_id: entry.body.operation_id }));
+      const nativeProgress = _outlinerUsesDesktopCopyProgress();
+      payload = await apiPost('/outliner/copy-batch', {
+        operation, ...(operation === 'save-as' ? { dest_folder: destFolder } : {}),
+        items, ...(nativeProgress ? { copy_publish_stream: true } : {}),
+      }, { silentError: true, ...(nativeProgress ? { priority: 'high', copyPublishStream: { items } } : {}) });
+    } catch (error) {
+      if (previewAbandoned) return abandonedOutcomes();
+      previewOnSurface(() => previews.forEach(finish => finish(false)));
+      if (!outcomes.length && [404, 405].includes(Number(error?.status))) {
+        // まとめての経路が無い本体（古い版・単独アプリ）: 1件ずつ送る
+        _outlinerCopyBatchUnsupported = true;
+        return null;
+      }
+      // 応答を受け取れなかった（通信の中断・時間切れ）。一部は作られたかもしれない。operation_id は残すので、
+      // 同じ項目の再試行は同じ記録を引き継ぐ（二重に作らない）。
+      const uncertain = new Error('コピーの結果を確認できませんでした。一覧を読み直して状態を確認してください'
+        + (error?.message ? `（${error.message}）` : ''));
+      uncertain.status = Number(error?.status) || 0;
+      uncertain.userMessage = uncertain.message;
+      chunk.forEach(target => outcomes.push({ target, error: uncertain }));
+      continue;
+    } finally {
+      cancelPreviewFrame();
+      previewGroups.clear();
+      window.removeEventListener?.('meldex:copy-published', published);
+      window.removeEventListener?.('meldex:dropbox-auth-session-changed', abandonPreview);
+      window.removeEventListener?.('meldex:mode-changed', abandonPreview);
+    }
+    if (previewAbandoned) return abandonedOutcomes();
+    const results = Array.isArray(payload?.results) ? payload.results : [];
+    chunk.forEach((target, index) => {
+      const row = results.length === chunk.length ? results[index] : null;
+      previewOnSurface(() => previews.get(target)?.(row?.ok === true));
+      if (row?.ok) {
+        window.MeldexStableCopyOperationIds?.complete?.(prepared[index].key);
+        outcomes.push({ target, res: row.value || { ok: true, new_path: row.new_path, new_name: row.new_name } });
+      } else {
+        outcomes.push({ target, error: row ? _outlinerCopyBatchError(row)
+          : Object.assign(new Error('コピーの結果を確認できませんでした。一覧を読み直して状態を確認してください'), { status: 0 }) });
+      }
+    });
+  }
+  return outcomes;
+}
+
+async function _outlinerDuplicateItems(items, options = {}) {
+  const result = { ok: 0, failed: 0, error: null, created: [] };
+  // 複製を取り消せるようにする（作ったものをゴミ箱へ移す。2026-11-21 ユーザー決定の「作る操作は取り消せる」。
+  // ツール・メニューの複製は記録していたが、フォルダツリー・フォルダパネルの右クリックの複製は記録していなかった:
+  // 2026-11-22 M-014 フォルダツリー網羅テスト）。複数を一度に複製した時は1回の取り消しで全部を戻す。
+  const historyScope = '';
+  const createdItems = [];
+  const reservation = typeof historyReserve === 'function' ? historyReserve('複製', historyScope) : null;
+  try {
+  const targets = Array.from(items || []);
+  // 2件以上はまとめて1回で送る（M-029 方針9）。まとめて送れない時は従来どおり2件ずつ。
+  const batched = typeof _outlinerPostCopyBatch === 'function' ? await _outlinerPostCopyBatch('duplicate', targets) : null;
+  for (let offset = 0; offset < targets.length; offset += batched ? targets.length : 2) {
+    const copyOptions = targets.length - offset > 1 && _outlinerUsesDesktopCopyProgress()
+      ? { ...options, nativeCopySnapshotGroup: crypto.randomUUID() } : options;
+    const outcomes = batched || await Promise.all(targets.slice(offset, offset + 2).map(async target => {
+      try { return { target, res: await _outlinerPostCopyWithPreview('/outliner/duplicate', { path: target.path }, target, copyOptions) }; }
+      catch (error) { return { target, error }; }
+    }));
+    const reflectedByParent = new Map();
+    for (const { target, res, error } of outcomes) {
+      if (error) { result.failed += 1; if (!result.error) result.error = error; continue; }
+      result.ok += 1;
+      const createdPath = res?.new_path || '';
+      if (createdPath) {
+        result.created.push(createdPath);
+        createdItems.push({ path: createdPath, type: target.type || '', kind: target.type === 'folder' ? 'folder' : 'file',
           name: res?.new_name || createdPath.split('/').pop() || createdPath });
         const parent = _outlinerParentPath(createdPath);
         if (!reflectedByParent.has(parent)) reflectedByParent.set(parent, []);
@@ -685,216 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
       });
       addSep();
     }
-  }
-
-  if (isMulti) {
-    addMenuItem(`プロパティ（${selectedCount}件）`, () => {
-      closeTreeContextMenu();
-      return showFolderSelectionProperties(treeSelection.getNodeData(), nodeEl);
-    }, null, 'info');
-    if (window.isAutoTagRuntimeAvailable?.() === true && contextOperationItems.length) {
-      addMenuItem(`自動タグ付け（${selectedCount}件）`, () => {
-        closeTreeContextMenu();
-        fvBulkAutoTag(contextOperationItems);
-      }, null, 'tags');
-    }
-    addSep();
-  }
-
-  // --- 新規作成サブメニュー ---（作成先が押した1項目で決まるため、複数選択時は出さない）
-  if (!isMulti && !(addParent && isItemLocked(addParent))) {
-    const createPanel = _outlinerCreateSubmenu('フォルダツリー新規作成');
-    _outlinerAppendSubmenu(menu, '新規作成', 'plus', createPanel);
-    _cloudPhase1CreateItems([['フォルダ','folder','folder'],['ノート','page','page'],['シナリオ','scriptnote','bookOpenText'],['シート','database','db'],['ボード','board','presentation'],['フォーム','form-app','clipboardList'],['マップ','map','map']]).forEach(([label,type,icon]) => {
-      _outlinerAppendMenuItem(createPanel, {
-        label,
-        icon,
-        action: async () => { closeTreeContextMenu(); await addItemAt(addParent, type); },
-      });
-    });
-  }
-  addSep();
-
-  // --- 開く系は利用頻度が高いため、上部の1つのサブメニューへ集約する ---
-  if (!isMulti && nodeData.path && !nodeData._isRoot) {
-    _outlinerAppendOpenSubmenu(menu, nodeData, nodeEl, () => window.GBOutlinerActivation?.activateNode(nodeEl));
-    addSep();
-  }
-
-  if (!isMulti && nodeData.path && !nodeData._isRoot
-      && typeof canShowContainedFiles === 'function' && canShowContainedFiles(nodeData)) {
-    addMenuItem('ファイル内のファイルを表示', () => {
-      closeTreeContextMenu();
-      showContainedFiles(nodeData);
-    }, null, 'files');
-    addSep();
-  }
-
-  // --- 編集ロック ---
-  if (!isMulti && window.MeldexFileIcons?.canEdit(nodeData) && !isItemLocked(nodeData.path)) {
-    addMenuItem('アイコンを変更', () => {
-      closeTreeContextMenu();
-      window.MeldexFileIcons.openPicker(nodeData, nodeEl.querySelector('.tree-icon') || nodeEl);
-    }, null, 'smile');
-    addSep();
-  }
-  if (!isMulti && nodeData.path && !isEntity) {
-    const locked = !!_fileLockEntryForPath(nodeData.path);
-    const systemLocked = typeof isSystemLockedItem === 'function' && isSystemLockedItem(nodeData.path);
-    const canEditLock = typeof isFileLockOwner === 'function' && isFileLockOwner();
-    if (systemLocked) {
-      const lockedItem = addMenuItem('システム保護', () => {}, null, 'lock');
-      lockedItem.style.opacity = '0.65';
-      lockedItem.style.cursor = 'default';
-      lockedItem.title = 'システム保護中です';
-      lockedItem.dataset.gbTooltip = lockedItem.title;
-    } else if (!canEditLock) {
-      const lockedItem = addMenuItem(locked ? '編集ロック中' : '編集ロック（管理者のみ）', () => {}, null, 'lock');
-      lockedItem.style.opacity = '0.65';
-      lockedItem.style.cursor = 'default';
-      lockedItem.title = '編集ロックの設定は管理者のみ可能です';
-      lockedItem.dataset.gbTooltip = lockedItem.title;
-    } else {
-      const lockPanel = _outlinerCreateSubmenu('編集ロック');
-      _outlinerAppendSubmenu(menu, '編集ロック', 'lock', lockPanel);
-      [['編集ロックする', true, 'lock'], ['編集ロック解除', false, 'unlock']].forEach(([label, val, icon]) => {
-        _outlinerAppendMenuItem(lockPanel, {
-          html: radioMark(locked === val) + _outlinerMenuIconHtml(icon, 12) + '<span>' + _outlinerEscHtml(label) + '</span>',
-          checked: locked === val,
-          action: async () => {
-          closeTreeContextMenu();
-          const changed = locked !== val ? await toggleItemLock(nodeData.path) : true;
-          if (!changed) return;
-          const lbl = nodeEl.querySelector('.tree-label');
-          if (lbl) lbl.style.fontStyle = isItemLocked(nodeData.path) ? 'italic' : '';
-          showStatus(val ? '編集ロックしました' : '編集ロックを解除しました');
-          },
-        });
-      });
-    }
-  }
-
-  const _locked = nodeData.path ? isItemLocked(nodeData.path) : false;
-
-  // --- メインカレンダーに設定（calendarタイプのみ） ---
-  if (!isMulti && nodeData.type === 'calendar' && nodeData.path) {
-    const mainCalId = localStorage.getItem('main-calendar-id');
-    const mainCalPath = localStorage.getItem('main-calendar-path');
-    const nodeFid = _pathToFileId(nodeData.path);
-    const isMain = (mainCalId && nodeFid && mainCalId === nodeFid) || mainCalPath === nodeData.path;
-    const calPanel = _outlinerCreateSubmenu('メインカレンダー');
-    _outlinerAppendSubmenu(menu, 'メインカレンダー', 'calendar', calPanel);
-    [['設定する', true], ['解除する', false]].forEach(([label, val]) => {
-      _outlinerAppendMenuItem(calPanel, {
-        html: radioMark(isMain === val) + '<span>' + _outlinerEscHtml(label) + '</span>',
-        checked: isMain === val,
-        action: () => {
-        closeTreeContextMenu();
-        const before = _captureMainCalendarSettingsHistory();
-        if (val) {
-          localStorage.setItem('main-calendar-path', nodeData.path);
-          const mcFid = _pathToFileId(nodeData.path);
-          if (mcFid) localStorage.setItem('main-calendar-id', mcFid);
-          showStatus(`「${nodeData.name}」をメインカレンダーに設定しました`);
-          _pushMainCalendarSettingsHistory('カレンダー: メインカレンダー設定', before, nodeData.path);
-        } else {
-          localStorage.removeItem('main-calendar-path');
-          localStorage.removeItem('main-calendar-id');
-          showStatus('メインカレンダー設定を解除しました');
-          _pushMainCalendarSettingsHistory('カレンダー: メインカレンダー解除', before, nodeData.path);
-        }
-        },
-      });
-    });
-  }
-
-  // --- バージョン管理（フォルダのみ） ---
-  if (!isMulti && (isFolder || isDB) && nodeData.path) {
-    addSep();
-    addMenuItem('バージョンを保存', async () => {
-      closeTreeContextMenu();
-      if (typeof saveFolderVersion !== 'function') {
-        showStatus('バージョンを保存できませんでした：この画面ではバージョン管理を使えません', true);
-        return;
-      }
-      await saveFolderVersion(nodeData.path);
-    }, null, 'save');
-    addMenuItem('バージョン管理', () => {
-      closeTreeContextMenu();
-      if (typeof openFolderVersionTab === 'function') openFolderVersionTab(nodeData.path);
-      else if (typeof openVersionTab === 'function') openVersionTab(nodeData.path, 'folder');
-    }, null, 'gitBranch');
-  }
-
-  // --- 画像ツール（フォルダのみ） ---
-  if (!isMulti && (nodeData.type === 'folder' || nodeData._isRoot) && nodeData.path) {
-    addMenuItem('重複ファイルを検出', () => {
-      closeTreeContextMenu();
-      showDuplicateScanModal(nodeData.path);
-    }, null, 'search');
-    addMenuItem('画像インデックスを作成', () => {
-      closeTreeContextMenu();
-      clipIndexFolder(nodeData.path);
-    }, null, 'image');
-  }
-
-  // --- 自動タグ付け（フォルダは深い階層まで再帰処理） ---
-  if (!isMulti && nodeData.path && !isEntity && window.isAutoTagRuntimeAvailable?.() === true) {
-    const recursiveAutoTag = isFolder || !!nodeData._isRoot;
-    addMenuItem(
-      recursiveAutoTag ? 'フォルダ内すべてを自動タグ付け' : '自動タグ付け',
-      () => {
-        closeTreeContextMenu();
-        if (typeof autoTagFolderTarget === 'function') {
-          autoTagFolderTarget(nodeData, { recursive: recursiveAutoTag });
-        } else {
-          showStatus('自動タグ付けを初期化できませんでした', true);
-        }
-      },
-      null,
-      'tags'
-    );
-  }
-
-  // --- ファイルのチャット（ファイル/DB/エントリのみ） ---
-  if (!isMulti && nodeData.path && nodeData.type !== 'folder' && !nodeData._isRoot) {
-    addMenuItem('チャットを開く', () => {
-      closeTreeContextMenu();
-      openFileChat(nodeData.path);
-    }, null, 'messageSquare');
-  }
-
-  // --- 比較（ファイル全般） ---
-  if (!isMulti && nodeData.path && nodeData.type !== 'folder' && !nodeData._isRoot && typeof showCompareModal === 'function') {
-    addMenuItem('比較...', () => {
-      closeTreeContextMenu();
-      showCompareModal(nodeData.path);
-    }, null, 'columns');
-  }
-
-  // --- この階層を閉じる（大量項目向けUI補助導線。§2.3） ---
-  // メニュー構築中に例外が起きても、以降の項目や末尾の_outlinerPlaceContextMenu(menu)を
-  // 必ず実行させる（例外1つでメニュー全体が出なくなる事態を避ける）。
-  try {
-    if (!isMulti && (isFolder || isDB)) {
-      const toggleEl = nodeEl.querySelector(':scope > .tree-node-row .tree-toggle');
-      if (toggleEl && toggleEl.dataset.expanded === 'true') {
-        addMenuItem('この階層を閉じる', () => {
-          closeTreeContextMenu();
-          window.GBOutlinerVirtualPin?.closeBranch(nodeEl);
-        }, null, 'chevronsUp');
-      }
-    }
-  } catch (err) {
-    console.error('[showTreeContextMenu] この階層を閉じるメニューの構築に失敗', err);
-  }
-
-  // --- 移動・リンクファイル・独立コピー（M-024 段階1。フォルダパネルと同じ項目・同じ処理） ---
-  const linkActions = window.MeldexFolderLinkActions;
-  if (linkActions?.moveItemsToPickedFolder && !isEntity && !nodeData._isRoot) {
-    const selected = (isMulti ? treeSelection.getNodeData() : [nodeData])
-      .filter(target => target?.path && !target._isRoot && target.type !== 'entity' && !target.contained_reference);
-    if (selected.length) {
-      addSep();
-      const lockedTarget = target => typeof isItemLocked === 'function' && isItemLocked(target.path);
-      const movable = selected.filter(target => !target.linked && !lockedTarget(target));

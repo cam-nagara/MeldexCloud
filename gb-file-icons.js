@@ -9,7 +9,10 @@
   let providerSerial = 0;
   const header = /^\uFEFF?---\r?\n(?:([\s\S]*?)\r?\n)?---(?:\r?\n|$)/;
   // .mel-board は拡張子が .mel-* でも先頭にフロントマターを持つMarkdown形式。中身で判定する。
-  const isJson = (path, text) => /\.(?:json|mel-[a-z-]+)$/i.test(path || '') && !/^\uFEFF?---(?:\r?\n|$)/.test(String(text || ''));
+  // 新形式の文書（.mbrd / .mnot / .msht など）は、中の本文の種類でJSONかフロントマターかを決める（本体の保存先と同じ判定）。
+  const packageBody = path => global.MeldexDocumentPackage?.formatForPath?.(path || '')?.[1] || '';
+  const isJson = (path, text) => (packageBody(path) ? /\.json$/i.test(packageBody(path)) : /\.(?:json|mfrm|mel-[a-z-]+)$/i.test(path || ''))
+    && !/^\uFEFF?---(?:\r?\n|$)/.test(String(text || ''));
   function readFields(text, path) {
     if (!String(text || '').trim()) return {};
     if (isJson(path, text)) {
@@ -197,6 +200,11 @@
     document.querySelectorAll('.fv-item[data-path]').forEach(element => {
       if (key(element.dataset.path) !== key(path)) return;
       if (element._folderItem) element._folderItem.display_icon = spec || '';
+      const badge = element.querySelector('.fv-document-format');
+      if (badge && element._folderItem?.type === 'form-app') {
+        const fallback = typeof _outlinerIconName === 'function' ? _outlinerIconName('form-app', path, false) : 'clipboardList';
+        badge.innerHTML = render(element._folderItem, 16, typeof lucide === 'function' ? lucide(fallback, 16) : '');
+      }
       const icon = element.querySelector('.fv-icon');
       if (icon) icon.innerHTML = render(element._folderItem || {path, display_icon:spec}, 36,
         typeof fileTypeIcon === 'function' ? fileTypeIcon(element._folderItem?.type || 'page') : '');
@@ -416,7 +424,12 @@
   function toolbarTarget(el) {
     const app = TOOLBAR_APPS[el.dataset.fileIconApp] || TOOLBAR_APPS.page;
     // 本体のシート・ノート・CSV・フォルダ表示は画面を1つだけ持つ（表示中のファイルが正）。
-    const path = String(el.dataset.fileIconPath || (app.current && app.current()) || tabPath(ownTab(el), app.keys) || '');
+    // 画面側が明示したパスを最優先にする。ただし同期が自分で書き込んだパスは明示ではない。それを明示として
+    // 読み返すと、同じタブでファイルが替わってもアイコンが前のファイルを指し続ける。解決できない間だけ直前の値を保つ。
+    const stamped = String(el.dataset.fileIconPath || '');
+    const explicit = stamped && stamped !== el._fileIconDerivedPath ? stamped : '';
+    const path = String(explicit || (app.current && app.current()) || tabPath(ownTab(el), app.keys) || stamped || '');
+    el._fileIconDerivedPath = explicit ? undefined : path;
     const item = {path, type: el.dataset.fileIconType || app.type};
     if (app.type === 'folder' && isRootPath(path)) item._isRoot = true;
     let reason = '';
@@ -600,7 +613,7 @@
         }
       }
     }
-    if (entry.kind !== 'directory' && !/\.(?:md|json|mel-[a-z-]+)$/i.test(path)) throw new Error('このファイル形式はアイコン変更に対応していません');
+    if (entry.kind !== 'directory' && !packageBody(path) && !/\.(?:md|json|mfrm|mel-[a-z-]+)$/i.test(path)) throw new Error('このファイル形式はアイコン変更に対応していません');
     const noteExists = !!await internals._resolveEntryHandle(provider, note);
     requireScope();
     const loaded = noteExists ? await global.MeldexDataAccess.requestJson('/file?path=' + encodeURIComponent(note)) : {content:'',etag:''};

@@ -884,11 +884,40 @@ function initIframeMarkup(scrollContainer, options = {}) {
 
     let saveTimer = null;
     let editor = null;
+    // Blur and a tail drag can flush the same draft. A rejected draft must remain retryable.
+    let submitted = options.localSurface ? JSON.stringify(data) : null;
+    let confirmed = submitted;
+    let submissionId = 0, confirmedId = 0;
+    const tailState = value => JSON.stringify([value.tail, value.tailX, value.tailY]);
     const persist = () => {
       const next = _notePayload(data, editor, note);
       Object.assign(data, next);
       if ((boardMode || options.localSurface) && String(item.id || '').startsWith('pending-note-')) {
         item._pendingData = next;
+        return;
+      }
+      if (options.localSurface && item.id && typeof apiPut === 'function') {
+        const snapshot = JSON.stringify(next);
+        if (snapshot === submitted) return;
+        submitted = snapshot;
+        const id = ++submissionId;
+        _updateBoardAnnotation(item.id, { data: next }, () => {
+          if (id > confirmedId) { confirmedId = id; confirmed = snapshot; }
+        }, () => {
+          if (id !== submissionId) return;
+          submitted = null;
+          // Roll back only this gesture. Keep later edits, including a drag in progress,
+          // and redraw without calling persist again or adding an undo entry.
+          if (!note.isConnected || note._annTailCtx?.data !== data) return;
+          const saved = JSON.parse(confirmed);
+          const current = tailState(data);
+          if (current === tailState(saved) || current !== tailState(JSON.parse(snapshot))) return;
+          if (saved.tail) AnnotationStickyTail.setTail(note, saved.tail, () => {});
+          else AnnotationStickyTail.removeTail(note, () => {});
+          for (const key of ['tailX', 'tailY']) {
+            if (Object.prototype.hasOwnProperty.call(saved, key)) data[key] = saved[key];
+          }
+        });
         return;
       }
       if (_updateBoardAnnotation(item.id, { data: next })) return;
@@ -939,6 +968,8 @@ function initIframeMarkup(scrollContainer, options = {}) {
     _installNoteResize(note, data, persist);
     if (typeof AnnotationStickyTail !== 'undefined') {
       AnnotationStickyTail.install(note, { data, persist, getColor: () => item.color || '#c48080' });
+      // Installation may normalize legacy tailX/tailY into a drawable tail.
+      if (options.localSurface && data.tail) confirmed = JSON.stringify(data);
     }
 
     const _deleteEmbeddedNote = () => {
@@ -1064,6 +1095,7 @@ function initIframeMarkup(scrollContainer, options = {}) {
         return button;
       };
       const persistTailState = () => {
+        if (options.localSurface) return persist();
         const payload = _notePayload(data, editor, note);
         if (item.id && !String(item.id).startsWith('pending-note-') && typeof apiPut === 'function') {
           if (!_updateBoardAnnotation(item.id, { data: payload })) {
@@ -1143,7 +1175,7 @@ function initIframeMarkup(scrollContainer, options = {}) {
       tailPanel.style.zIndex = '211';
       tailPanel.style.display = 'none';
       [['追加する', false], ['削除する', true]].forEach(([label, isRemove]) => {
-        const tailButton = createMenuButton({ label, action: isRemove ? 'tail-remove' : 'tail-add', role: 'menuitemradio', checked: hasTail === isRemove });
+        const tailButton = createMenuButton({ label, action: isRemove ? 'tail-remove' : 'tail-add', role: 'menuitemradio', checked: hasTail !== isRemove });
         tailButton.addEventListener('click', () => {
           closeMenu(false);
           applyTailOperation(isRemove);

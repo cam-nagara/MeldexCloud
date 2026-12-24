@@ -4,13 +4,14 @@
  * - Clean Folder Gallery (4:3 uniform cards) & 1-col List view with 1-tap open & long-press menu
  * - Sticky-Done Note format bar + '+' Block Insert sheet
  * - Accurate App Menu bottom sheet for every app (Board / Note / Folder / Sheet / Scenario / CSV)
- * Toggle off via localStorage 'meldex-mobile-notion-ui' = '0' or ?notion_ui=0.
+ * 利用者向けの「従来のスマホUIへ一時切替」は撤去した（2026-12-22）。以前の切替で保存された
+ * localStorage 'meldex-mobile-notion-ui' = '0' は消さずに読み飛ばし、このUIで起動する。
+ * 検査・開発用プレビューだけが ?notion_ui=0 と setEnabled(false)（その画面の間だけ）で外せる。
  */
 (function () {
   if (window.__MeldexMobileNotionUiInstalled) return;
   window.__MeldexMobileNotionUiInstalled = true;
 
-  const STORAGE_KEY = 'meldex-mobile-notion-ui';
   const CREATE_ITEMS = [
     { label: 'クイックメモ', type: 'quick-memo', icon: 'notebookPen' },
     { label: 'メモチャット', type: 'memo-chat', icon: 'messagesSquare' },
@@ -88,14 +89,16 @@
     else document.execCommand?.(cmd, false, arg || null);
   }
 
+  // 検査・開発用。保存はしないので、開き直すとこのUIへ戻る。
+  let _disabledForThisPage = false;
+
   function _isFeatureEnabled() {
     try {
       const params = new URLSearchParams(window.location.search || '');
       if (params.get('notion_ui') === '0') return false;
       if (params.get('notion_ui') === '1') return true;
-      if (localStorage.getItem(STORAGE_KEY) === '0') return false;
     } catch {}
-    return true;
+    return !_disabledForThisPage;
   }
 
   function _isAdaptiveLayoutEnabled() {
@@ -141,6 +144,8 @@
 
   function _inferTypeFromPath(path, rawType) {
     const lowPath = String(path || '').toLowerCase();
+    const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lowPath);
+    if (packageType) return packageType;
     if (lowPath.endsWith('.mel-board') || lowPath.endsWith('.board.md')) return 'board';
     if (lowPath.endsWith('.mel-scenario') || lowPath.endsWith('.scriptnote.json')) return 'scriptnote';
     if (lowPath.endsWith('.mel-sheet')) return 'database';
@@ -204,7 +209,7 @@
 
   function _getActivePaneContext() {
     try {
-      const paneId = window.GBLayout?.activePane;
+      const paneId = typeof GBLayout !== 'undefined' ? GBLayout.activePane : null;
       const tab = paneId && typeof GBTabs !== 'undefined' ? GBTabs.getActiveTab?.(paneId) : null;
       const component = tab && typeof getComponentInstance === 'function'
         ? (getComponentInstance(tab.id) || { paneId, tabId: tab.id, state: tab.state || {} })
@@ -268,11 +273,11 @@
   }
 
   function _getOpenTabs() {
-    const tabs = Array.from(document.querySelectorAll('.gb-pane-tab, .tab-item'));
+    const tabs = Array.from(document.querySelectorAll('.gb-pane-tabs-scroll > .gb-tab[data-tab-id], .gb-pane-tab, .tab-item'));
     return tabs
       .map((el) => {
         const title = (
-          el.querySelector('.gb-pane-tab-title, .tab-label')?.textContent
+          el.querySelector('.gb-tab-label, .gb-pane-tab-title, .tab-label')?.textContent
           || el.textContent
           || ''
         ).replace(/×$/, '').trim();
@@ -381,7 +386,7 @@
     if (_homeOpen) return;
     // Try pane/tab navigation back first (Notion-like history back)
     const { paneId } = _getActivePaneContext();
-    const backBtn = document.querySelector('.gb-pane.active .gb-pane-nav-back:not([disabled])');
+    const backBtn = document.querySelector('.gb-pane.gb-pane-active .gb-pane-nav-back:not([disabled])');
     if (backBtn) {
       backBtn.click();
       setTimeout(_syncAll, 140);
@@ -408,7 +413,7 @@
   function _navigateForward() {
     if (_rightOpen || _homeOpen) return;
     const { paneId } = _getActivePaneContext();
-    const fwdBtn = document.querySelector('.gb-pane.active .gb-pane-nav-forward:not([disabled])');
+    const fwdBtn = document.querySelector('.gb-pane.gb-pane-active .gb-pane-nav-forward:not([disabled])');
     if (fwdBtn) {
       fwdBtn.click();
       setTimeout(_syncAll, 140);
@@ -781,6 +786,8 @@
     const allDefs = quickMemo ? [...defs, quickMemo] : defs;
     allDefs.forEach((def) => {
       if (def.type === 'subpanel') return;
+      // 右ドックが未生成のときも、起動できない単独オートは表示しない。
+      if (def.type === 'auto' && !window.MeldexAutoLauncher?.available()) return;
       const targetGroup = isBottomType(def.type, null) ? bottomGroup : topGroup;
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -792,6 +799,11 @@
       btn.innerHTML = _icon(def.icon, 18, '•');
       btn.addEventListener('click', () => {
         const isLandscape = document.body?.dataset?.mnLayout === 'landscape';
+        if (def.type === 'auto') {
+          closeRightDrawer();
+          window.MeldexAutoLauncher.open();
+          return;
+        }
         if (def.type === 'quick-memo') {
           closeRightDrawer();
           _openQuickMemoMobile();
@@ -860,6 +872,8 @@
     _renderRightRail();
     _activateRightTab(tabId || _rightTab);
     _syncAll();
+    // 閉じている間に保留された「対象」欄の更新を、開いた時に流す。
+    if (typeof _syncLegacyRightPanelTargetHeaders === 'function') _syncLegacyRightPanelTargetHeaders();
   }
 
   // keepContents: the user only dismissed the drawer, so leave its contents in place until it has slid out.
@@ -1755,7 +1769,7 @@
 
   function openTabsSheet(opts) {
     const tabs = _getOpenTabs();
-    if (tabs.length <= 1) return;
+    if (!tabs.length) return;
     _openSheet('開いているページ', `${tabs.length} 件`, (scroll) => {
       const card = document.createElement('div');
       card.className = 'mn-list-card';
@@ -1764,6 +1778,7 @@
         row.type = 'button';
         row.className = 'mn-list-row';
         row.dataset.e2eId = `mn-tab-row-${idx}`;
+        if (t.el.dataset.tabId) row.dataset.tabId = t.el.dataset.tabId;
         row.innerHTML = [
           `<span class="mn-list-row-icon">${_icon(t.active ? 'check' : 'fileText', 18, '•')}</span>`,
           '<span class="mn-list-row-body">',
@@ -1778,7 +1793,54 @@
           t.el.click();
           setTimeout(_syncAll, 120);
         });
-        card.appendChild(row);
+        const more = t.el.querySelector('.gb-tab-more');
+        if (!more) {
+          card.appendChild(row);
+          return;
+        }
+        const line = document.createElement('div');
+        line.className = 'mn-page-tab-row';
+        const actions = document.createElement('button');
+        actions.type = 'button';
+        actions.className = 'mn-icon-btn';
+        actions.dataset.e2eId = `mn-tab-actions-${idx}`;
+        actions.dataset.tabId = t.el.dataset.tabId;
+        actions.setAttribute('aria-label', `${t.title}のタブ操作`);
+        actions.setAttribute('aria-haspopup', 'menu');
+        actions.innerHTML = _icon('list', 18, '…');
+        actions.addEventListener('click', () => {
+          if (!t.el.isConnected || more.disabled) return;
+          const rect = actions.getBoundingClientRect();
+          closeSheet();
+          t.el.dispatchEvent(new MouseEvent('contextmenu', {
+            bubbles: true, cancelable: true, clientX: rect.left, clientY: rect.bottom,
+          }));
+        });
+        // 「×」でそのタブを閉じる。未保存の確認など、閉じる時の保護は本体のタブと同じ処理に任せる。
+        const paneId = t.el.closest('.gb-pane')?.dataset?.paneId;
+        const tabId = t.el.dataset.tabId;
+        const tabsApi = typeof GBTabs !== 'undefined' ? GBTabs : window.GBTabs;
+        if (!paneId || !tabId || typeof tabsApi?.closeTab !== 'function') {
+          line.append(row, actions);
+          card.appendChild(line);
+          return;
+        }
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.className = 'mn-icon-btn';
+        close.dataset.e2eId = `mn-tab-close-${idx}`;
+        close.dataset.tabId = tabId;
+        close.setAttribute('aria-label', `${t.title}を閉じる`);
+        close.innerHTML = _icon('x', 18, '×');
+        close.addEventListener('click', async () => {
+          if (!t.el.isConnected) return;
+          // 確認画面が一覧の下に隠れないよう、先に一覧を閉じる。
+          closeSheet();
+          await tabsApi.closeTab(paneId, tabId);
+          setTimeout(_syncAll, 120);
+        });
+        line.append(row, actions, close);
+        card.appendChild(line);
       });
       scroll.appendChild(card);
     }, opts);
@@ -1895,14 +1957,6 @@
           icon: 'refreshCw',
           title: '最新の差分を再読み込み',
           run: () => { if (typeof reloadCurrentOpenFile === 'function') reloadCurrentOpenFile(); },
-        },
-        {
-          icon: 'toggleLeft',
-          title: '従来のスマホUIへ一時切替',
-          run: () => {
-            try { localStorage.setItem(STORAGE_KEY, '0'); } catch {}
-            refresh();
-          },
         },
       ];
       actions.forEach((act) => card.appendChild(_buildActionRow(act)));
@@ -3091,8 +3145,11 @@
 
   function refresh() {
     if (!document.body) return;
-    _ensureElements();
     const active = _isMobileActive();
+    // PC起動時は非表示のモバイル用ヘッダーとナビを作らない。
+    // 初めて幅が狭くなった時に作り、使用後に広げた時は通常どおり閉じる。
+    if (!active && !document.getElementById('mn-top-header')) return;
+    _ensureElements();
     if (active) {
       document.body.dataset.mobileNotionUi = '1';
       document.body.dataset.mnShowToolbar = '1';
@@ -3252,6 +3309,8 @@
     //    Both sides share one implementation so thresholds and feedback cannot drift apart.
     let edgeOpen = null;
     const isEdgeSwipeBlocked = (target) => {
+      // ボード描画面では端から始めたパンもキャンバスが扱う。ヘッダーの端は開閉用。
+      if (target?.closest?.('#bd-canvas')) return true;
       // Inside an open drawer the same movement means "drag to close" (gb-cloud-mobile.js)
       if (target?.closest?.('#sidebar.cloud-mobile-tree-screen-open, #mn-left-rail, #mn-right-drawer')) return true;
       if (target?.closest?.('.modal-overlay, .gb-modal-overlay, .gb-cal-modal-overlay, .link-modal-overlay, .cloud-mobile-menu-overlay, .cloud-mobile-overflow-overlay, .cloud-conflict-resolver-overlay, [role="dialog"], #ann-overlay, .ann-note, .cloud-mobile-annotationbar')) return true;
@@ -3354,6 +3413,10 @@
       if (e.clientX <= 36 || e.clientX >= vw - 36) return; // edges handled above
       if (!e.target?.closest?.('#main-area, #gb-subpanel-root, .cloud-mobile-side-drawer')) return;
       if (isSwipeExcludedTarget(e.target)) return;
+      // アノテートの操作中の横ドラッグ（線を引く、付箋やしっぽを動かす）は「戻る／進む」にしない。
+      // 付箋のしっぽを横へ伸ばすとフォルダ画面へ切り替わっていた（2026-12-23 M-014 フォーム網羅）。
+      if (document.body.classList.contains('ann-toolbar-active')
+          || e.target?.closest?.('.ann-note, .ann-tail-handle')) return;
       panelSwipe = { x: e.clientX, y: e.clientY, pointerId: e.pointerId, fired: false, dir: 0 };
     }, true);
 
@@ -3456,7 +3519,7 @@
     // PCデスクトップ表示（!_isMobileActive()）ではsubtree全体のclass/style常時監視を切断し、モバイル時のみ接続する（M-040）。
     const mo = new MutationObserver(records => {
       if (!_isMobileActive()) return;
-      if (records.every(record => record.target?.closest?.('#meldex-drop-indicator,#meldex-drop-hint'))) return;
+      if (records.every(record => record.target?.closest?.('#meldex-drop-indicator,#meldex-drop-hint,.meldex-drop-ghost'))) return;
       _scheduleSync();
     });
     let subtreeConnected = false;
@@ -3513,7 +3576,7 @@
       return document.body?.dataset?.mnLayout || _computeLayoutMode();
     },
     setEnabled(enabled) {
-      try { localStorage.setItem(STORAGE_KEY, enabled ? '1' : '0'); } catch {}
+      _disabledForThisPage = !enabled;
       refresh();
     },
   };

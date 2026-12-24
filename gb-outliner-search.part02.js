@@ -262,12 +262,16 @@ const MeldexUnifiedSearch = (() => {
     return { tagIds: [], tagMode: 'all' };
   }
 
-  function writeTagCondition(value) {
+  function writeTagCondition(value, save) {
     const next = {
       tagIds: Array.isArray(value?.tagIds) ? [...new Set(value.tagIds.map(String).filter(Boolean))] : [],
       tagMode: value?.tagMode === 'any' ? 'any' : 'all',
     };
-    try { localStorage.setItem(TAG_CONDITION_KEY, JSON.stringify(next)); } catch {}
+    if (typeof save === 'function') {
+      if (!save(TAG_CONDITION_KEY, next)) return false;
+    } else {
+      try { localStorage.setItem(TAG_CONDITION_KEY, JSON.stringify(next)); } catch {}
+    }
     window.dispatchEvent(new CustomEvent('meldex:search-tag-condition-changed', { detail: next }));
     return next;
   }
@@ -290,10 +294,12 @@ const MeldexUnifiedSearch = (() => {
     return next;
   }
 
-  function write(value) {
+  function write(value, save) {
     const next = { ...defaults, ...(value || {}) };
     if (!Object.values(next).some(Boolean)) next.name = true;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    if (typeof save === 'function') {
+      if (!save(STORAGE_KEY, next)) return false;
+    } else localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     window.dispatchEvent(new CustomEvent('meldex:search-scopes-changed', { detail: next }));
     return next;
   }
@@ -361,7 +367,7 @@ const MeldexUnifiedSearch = (() => {
     return hints;
   }
 
-  function show(anchor) {
+  function show(anchor, options = {}) {
     const existing = document.querySelector('.meldex-search-scope-popup');
     if (existing?._searchScopeAnchor === anchor) { existing._removeSearchScope(); return null; }
     document.querySelectorAll('.meldex-search-scope-popup').forEach(node => node._removeSearchScope?.() || node.remove());
@@ -377,8 +383,7 @@ const MeldexUnifiedSearch = (() => {
       const input = document.createElement('input');
       input.type = 'checkbox'; input.checked = state[key]; input.dataset.searchScope = key;
       input.addEventListener('change', () => {
-        state[key] = input.checked;
-        const saved = write(state);
+        const saved = write({ ...read(), [key]: input.checked }, options.save) || read();
         popup.querySelectorAll('[data-search-scope]').forEach(box => { box.checked = !!saved[box.dataset.searchScope]; });
       });
       row.append(input, document.createTextNode(label)); popup.appendChild(row);
@@ -422,7 +427,7 @@ const MeldexUnifiedSearch = (() => {
     btn.type = 'button'; btn.dataset.searchScopeTrigger = 'true'; btn.dataset.e2eId = options.e2eId || 'search-scope-trigger';
     btn.className = options.className || 'gb-btn gb-btn-sm gb-btn-icon'; btn.title = '検索対象'; btn.setAttribute('aria-label', '検索対象を設定');
     btn.innerHTML = typeof lucide === 'function' ? lucide('slidersHorizontal', 14) : '⚙';
-    btn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); show(btn); });
+    btn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); show(btn, options); });
     if (options.afterElement?.parentElement === anchorParent) options.afterElement.insertAdjacentElement('afterend', btn);
     else anchorParent.appendChild(btn);
     return btn;
@@ -474,7 +479,7 @@ const MeldexUnifiedSearch = (() => {
         anchor: btn,
         closeOnOutside: true,
         onChange: (tagIds, mode) => {
-          writeTagCondition({ tagIds, tagMode: mode });
+          if (writeTagCondition({ tagIds, tagMode: mode }, options.save) === false) return false;
           if (typeof options.onChange === 'function') options.onChange(tagIds, mode);
         },
       });
@@ -1172,7 +1177,7 @@ function _searchResultLabel(path) {
 function _searchResultKind(path, type) {
   const lower = String(path || '').toLowerCase();
   if (type === 'database' || lower.endsWith('.mel-sheet')) return 'database';
-  if (type === 'scriptnote' || type === 'scenario' || lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
+  if (type === 'scriptnote' || type === 'scenario' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower) === 'scriptnote' || lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json') || lower.endsWith('.scenario.json')) return 'scriptnote';
   if (type === 'timer' || lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';
   if (type === 'csv' || lower.endsWith('.csv')) return 'csv';
   if (type === 'board' || lower.endsWith('.mel-board') || lower.endsWith('.board.md')) return 'board';
@@ -1385,9 +1390,13 @@ async function doVaultReplace(all) {
 
   let result;
   let scriptnotes;
+  // 全体の置換は取り消し・やり直しの対象（共通の履歴）。枠は保存の前に取り、置換できなかった時は取り除く。
+  // 何も変わらなかった失敗では、それ以前に取り消した操作の「やり直し」を消さない。
+  const replaceReservation = typeof historyReserve === 'function' ? historyReserve('全体置換: ' + q + ' → ' + r, '', null, { preserveRedoOnCancel: true }) : null;
+  let replaceHistoryFilled = false;
   try {
     scriptnotes = await _prepareVaultReplaceScriptnotes(targets);
-    if (!requireCurrentConditions()) return;
+    if (!requireCurrentConditions()) { replaceReservation?.cancel(); return; }
     // flushで保存した場合は検索時の版が古くなるため、確定後の版で条件付き保存する。
     for (const { editor, path } of scriptnotes) {
       const target = targets.find(item => item.path === path);
@@ -1396,13 +1405,31 @@ async function doVaultReplace(all) {
     result = await apiPut('/replace-batch', {
       targets, search: q, replace: r, case: caseSensitive, regex: useRegex, all,
     });
+    if (replaceReservation && result?.restore_id) {
+      const restorePaths = (Array.isArray(result.files) ? result.files : []).map(file => file?.path).filter(Boolean);
+      const restore = direction => async () => {
+        const restoreScriptnotes = await _prepareVaultReplaceScriptnotes(restorePaths.map(path => ({ path, etag: '' })));
+        const restored = await apiPut('/replace-batch/restore', { restore_id: result.restore_id, direction, paths: restorePaths });
+        const text = `全体置換を${direction === 'undo' ? '取り消しました' : 'やり直しました'}（${restored?.file_count || 0}ファイル）`;
+        showStatus(text, false);
+        const statusEl = document.getElementById('sp-status');
+        if (statusEl) statusEl.textContent = text;
+        try { await _refreshVaultReplaceScriptnotes(restoreScriptnotes); } catch (_) {}
+        _reloadViewAfterVaultReplace();
+      };
+      replaceReservation.fill(restore('undo'), restore('redo'), '全体置換: ' + q + ' → ' + r);
+      replaceHistoryFilled = true;
+    }
   } catch (error) {
+    if (!replaceHistoryFilled) replaceReservation?.cancel();
     const statusText = error?.message || '一括置換に失敗しました';
     showStatus(statusText, true);
     document.getElementById('sp-status').textContent = statusText;
     return;
   }
 
+  // 置換は入ったが控えを持てなかった時（大きすぎる等）は、やり直しの履歴は古くなるので戻さない。
+  if (!replaceHistoryFilled) replaceReservation?.cancel({ changed: Number(result?.count || 0) > 0 });
   const statusText = `${result?.count || 0}箇所（${result?.file_count || 0}ファイル）を置換しました`;
   showStatus(statusText, false);
   document.getElementById('sp-status').textContent = statusText;
@@ -1412,6 +1439,11 @@ async function doVaultReplace(all) {
   catch (error) { showStatus('全体置換は保存しましたが、画面を更新できませんでした: ' + error.message, true); }
 
   // 開いているファイルを再読み込み（置換結果を反映）
+  await _reloadViewAfterVaultReplace();
+}
+
+// 全体置換とその取り消し・やり直しの後、開いている画面へ保存先の内容を反映する。
+async function _reloadViewAfterVaultReplace() {
   try {
     const lastView = JSON.parse(localStorage.getItem('lastView') || '{}');
     if (lastView.type === 'page' && lastView.path) openPage(lastView.label || '', lastView.path);

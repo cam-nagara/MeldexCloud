@@ -96,25 +96,35 @@
     const input = document.getElementById(cfg.inputId);
     if (!handle || !input || handle.dataset.chatResizeBound === '1') return;
     handle.dataset.chatResizeBound = '1';
+    let pendingHeight = true;
+    const restoreOnce = () => {
+      if (!pendingHeight) return;
+      pendingHeight = false;
+      _restoreHeight(handle, input, cfg);
+    };
     if (typeof ResizeObserver !== 'undefined') {
       const team = cfg.inputId === 'team-input';
       const controls = document.getElementById(team ? 'team-send-btn' : 'chat-send-btn')?.parentElement;
       const composer = document.getElementById(team ? 'team-composer' : 'chat-composer');
       if (controls && composer) {
-        const syncMinimum = () => {
+        const syncMinimum = ([entry]) => {
+          // 表示されるまでは通知に含まれる寸法だけで判定する。
+          if (entry.borderBoxSize?.[0]?.blockSize === 0) return;
           const height = controls.getBoundingClientRect().height;
-          if (height > 0) composer.style.setProperty('--chat-composer-min-height', height + 'px');
+          if (height <= 0) return;
+          composer.style.setProperty('--chat-composer-min-height', height + 'px');
+          restoreOnce();
         };
+        // 非表示の欄は初回通知で高さが 0。表示された時点の実寸で保存値を戻す。
         new ResizeObserver(syncMinimum).observe(controls);
-        syncMinimum();
-      }
-    }
+      } else restoreOnce();
+    } else restoreOnce();
     if (!handle.getAttribute('role')) handle.setAttribute('role', 'separator');
     if (!handle.getAttribute('aria-orientation')) handle.setAttribute('aria-orientation', 'horizontal');
     if (!handle.getAttribute('aria-controls')) handle.setAttribute('aria-controls', cfg.inputId);
     if (!handle.getAttribute('aria-label')) handle.setAttribute('aria-label', cfg.label || '入力欄の高さを調整');
     if (!handle.getAttribute('aria-keyshortcuts')) handle.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown Home End');
-    _restoreHeight(handle, input, cfg);
+    handle.addEventListener('focus', restoreOnce, { once: true });
 
     const wheelTarget = _resizeTarget(input);
     if (wheelTarget && wheelTarget.dataset.chatWheelBound !== '1') {
@@ -128,6 +138,7 @@
     handle.addEventListener('pointerdown', event => {
       if (event.button !== 0) return;
       event.preventDefault();
+      restoreOnce();
       const startY = event.clientY;
       const target = _resizeTarget(input);
       const startHeight = target.getBoundingClientRect().height || parseFloat(target.style.height) || _bounds(handle, input, cfg).min;
@@ -153,6 +164,7 @@
     handle.addEventListener('keydown', event => {
       if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
+      restoreOnce();
       const bounds = _bounds(handle, input, cfg);
       const target = _resizeTarget(input);
       const current = target.getBoundingClientRect().height || bounds.min;

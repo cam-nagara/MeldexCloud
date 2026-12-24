@@ -381,7 +381,9 @@ class BacklinksComponent extends ContextRailComponent {
   static toolType = 'backlinks';
 
   renderTarget() {
-    if (!this.el) return;
+    // 折り畳んだドックはDOMに残り、対象変更イベントだけは届く。
+    if (!this._active || !this.el?.isConnected || !this.el.getClientRects().length
+        || this.el.closest('#mn-right-drawer:not(.open)')) return;
     const ctx = _railContextSnapshot();
     this._renderTargetHeader(ctx);
     if (ctx.targets[0]?.kind === 'folder') return this._empty('フォルダそのものはバックリンクの対象外です');
@@ -1096,14 +1098,17 @@ class VersionComponent extends ToolComponent {
     const version = entry.snapshot_version || '';
     const type = entry.version_type || entry.snapshot_kind || this.state.versionType || 'file';
     if (type === 'folder') {
-      return `<button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('timelineShowFolderFiles', path, version, 'folder')} title="一覧">${typeof lucide === 'function' ? lucide('eye', 12) : '一覧'}</button>
+      return `${this._versionOwnerUnverifiedBadge(entry)}<button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('timelineShowFolderFiles', path, version, 'folder')} title="一覧">${typeof lucide === 'function' ? lucide('eye', 12) : '一覧'}</button>
         ${entry.type === 'auto' ? `<button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('timelinePromoteFolder', path, version, 'folder')} title="手動復元ポイントとして保存">${typeof lucide === 'function' ? lucide('bookmarkPlus', 12) : '保存'}</button>` : ''}
         <button class="gb-btn gb-btn-xs gb-btn-warn" ${this._versionButtonAttrs('timelineRestoreFolder', path, version, 'folder')} title="復元">${typeof lucide === 'function' ? lucide('rotateCcw', 12) : '復元'}</button>
         ${entry.type === 'named' ? `<button class="gb-btn gb-btn-xs gb-btn-danger" ${this._versionButtonAttrs('timelineDeleteFolder', path, version, 'folder')} title="削除">${typeof lucide === 'function' ? lucide('trash2', 12) : '削除'}</button>` : ''}`;
     }
     return `<button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('timelinePreview', path, version, type)} title="表示">${typeof lucide === 'function' ? lucide('eye', 12) : '表示'}</button>
       <button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('timelineCompare', path, version, type)} title="比較">${typeof lucide === 'function' ? lucide('gitCompare', 12) : '比較'}</button>
-      <button class="gb-btn gb-btn-xs gb-btn-warn" ${this._versionButtonAttrs('timelineRestore', path, version, type)} title="復元">${typeof lucide === 'function' ? lucide('rotateCcw', 12) : '復元'}</button>
+      ${this._versionOwnerUnverifiedBadge(entry)}${entry.unrestorable
+        ? `<span class="gb-badge gb-badge-auto gb-badge-unrestorable" title="${esc(this._versionUnrestorableReason)}">復元不可</span>
+      <button class="gb-btn gb-btn-xs gb-btn-warn" disabled aria-disabled="true" title="${esc(this._versionUnrestorableReason)}">${typeof lucide === 'function' ? lucide('rotateCcw', 12) : '復元'}</button>`
+        : `<button class="gb-btn gb-btn-xs gb-btn-warn" ${this._versionButtonAttrs('timelineRestore', path, version, type)} title="復元">${typeof lucide === 'function' ? lucide('rotateCcw', 12) : '復元'}</button>`}
       ${entry.type === 'named' ? `<button class="gb-btn gb-btn-xs gb-btn-danger" ${this._versionButtonAttrs('timelineDelete', path, version, type)} title="削除">${typeof lucide === 'function' ? lucide('trash2', 12) : '削除'}</button>` : ''}`;
   }
 
@@ -1184,6 +1189,18 @@ class VersionComponent extends ToolComponent {
       .replace(/[^a-zA-Z0-9]/g, char => '_' + char.charCodeAt(0).toString(16).padStart(4, '0'));
   }
 
+  // 復元できない版（標準の形式を以前の方法で文字として積んだ版）の理由。行には短い印だけを出し、理由はツールチップへ。
+  // 持ち主を確かめられない版（場所だけで結び付いた古い版）の印。復元の時に、今の内容との比較つきで確かめる（gb-history）。
+  _versionOwnerUnverifiedBadge(entry) {
+    return entry?.owner_unverified
+      ? ' <span class="gb-badge gb-badge-auto gb-badge-owner-unverified" title="この版は場所だけで結び付いています。別のファイル・フォルダの版の可能性があります">持ち主未確認</span>'
+      : '';
+  }
+
+  get _versionUnrestorableReason() {
+    return 'この版は以前の保存方法で内容が壊れているため復元できません';
+  }
+
   _versionButtonAttrs(action, path, versionName = '', vType = '', location = '') {
     const id = ['version', vType, path, versionName, action, location]
       .map(value => this._versionE2eToken(value))
@@ -1212,7 +1229,7 @@ class VersionComponent extends ToolComponent {
       } else {
         folderVersions.forEach(v => {
           const dt = this._formatVersionDate(v);
-          const label = v.label ? ' — ' + esc(v.label) : '';
+          const label = (v.label ? ' — ' + esc(v.label) : '') + this._versionOwnerUnverifiedBadge(v);
           const fileCount = v.file_count || 0;
           const totalSize = v.total_size ? formatFileSize(v.total_size) : '';
           const badge = v.auto ? '<span class="gb-badge gb-badge-auto">自動</span>' : '<span class="gb-badge gb-badge-manual">手動</span>';
@@ -1248,14 +1265,18 @@ class VersionComponent extends ToolComponent {
       versions.forEach(v => {
         const dt = this._formatVersionDate(v);
         const badge = v.auto ? '<span class="gb-badge gb-badge-auto">自動</span>' : '<span class="gb-badge gb-badge-manual">手動</span>';
-        const label = v.label ? ' — ' + esc(v.label) : '';
+        const label = (v.label ? ' — ' + esc(v.label) : '') + (v.unrestorable
+          ? ` <span class="gb-badge gb-badge-auto gb-badge-unrestorable" title="${esc(this._versionUnrestorableReason)}">復元不可</span>` : '')
+          + this._versionOwnerUnverifiedBadge(v);
         fileListHtml += `<div class="gb-history-row gb-history-row-compact">
           ${badge}<span class="gb-history-label">${esc(dt)}${label}</span>
           <span class="gb-history-size">${esc(formatFileSize(v.size))}</span>
           <div class="gb-history-actions">
             <button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('preview', path, v.name, vType)}>表示</button>
             <button class="gb-btn gb-btn-xs" ${this._versionButtonAttrs('compare', path, v.name, vType)}>比較</button>
-            <button class="gb-btn gb-btn-xs gb-btn-warn" ${this._versionButtonAttrs('restore', path, v.name, vType)}>復元</button>
+            ${v.unrestorable
+              ? `<button class="gb-btn gb-btn-xs gb-btn-warn" disabled aria-disabled="true" title="${esc(this._versionUnrestorableReason)}">復元</button>`
+              : `<button class="gb-btn gb-btn-xs gb-btn-warn" ${this._versionButtonAttrs('restore', path, v.name, vType)}>復元</button>`}
             <button class="gb-btn gb-btn-xs gb-btn-danger" ${this._versionButtonAttrs('delete', path, v.name, vType)}>${lucide('x', 12)}</button>
           </div>
         </div>`;

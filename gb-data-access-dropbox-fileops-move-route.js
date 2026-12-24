@@ -100,6 +100,9 @@
             ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
             : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false)))),
           _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures),
+          typeof _resumeBoundAnnotationMove !== 'function' ? null : _runPostMutationStep(failures, 'annotations', () =>
+            _resumeBoundAnnotationMove(provider, { ...event, providerId, providerRev: plan.selected.intent.provider_rev,
+              checkWorkspace: plan.checkWorkspace })),
         ]);
         if (failures.length) {
           throw Object.assign(new Error('移動後の関連データを更新できませんでした'), {
@@ -318,6 +321,11 @@
         { name: 'stored-paths', run: () => (typeof _rewriteStoredPathsForProvider === 'function'
           ? _rewriteStoredPathsForProvider(provider, sourcePath, destPath, kind === 'directory')
           : Promise.resolve(_rewriteStoredPaths(sourcePath, destPath, kind === 'directory'))) },
+        ...(kind === 'file' && typeof _resumeBoundAnnotationMove === 'function' ? [{
+          name: 'annotations', run: () => _resumeBoundAnnotationMove(provider, {
+            ...mapping, providerId: destinationId, providerRev: selected.intent.provider_rev,
+          }),
+        }] : []),
         { name: 'path-mutation-hooks', run: async () => {
           const warnings = [];
           await _runPathMutationHooksSafe({ action: 'move', ...mapping, providerId: destinationId, operationId }, warnings);
@@ -1197,6 +1205,16 @@
           && (/\.(?:md|txt)$/i.test(sourcePath) || (!!tailSink && DEFERRED_REFERENCE_FILE.test(sourcePath)))
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
         const answersEarly = !!tailSink && !!journalRecord;
+        // Older synchronous providers return no move receipt. Preserve the
+        // source proof before it disappears. Dropbox's fast route exits above.
+        let compatibilityProof = null;
+        if (!sourceFresh && !journalRecord && !physicalAlreadyApplied && source.kind === 'file'
+            && !provider.statPathFresh && provider.refreshMetadata && window.MeldexCloudAnnotationTargetResolver?.hasRecentAsset) {
+          const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, sourcePath);
+          if (_annotationTargetResolver().hasRecentAsset(adapter, sourcePath)) {
+            compatibilityProof = await _annotationTargetResolver().freshProviderIdentity(provider, sourcePath);
+          }
+        }
         signal?.throwIfAborted();
         let effectiveDestPath = destPath;
         let receipt;
@@ -1279,7 +1297,6 @@
             };
           }
           console.warn('[cloud-move] 後処理を予約できないため、移動の応答前に更新します。', marker.reason);
-          // The annotation update reads its own plan when none was prepared.
           deferAftercare = false;
         }
         const canDeferReferences = !mappings && identityMatches && journalRecord?.intent?.alias_scope
@@ -1293,6 +1310,11 @@
           if (typeof alias?.record !== 'function') throw new Error('Cloud移動の旧パス互換台帳を利用できません');
           await alias.record(provider, { ...mapping, providerId: providerId || sourceProviderId });
         });
+        if (compatibilityProof) {
+          await _runPostMutationStep(warnings, 'annotations', () => _resumeBoundAnnotationMove(provider, {
+            ...mapping, providerId: compatibilityProof.id, providerRev: compatibilityProof.rev,
+          }));
+        }
         // The pre-move journal already gives current clients an identity-bound
         // old path. Materialize the separate compatibility record later.
         if (!mappings && !deferAliasPublication) await publishAlias();
@@ -1814,7 +1836,9 @@
             const oldPath = direction === 'reverse' ? entry.destination : entry.source;
             const newPath = direction === 'reverse' ? entry.source : entry.destination;
             await _runPostMutationStep(warnings, 'csv-sidecars', () => _relocateCsvSidecars(provider, oldPath, newPath, false, false));
-            await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: false, operationId }, warnings);
+            await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: false, operationId,
+              ...(/^id:[A-Za-z0-9_-]+$/.test(entry.stable_id) && provider._idPathIndex?.get?.(entry.stable_id) === newPath
+                ? { providerId: entry.stable_id } : {}) }, warnings);
           }
           let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
           await _runPostMutationStep(warnings, 'references', async () => {
@@ -1828,7 +1852,7 @@
           window.dispatchEvent(new CustomEvent('meldex:batch-paths-renamed', {
             detail: { operationId, direction, entries: (entries || []).map(entry => ({ source: entry.source, destination: entry.destination })) },
           }));
-          return { ok: warnings.length === 0, warnings, relocate };
+          return { ok: warnings.length === 0 && !relocate.failed_count, warnings, relocate };
         },
       };
     }

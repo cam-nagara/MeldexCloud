@@ -224,12 +224,14 @@
         };
       };
       fs.discardQueuedOpen = () => { shared.queuedOpenPath = ''; };
-      fs.saveBoardAs = async (content, suggestedName) => {
-        const saved = await options.saveContentAs(content, suggestedName, { appId: 'board' });
+      fs.saveBoardAs = async (content, suggestedName, isDestinationCurrent) => {
+        const saved = await options.saveContentAs(content, suggestedName, { appId: 'board', isDestinationCurrent });
         if (!saved) return null;
+        if (isDestinationCurrent && !isDestinationCurrent()) throw new Error('保存中に保存先が変わりました');
         fs.setRootHandle(options.virtualHandle(options.dirname(saved.path)));
         return {
           ...saved.config,
+          etag: saved.etag,
           path: saved.path,
           initialPath: saved.path,
           root: options.dirname(saved.path),

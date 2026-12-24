@@ -657,8 +657,8 @@
   display: none;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: var(--ui-h-2xs, 18px);
+  height: var(--ui-h-2xs, 18px);
   padding: 0;
   z-index: 2;
   line-height: 1;

@@ -31,7 +31,10 @@
       // 起動要求には未保存の本文がない。失敗を保存失敗として残すと、
       // prepareClose が同じ「本体で開く」の再試行を止めてしまう。
       const path = String(args[0] || '').split('?')[0].replace(/^\/api(?=\/)/, '');
-      if (name === 'apiPost' && path === '/standalone/open-target') return original.apply(this, args);
+      // 行指定のPOSTは読込専用。失敗も成功も未保存のセルの状態を変えない。
+      if (name === 'apiPost' && (path === '/standalone/open-target' || path === '/pivot/window')) {
+        return original.apply(this, args);
+      }
       if (name === 'apiPost' && (path === '/outliner/add' || path === '/outliner/rename')) {
         return track(original.apply(this, args), { affectsError: false });
       }

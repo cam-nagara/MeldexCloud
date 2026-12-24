@@ -110,7 +110,7 @@ function _dbEnsureCreatedEntitiesVisibleLocally(ctx, dbPath, createdNames, optio
   return renderCtx;
 }
 
-function _dbRemoveNamesFromCurrentManualOrder(dbPath, names) {
+function _dbRemoveNamesFromCurrentManualOrder(dbPath, names, confirmedCtx = null) {
   if (!dbPath || !names?.length || typeof getDbViewConfig !== 'function' || typeof saveDbViewConfig !== 'function') return false;
   const cfg = getDbViewConfig(dbPath);
   const target = typeof _getCurrentDbViewConfigEntryFromConfig === 'function'
@@ -121,7 +121,11 @@ function _dbRemoveNamesFromCurrentManualOrder(dbPath, names) {
   const next = target.manualOrder.filter(name => !blocked.has(name));
   if (next.length === target.manualOrder.length) return false;
   target.manualOrder = next;
-  saveDbViewConfig(dbPath, cfg);
+  // ローカルの削除成功が確定した大表だけ、既存の直列保存へ直ちに渡す。
+  // 仮の非表示・失敗の復元や、共有先の連続変更は通常のまとめ書きを維持する。
+  const flush = confirmedCtx && !confirmedCtx.destroyed && confirmedCtx.dbPath === dbPath
+    && next.length >= 1000 && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  saveDbViewConfig(dbPath, cfg, flush ? { flushBackend: true, ctx: confirmedCtx } : {});
   return true;
 }
 
@@ -141,19 +145,26 @@ function _dbPlaceCreatedEntitiesInManualOrder(ctx, dbPath, createdNames, options
   const initialOrder = !target.sortConfig?.key && target.manualOrder == null && !renderCtx?._dbVirtualRows?.config?.groupByProp;
   const manual = initialOrder ? shown : target.manualOrder;
   const added = createdNames[0];
+  // 同じ同期処理中に採番用に列挙した件数を再利用する。別の表なら従来どおり確認する。
+  const snapshot = opts.snapshot;
   if (opts.position === 'append' && !opts.baselineOrder && !opts.placements && createdNames.length === 1
       && Array.isArray(shown) && Array.isArray(manual) && shown.length === manual.length
       && renderCtx._lastEntityNames?.length === shown.length + 1 && renderCtx._lastEntityNames[shown.length] === added
       && shown.every((name, i) => name === manual[i] && name === renderCtx._lastEntityNames[i]
         && name !== added && Object.prototype.hasOwnProperty.call(entitiesMap, name))
-      && Object.keys(entitiesMap).length === shown.length + 1) {
+      && (snapshot?.entitiesMap === entitiesMap && snapshot.count != null
+        ? snapshot.count === shown.length && Object.prototype.hasOwnProperty.call(entitiesMap, added)
+        : Object.keys(entitiesMap).length === shown.length + 1)) {
     const tail = shown.length ? [shown[shown.length - 1], added] : [added];
     const delta = _dbCreatedRowsDelta(renderCtx, dbPath, target, tail, new Set([added]), initialOrder);
     if (delta) {
       target.sortConfig = { key: 'manual', dir: 'asc' };
       if (initialOrder) target.manualOrder = shown.concat(added);
       else manual.push(added);
-      saveDbViewConfig(dbPath, cfg);
+      // ローカルの末尾追加は作成応答で確定できる。連続操作で置き換わった
+      // 保存や、名前が変わって書き直しの必要な仮の順序を先に送らない。
+      const local = !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+      saveDbViewConfig(dbPath, cfg, { afterCreate: local ? opts.afterCreate : null });
       _dbRenderEntityCreateContext(renderCtx, dbPath, delta);
       if (initialOrder) {
         // 手動順へ切り替わった既存行の説明も、作り直した時と同じにする。
@@ -286,7 +297,7 @@ function _dbRemoveCreatedEntitiesLocally(ctx, dbPath, names, options = {}) {
   }
 }
 
-function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family) {
+function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family, snapshot) {
   const normalize = typeof _dbNormalizePath === 'function'
     ? _dbNormalizePath
     : (path) => String(path || '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -295,6 +306,7 @@ function _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family) {
   // 採番と通信失敗時の照合で使うのは同じ接頭辞の名前だけ。旧形式では保存名も調べる。
   const collectNames = entities => {
     const keys = Object.keys(entities || {});
+    if (snapshot && entities === entitiesMap) snapshot.count = keys.length;
     return displayNamesOnly && family ? keys.filter(name => name.startsWith(family)) : keys;
   };
   const names = new Set(collectNames(entitiesMap));
@@ -344,7 +356,8 @@ function _dbCreateEntityOptimistic(ctx, dbPath, options) {
   const entitiesMap = ctx?.pivotData?.entities || {};
   const baseName = createOpts.baseName || '無題';
   const family = typeof _dbNextLocalEntityName === 'function' ? (String(baseName).trim() || '無題') : '';
-  const existing = _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family);
+  const snapshot = { entitiesMap };
+  const existing = _dbCollectEntityNamesForCreate(ctx, dbPath, entitiesMap, family, snapshot);
   const localName = typeof _dbNextLocalEntityName === 'function'
     ? _dbNextLocalEntityName(dbPath, existing, baseName)
     : _entityDefaultName(baseName, existing.length + 1);
@@ -377,7 +390,7 @@ function _dbCreateEntityOptimistic(ctx, dbPath, options) {
   const trackedPromise = typeof _dbRegisterPendingEntityCreate === 'function'
     ? _dbRegisterPendingEntityCreate(dbPath, localName, createPromise)
     : createPromise;
-  return { name: localName, entity: optimisticEntity, renderCtx, promise: trackedPromise, baseName, baseline: existing };
+  return { name: localName, entity: optimisticEntity, renderCtx, promise: trackedPromise, baseName, baseline: existing, snapshot };
 }
 
 // サーバーが実際に付けた名前が楽観行の仮名と異なる場合、ローカル表示（エンティティ
@@ -717,11 +730,14 @@ async function _handleNewEntryClick(ctx) {
   };
   const viewBefore = typeof captureDbViewConfigHistory === 'function' ? captureDbViewConfigHistory(dbPath) : null;
   const created = _dbCreateEntityOptimistic(ctx, dbPath, { baseName: '無題', skipRender: true });
-  const renderCtx = _dbPlaceCreatedEntitiesInManualOrder(created.renderCtx || ctx, dbPath, [created.name], { position: 'append' }) || created.renderCtx;
+  const renderCtx = _dbPlaceCreatedEntitiesInManualOrder(created.renderCtx || ctx, dbPath, [created.name], {
+    position: 'append', afterCreate: created.promise, snapshot: created.snapshot,
+  }) || created.renderCtx;
   const viewAfter = typeof captureDbViewConfigHistory === 'function' ? captureDbViewConfigHistory(dbPath) : null;
   // 行メニューの追加と同じく、表示へ反映した直後に取り消し履歴を積む（取り消しは保存の完了を待つ）。
   const historyItems = _dbTrackCreatedEntityForHistory(dbPath, renderCtx, created, viewBefore, viewAfter);
   keepBottom();
+  renderCtx?._dbVirtualRows?.mountAppendedRow?.(created.name);
   requestAnimationFrame(() => { keepBottom(); setTimeout(keepBottom, 120); setTimeout(keepBottom, 360); setTimeout(keepBottom, 900); });
   _dbKeepNewEntryRowVisible(renderCtx);
   // 選択と入力先を新しい行の名前へ移し、その場で名前の編集を始める（押した直後に打った文字・日本語の確定入力を

@@ -1146,7 +1146,79 @@
     return /too_many_write_operations|too_many_requests/i.test(String(text || ''));
   }
 
+  // 保存（書き込み）の通信がやり直しに入ったら、処理パネルへ「保存中」を出す。1回目で通る通常の保存では何も出さず、
+  // 通信も増やさない。やり直しが終われば、通っても通らなくても消す（失敗の理由は各画面がステータス欄へ出す）。
+  // 同時にやり直している保存は1行にまとめ、ほかの処理がすでに処理パネルへ進捗を出している間は足さない（二重表示にしない）。
+  const DROPBOX_WRITE_ROUTE_RE = /^files\/(?:upload|delete|move|copy|create_folder|restore)/;
+  let _retryingSaves = 0;
+  let _retryingSaveFailed = false;
+  let _retryingSaveHandle = null;
+  let _retryingSaveUnsubscribe = null;
+  let _retryingSaveShowing = false;
+  // やり直し中の保存がある間、処理パネルに処理中の行が1つは見えているようにする。ほかの処理がすでに進捗を
+  // 持っていればその行をすぐ見せるだけで行は足さず、その処理が先に終わったら「保存中」の行を出す。
+  function _retryingSaveShow() {
+    const progress = window.MeldexOperationProgress;
+    if (!_retryingSaves || _retryingSaveHandle || _retryingSaveShowing || !progress) return;
+    _retryingSaveShowing = true;
+    try { _retryingSaveShowNow(progress); } finally { _retryingSaveShowing = false; }
+  }
+  function _retryingSaveShowNow(progress) {
+    let others = [];
+    try { others = progress.list({ includeHidden: true }).filter(operation => !progress.isTerminalStatus(operation.status)); } catch (_) {}
+    if (others.length) {
+      others.forEach(operation => { try { if (!operation.visible) progress.get(operation.id)?.showNow?.(); } catch (_) {} });
+      return;
+    }
+    try {
+      _retryingSaveHandle = progress.begin({ kind: 'cloud-save', label: '保存中',
+        message: '通信をやり直しています', background: true, showImmediately: true });
+    } catch (_) { _retryingSaveHandle = null; }
+  }
+  function _retryingSaveBegin(label) {
+    if (!DROPBOX_WRITE_ROUTE_RE.test(String(label || ''))) return false;
+    const progress = typeof window !== 'undefined' ? window.MeldexOperationProgress : null;
+    if (!progress || typeof progress.begin !== 'function') return false;
+    _retryingSaves += 1;
+    if (!_retryingSaveUnsubscribe && typeof progress.subscribe === 'function') {
+      let ready = false;
+      _retryingSaveUnsubscribe = progress.subscribe(() => { if (ready) _retryingSaveShow(); });
+      ready = true;
+    }
+    _retryingSaveShow();
+    return true;
+  }
+  function _retryingSaveEnd(succeeded) {
+    _retryingSaves = Math.max(0, _retryingSaves - 1);
+    if (!succeeded) _retryingSaveFailed = true;
+    if (_retryingSaves) return;
+    if (_retryingSaveUnsubscribe) { const stop = _retryingSaveUnsubscribe; _retryingSaveUnsubscribe = null; try { stop(); } catch (_) {} }
+    const handle = _retryingSaveHandle;
+    _retryingSaveHandle = null;
+    _retryingSaveFailed = false;
+    if (!handle) return;
+    try {
+      // 失敗の理由は各画面がステータス欄へ出す。処理パネルには失敗の行を残さない
+      // （電話幅では残った行がボード名などを隠し、次の操作を妨げていた）。
+      handle.dispose();
+    } catch (_) {}
+  }
+
   async function _fetchDropboxAttempts(label, fetcher) {
+    let retryingSave = false;
+    const noteRetry = () => { if (!retryingSave) retryingSave = _retryingSaveBegin(label); };
+    try {
+      const response = await _fetchDropboxAttemptsNow(label, fetcher, noteRetry);
+      if (retryingSave) _retryingSaveEnd(!!response.ok);
+      return response;
+    } catch (error) {
+      // 利用者の取り消し・接続先の変更による中止は失敗として出さない。
+      if (retryingSave) _retryingSaveEnd(error?.name === 'AbortError');
+      throw error;
+    }
+  }
+
+  async function _fetchDropboxAttemptsNow(label, fetcher, noteRetry) {
     let lastError = null;
     for (let attempt = 0; attempt <= DROPBOX_WRITE_LOCK_MAX_RETRIES; attempt += 1) {
       try {
@@ -1157,12 +1229,14 @@
         if (!response.ok && DROPBOX_RETRY_STATUSES.has(response.status) && attempt < DROPBOX_API_MAX_RETRIES) {
           const waitMs = _retryAfterMs(response, attempt);
           _noteDropboxWait(label, response.status, waitMs);
+          noteRetry();
           await _sleep(waitMs);
           continue;
         }
         if (!response.ok && attempt < DROPBOX_WRITE_LOCK_MAX_RETRIES && await _isRetryableWriteLockResponse(response)) {
           const waitMs = _writeLockRetryDelayMs(response, attempt);
           _noteDropboxWait(label, 409, waitMs, 'too_many_write_operations');
+          noteRetry();
           await _sleep(waitMs);
           continue;
         }
@@ -1172,6 +1246,7 @@
         lastError = err;
         _noteDropboxWait(label, err?.name === 'DropboxTimeoutError' ? 'timeout' : 'network', 0, err?.message);
         if (attempt >= DROPBOX_API_MAX_RETRIES) break;
+        noteRetry();
         await _sleep(Math.min(500 * (2 ** attempt), 4000));
       }
     }
@@ -1325,6 +1400,25 @@
     }
     _readFolderCache.set(key, { entries, until: Date.now() + 30000, at: Date.now() });
     return true;
+  }
+
+  // 一覧を取り直したが控えへ入れられなかった時（取得中に別の書き込みが重なった時）に、そのフォルダの
+  // 古い控えだけを捨てる。捨てないと、取り直した一覧で画面に出た項目を、古い控えが30秒間「無い」と答える。
+  // 新しい内容を入れ直さないのは、重なった書き込みの結果が取り直した一覧に入っていない場合があるため。
+  async function forgetReadFolderEntries(path, options) {
+    if (typeof path !== 'string') return;
+    let resolvedPath = path;
+    let namespaceKind = _normalizeNamespaceKind(options?.namespaceKind);
+    try {
+      const resolved = resolveFileLocation(path, namespaceKind);
+      if (resolved && typeof resolved.path === 'string') {
+        resolvedPath = resolved.path;
+        namespaceKind = _normalizeNamespaceKind(resolved.namespaceKind);
+      }
+    } catch {}
+    const key = await _readFolderKey(resolvedPath === '/' ? '' : resolvedPath.replace(/\/+$/, ''), { namespaceKind });
+    _readFolderCache.delete(key);
+    _readFolderPending.delete(key);
   }
 
   async function _guardMissingRead(path, options) {
@@ -1701,6 +1795,7 @@
     queueStats: () => ({ active: _apiActive, queued: _apiQueue.length }),
     readFolderEntries: _readFolderEntries,
     seedReadFolderEntries,
+    forgetReadFolderEntries,
     isMissingReadPath: _isMissingReadPath,
     getCurrentAccount,
     getSpaceUsage,

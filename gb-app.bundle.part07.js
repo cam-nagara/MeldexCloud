@@ -1,3 +1,196 @@
+  if (!path) return false;
+  const previous = window._meldexEmbeddedViewerFilePath || '';
+  // 画像を開いた後でツリーの別の行を選んだ場合、最初の画像の読み込み通知が
+  // 後から届く。表示中のファイルが変わっていない時だけ選択を優先する。
+  const keepTreeSelection = window.GBOutlinerActivation?.selectionShowsInMain?.() === false
+    && typeof treeSelection !== 'undefined' && treeSelection.lastClicked?.isConnected
+    && treeSelection.has(treeSelection.lastClicked)
+    && (path === state.currentPagePath || (typeof _outlinerHighlightPathMatches === 'function'
+      && _outlinerHighlightPathMatches(state.currentPagePath, path)));
+  window._meldexEmbeddedViewerFilePath = path;
+  state.currentPagePath = path;
+  if (!keepTreeSelection) {
+    if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(path);
+  }
+  if (typeof _showFileInfoInDetailPanel === 'function') _showFileInfoInDetailPanel(path);
+  // フォルダから埋込みPDFを開く場合、タブの論理pathはフォルダのままでも
+  // アノテート対象はビューワーが現在表示しているPDFを優先する。同一PDFの
+  // ページ送りでは再取得せず、ファイル切替時だけ一覧を更新する。
+  const base = value => String(value || '').replace(/#page=\d+$/i, '').replace(/[\\/]$/, '');
+  if (base(previous) !== base(path) && typeof _rememberRpAnnotationCurrentTarget === 'function') {
+    _rememberRpAnnotationCurrentTarget(path);
+    if (document.getElementById('rp-annotation')?.classList.contains('active') && typeof loadRpAnnotationList === 'function') {
+      void loadRpAnnotationList();
+    }
+  }
+  return true;
+}
+
+const _VIEWER_FOLDER_NAV_FILE_EXTS = new Set([
+  '.png', '.apng', '.jpg', '.jpeg', '.jpe', '.jfif', '.gif', '.bmp', '.webp',
+  '.svg', '.ico', '.avif', '.tif', '.tiff', '.heic', '.heif', '.psd', '.psb',
+  '.pdf',
+]);
+const _viewerFolderNavDisplayableCache = new Map();
+
+function _viewerFolderNavCleanPath(path) {
+  return String(path || '').replace(/\\/g, '/').split('#')[0].split('?')[0].replace(/\/+$/, '');
+}
+
+function _viewerFolderNavExt(path) {
+  const name = _viewerFolderNavCleanPath(path).split('/').pop() || '';
+  const index = name.lastIndexOf('.');
+  return index >= 0 ? name.slice(index).toLowerCase() : '';
+}
+
+function _viewerFolderNavIsDisplayableFile(path) {
+  return _VIEWER_FOLDER_NAV_FILE_EXTS.has(_viewerFolderNavExt(path));
+}
+
+function _viewerFolderNavParentPath(path) {
+  const clean = _viewerFolderNavCleanPath(path);
+  if (!clean) return '';
+  if (!_viewerFolderNavIsDisplayableFile(clean)) return clean;
+  const index = clean.lastIndexOf('/');
+  return index >= 0 ? clean.slice(0, index) : '';
+}
+
+function _viewerFolderNavCurrentFolderFromMessage(msg) {
+  const folderPath = _viewerFolderNavCleanPath(msg?.folderPath || '');
+  if (folderPath) return folderPath;
+  return _viewerFolderNavParentPath(msg?.currentPath || msg?.path || state.currentPagePath || '');
+}
+
+function _viewerFolderNavNodePath(node) {
+  return _viewerFolderNavCleanPath(node?._nodeData?.path || node?.dataset?.path || '');
+}
+
+function _viewerFolderNavPathMatches(nodePath, targetPath) {
+  if (typeof _outlinerHighlightPathMatches === 'function') return _outlinerHighlightPathMatches(nodePath, targetPath);
+  const a = _viewerFolderNavCleanPath(nodePath).toLowerCase();
+  const b = _viewerFolderNavCleanPath(targetPath).toLowerCase();
+  return !!a && !!b && (a === b || a.endsWith('/' + b) || b.endsWith('/' + a));
+}
+
+function _viewerFolderNavIsFolderNode(node) {
+  const data = node?._nodeData || {};
+  if (!node || node.style?.display === 'none') return false;
+  return data.type === 'folder' || data._isRoot === true;
+}
+
+function _viewerFolderNavFolderNodes() {
+  const candidates = [...document.querySelectorAll('#outliner-tree .tree-node, #body-home .tree-node')];
+  return candidates.filter(node => _viewerFolderNavIsFolderNode(node) && _viewerFolderNavNodePath(node));
+}
+
+function _viewerFolderNavFindIndex(nodes, targetPath) {
+  if (!targetPath) return -1;
+  return nodes.findIndex(node => _viewerFolderNavPathMatches(_viewerFolderNavNodePath(node), targetPath));
+}
+
+function _viewerFolderNavDelay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function _viewerFolderNavEnsureNodeExpanded(node) {
+  const toggle = node?.querySelector?.(':scope > .tree-node-row .tree-toggle');
+  if (!toggle || toggle.dataset.expanded === undefined || toggle.dataset.expanded === 'true') return false;
+  const childrenDiv = node.querySelector(':scope > .tree-children');
+  toggle.click();
+  for (let i = 0; i < 30; i++) {
+    await _viewerFolderNavDelay(100);
+    if (!childrenDiv) break;
+    if (!childrenDiv.classList.contains('collapsed') && childrenDiv.dataset.loaded === 'true') break;
+  }
+  return true;
+}
+
+async function _viewerFolderNavEnsureAncestorsExpanded(node) {
+  const ancestors = [];
+  let parent = node?.parentElement?.closest?.('.tree-node') || null;
+  while (parent) {
+    ancestors.unshift(parent);
+    parent = parent.parentElement?.closest?.('.tree-node') || null;
+  }
+  for (const ancestor of ancestors) {
+    await _viewerFolderNavEnsureNodeExpanded(ancestor);
+  }
+}
+
+async function _viewerFolderNavRevealCurrentFolder(folderPath, options = {}) {
+  if (!folderPath) return;
+  if (typeof _autoExpandToPath === 'function') {
+    try { await _autoExpandToPath(folderPath, true); } catch {}
+  }
+  if (!options.skipHighlight && typeof highlightOutlinerNode === 'function') {
+    try { highlightOutlinerNode(folderPath, { noScroll: true }); } catch {}
+  }
+  await _viewerFolderNavDelay(50);
+}
+
+function _viewerFolderNavDisplayableFromBrowseItems(items) {
+  const files = Array.isArray(items) ? items.filter(item => item && item.type !== 'folder') : [];
+  const images = files.filter(item => item.type === 'image' || _viewerFolderNavIsDisplayableFile(item.path || item.name || ''))
+    .filter(item => _viewerFolderNavExt(item.path || item.name || '') !== '.pdf');
+  const pdfs = files.filter(item => _viewerFolderNavExt(item.path || item.name || '') === '.pdf');
+  return {
+    has: images.length > 0 || pdfs.length > 0,
+    hasImage: images.length > 0,
+    firstImage: images[0] || null,
+    firstPdf: pdfs[0] || null,
+  };
+}
+
+async function _viewerFolderNavDisplayableInFolder(folderPath) {
+  const key = _viewerFolderNavCleanPath(folderPath);
+  if (!key) return { has: false, hasImage: false, firstImage: null, firstPdf: null };
+  if (_viewerFolderNavDisplayableCache.has(key)) return _viewerFolderNavDisplayableCache.get(key);
+  const result = await apiFetch('/browse?path=' + encodeURIComponent(key) + '&all_files=true')
+    .then(items => _viewerFolderNavDisplayableFromBrowseItems(items))
+    .catch(() => ({ has: false, hasImage: false, firstImage: null, firstPdf: null }));
+  _viewerFolderNavDisplayableCache.set(key, result);
+  return result;
+}
+
+function _viewerFolderNavOpenTarget(folderPath, result, targetIframe = null) {
+  const url = result?.hasImage
+    ? '/viewer?folder=' + encodeURIComponent(folderPath)
+    : (result?.firstPdf?.path ? '/viewer?pdf=' + encodeURIComponent(result.firstPdf.path) : '');
+  if (!url) return;
+  if (targetIframe) {
+    // サブパネルのビューワーからの移動は、そのビューワーだけを切り替える。メインのビューワー・
+    // フォルダツリーの選択・プロパティは動かさない（2つ目の表示面がメインを奪わないようにする）。
+    const resolvedUrl = window.MeldexResourceUrl?.rewriteInternalUrl?.(url) || url;
+    const preparedIframe = typeof _gbPrepareUntrustedIframe === 'function'
+      ? _gbPrepareUntrustedIframe(targetIframe, resolvedUrl)
+      : targetIframe;
+    _gbOpenViewerIframe(preparedIframe || targetIframe, url, resolvedUrl, { skipGlobalUi: true, skipHighlight: true });
+    return;
+  }
+  const targetPath = result?.hasImage ? folderPath : (result?.firstPdf?.path || folderPath);
+  if (typeof highlightOutlinerNode === 'function') highlightOutlinerNode(targetPath);
+  openViewer(url);
+}
+
+async function _navigateViewerFolderByTreeOrder(direction, currentFolderPath, targetIframe = null) {
+  await _viewerFolderNavRevealCurrentFolder(currentFolderPath, { skipHighlight: !!targetIframe });
+  let cursorPath = currentFolderPath;
+  for (let guard = 0; guard < 400; guard++) {
+    const nodes = _viewerFolderNavFolderNodes();
+    if (!nodes.length) break;
+    let cursorIndex = _viewerFolderNavFindIndex(nodes, cursorPath);
+    if (cursorIndex < 0) cursorIndex = direction > 0 ? -1 : nodes.length;
+    const candidate = nodes[cursorIndex + direction];
+    if (!candidate) break;
+    await _viewerFolderNavEnsureAncestorsExpanded(candidate);
+    const candidatePath = _viewerFolderNavNodePath(candidate);
+    if (!candidatePath) {
+      cursorPath = '';
+      continue;
+    }
+    const result = await _viewerFolderNavDisplayableInFolder(candidatePath);
+    if (result.has) {
+      _viewerFolderNavOpenTarget(candidatePath, result, targetIframe);
       return true;
     }
     const expanded = await _viewerFolderNavEnsureNodeExpanded(candidate);
@@ -705,196 +898,3 @@ function showMobileToolMenu(e) {
   });
   document.body.appendChild(menu);
   const br = btn.getBoundingClientRect();
-  if (typeof positionPopup === 'function') {
-    positionPopup(menu, br, { prefer: 'bottom', gap: 2 });
-  } else {
-    { const z = _getZoom(); menu.style.left = Math.max(4, Math.min(br.left / z, window.innerWidth / z - menu.offsetWidth - 4)) + 'px'; menu.style.top = (br.bottom / z + 2) + 'px'; }
-    if (typeof clampPopupToViewport === 'function') clampPopupToViewport(menu);
-  }
-  closeOnPointer = function closeMobileToolMenuOnPointer(ev) {
-    if (!menu.contains(ev.target)) closeMenu(false);
-  };
-  closeOnKey = function closeMobileToolMenuOnKey(ev) {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      closeMenu(true);
-      return;
-    }
-    const rows = focusableItems();
-    if (!rows.length) return;
-    const currentIndex = Math.max(0, rows.indexOf(document.activeElement));
-    let nextIndex = currentIndex;
-    if (ev.key === 'ArrowDown') nextIndex = (currentIndex + 1) % rows.length;
-    else if (ev.key === 'ArrowUp') nextIndex = (currentIndex - 1 + rows.length) % rows.length;
-    else if (ev.key === 'Home') nextIndex = 0;
-    else if (ev.key === 'End') nextIndex = rows.length - 1;
-    else return;
-    ev.preventDefault();
-    rows[nextIndex]?.focus();
-  };
-  setTimeout(() => {
-    if (menuClosed || !menu.isConnected) return;
-    document.addEventListener('pointerdown', closeOnPointer, true);
-    document.addEventListener('keydown', closeOnKey, true);
-  }, 0);
-  menu.querySelector('.gb-context-menu-item')?.focus();
-}
-
-// OS テーマ変更を監視
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if (detectCurrentTheme() === 'OSに合わせる' || localStorage.getItem('editor-theme-name') === 'OSに合わせる') {
-    applyThemePreset('OSに合わせる');
-    saveColorSettings();
-  }
-});
-
-// HTML ビューワーのナビゲーション。外部URLのiframe履歴は同一オリジン制約で
-// 状態を安全に読めないため、Meldexから明示的に開いたURLだけを管理する。
-function _gbMoveHtmlViewerHistory(delta) {
-  const nextIndex = _gbHtmlViewerHistory.index + delta;
-  if (nextIndex < 0 || nextIndex >= _gbHtmlViewerHistory.entries.length) {
-    _gbUpdateHtmlViewerNavButtons();
-    return false;
-  }
-  const nextUrl = _gbHtmlViewerHistory.entries[nextIndex];
-  if (!_gbSetHtmlViewerSrc(nextUrl, null, { skipHistory: true })) return false;
-  _gbHtmlViewerHistory.index = nextIndex;
-  _gbUpdateHtmlViewerNavButtons();
-  return true;
-}
-function htmlNavBack() { return _gbMoveHtmlViewerHistory(-1); }
-function htmlNavForward() { return _gbMoveHtmlViewerHistory(1); }
-function htmlNavigate(url) { if (!url) return; _gbSetHtmlViewerSrc(url); }
-function htmlRefresh() { const f = _gbPrepareUntrustedIframe(document.getElementById('html-iframe')); if (f) try { f.contentWindow.location.reload(); } catch { f.src = f.src; } }
-_gbUpdateHtmlViewerNavButtons();
-
-// ============================================================
-// 最後のポインタ操作がフォルダツリー内かどうかを追跡
-// gb-editor.js の Delete ハンドラが誤削除防止に使う
-// ============================================================
-document.addEventListener('pointerdown', (e) => {
-  try {
-    window._lastPointerInTree = !!(e.target && e.target.closest && e.target.closest('#outliner-tree'));
-  } catch {}
-}, true);
-
-// ============================================================
-// 共通コンテキストメニューの閉じる処理
-// ============================================================
-document.addEventListener('pointerdown', (e) => {
-  // gb-mobile-tab-gesture-router.js のスマホ用タブ切替メニュー(.gb-mobile-tab-menu)は
-  // 位置制御の都合で document.body 直下に付き、.gb-context-menu の子ではない。
-  // ここで除外しないと、.gb-context-menu を内側に持つポップアップ（アイコン
-  // ピッカー等）でタブ切替メニューの項目をタップするたびに「外側クリック」と
-  // 誤判定され、切替と同時に親のコンテキストメニューごと消えてしまう
-  // （2026-08-13 バグ報告で確認）。
-  if (!e.target?.closest?.('.gb-context-menu') && !e.target?.closest?.('.gb-mobile-tab-menu')) {
-    document.querySelectorAll('.gb-context-menu').forEach(m => {
-      if (m._isPopupChildTarget?.(e.target)) return;
-      if (m._popupChildSelector && e.target?.closest?.(m._popupChildSelector)) return;
-      if (typeof m._requestClose === 'function') m._requestClose();
-      else m.remove();
-    });
-  }
-}, true);
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  const menus = document.querySelectorAll('.gb-context-menu');
-  if (!menus.length) return;
-  // ダイアログとして振る舞う要素（アイコンピッカー等）はrole="dialog"/"alertdialog"を
-  // 持ち、自分自身のEscapeキー処理（document への capture 登録）で自分だけを閉じ、
-  // フォーカス復帰やリスナー解除も自前で行う契約を持つ。
-  //
-  // このリスナーはページ読み込み時に document のbubbleフェーズへ登録されるため、
-  // モーダルが開いた時に登録される最前面判定（gb-ui.js の onEscKey、
-  // GBDialogKeyboard.topmostDialog 等）より必ず先に発火する。ここで無条件に
-  // .gb-context-menu を全部 remove() してキー入力をそのまま素通しすると、背後の
-  // 親ダイアログが「ピッカーはもう無い」と誤認して一緒に閉じてしまう
-  // （アイコンピッカー Escape 早期消去バグ）。
-  //
-  // dialog ロールを持つメニューは、このキー入力をそのメニュー自身へ再ディスパッチ
-  // して専用のクローズ処理（フォーカス復帰・リスナー解除を含む）に任せ、元の
-  // キー入力はここで止めて後続の親ダイアログの Escape ハンドラへ渡さない。
-  // 通常のコンテキストメニュー（role=dialog を持たない）は従来どおりここで閉じる
-  // （main-menu 等の既存 Escape 挙動を変えない）。
-  let hasDialogMenu = false;
-  menus.forEach((m) => {
-    if (typeof m._requestClose === 'function') { hasDialogMenu = true; m._requestClose(); return; }
-    const role = m.getAttribute('role');
-    if (role === 'dialog' || role === 'alertdialog') {
-      hasDialogMenu = true;
-      m.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: false, cancelable: true }));
-      // 専用ハンドラが未登録などで閉じられなかった場合の保険（通常は到達しない）
-      if (m.isConnected) m.remove();
-    } else {
-      m.remove();
-    }
-  });
-  if (hasDialogMenu) e.stopImmediatePropagation();
-});
-
-// ============================================================
-// 空状態表示
-// ============================================================
-function renderEmptyState(container, icon, message, hint) {
-  container.innerHTML = `
-    <div class="gb-empty-state">
-      <div class="gb-empty-icon">${typeof lucide === 'function' ? lucide(icon, 48) : ''}</div>
-      <div class="gb-empty-message">${esc(message)}</div>
-      ${hint ? `<div class="gb-empty-hint">${esc(hint)}</div>` : ''}
-    </div>`;
-}
-
-// ============================================================
-// ローディング表示
-// ============================================================
-let _loadingCount = 0;
-let _loadingTimer = null;
-let _loadingVisible = false;
-let _loadingMessage = '';
-const _loadingOperations = [];
-const _loadingGroups = new Map();
-const _iframeLoadingTrackers = new Map();
-
-function _commonLoadingProgress() {
-  return window.MeldexOperationProgress && typeof window.MeldexOperationProgress.begin === 'function'
-    ? window.MeldexOperationProgress
-    : null;
-}
-
-function _loadingText(msg) {
-  return String(msg || _loadingMessage || '読み込み中...');
-}
-
-function _setLoadingNodeContent(el, msg) {
-  if (!el) return;
-  const spinner = document.createElement('span');
-  spinner.className = 'gb-spinner';
-  const label = document.createElement('span');
-  label.className = 'gb-loading-label';
-  label.textContent = _loadingText(msg);
-  el.replaceChildren(spinner, label);
-}
-
-function _ensureGlobalLoadingIndicator() {
-  let el = document.getElementById('gb-global-loading');
-  if (el) return el;
-  el = document.createElement('div');
-  el.id = 'gb-global-loading';
-  el.className = 'gb-global-loading';
-  el.setAttribute('role', 'status');
-  el.setAttribute('aria-live', 'polite');
-  el.setAttribute('aria-atomic', 'true');
-  el.hidden = true;
-  document.body.appendChild(el);
-  return el;
-}
-
-function _renderLoadingUi(msg) {
-  const text = _loadingText(msg);
-  // 進捗はステータスバーに出さない（2026-11-21 UI共通ルール §10）。処理パネルが無い時の代わりは浮かぶ表示だけ。
-  const floatingEl = _ensureGlobalLoadingIndicator();
-  if (floatingEl) {
-    _setLoadingNodeContent(floatingEl, text);
-    floatingEl.hidden = false;
-  }

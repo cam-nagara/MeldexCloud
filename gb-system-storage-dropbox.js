@@ -125,6 +125,7 @@
   try {
     window.addEventListener?.('meldex:dropbox-auth-session-changed', (event) => {
       _VERIFIED_FOLDERS.clear();
+      _pendingFolders.clear();
       _loadCacheEpoch += 1;
       _LOAD_CACHE.clear();
       _SHARED_ADAPTER_POOL.clear();
@@ -228,6 +229,7 @@
   }
 
   const _VERIFIED_FOLDERS = new Set();
+  const _pendingFolders = new Map();
   const _verifiedFolderKey = (path, namespace, account) => `${account || ''}|${namespace || ''}|${path.toLowerCase()}`;
 
   async function _ensureFolder(dropboxPath, namespaceKind, expectedAccountId) {
@@ -235,12 +237,32 @@
     if (!normalized || normalized === '/') return false;
     const verifiedKey = _verifiedFolderKey(normalized, namespaceKind, expectedAccountId);
     if (_VERIFIED_FOLDERS.has(verifiedKey)) return false;
+    // 初回設定の並行保存で同じ親を重複作成しない。作成者だけが空の一覧を
+    // 仮定できる。後続は通常どおり一覧を確認し、失敗は全員に伝える。
+    const pending = _pendingFolders.get(verifiedKey);
+    if (pending) {
+      await pending;
+      return false;
+    }
+    const epoch = _loadCacheEpoch;
+    const markVerified = () => {
+      if (epoch === _loadCacheEpoch) _VERIFIED_FOLDERS.add(verifiedKey);
+    };
+    const request = _checkOrCreateFolder(normalized, namespaceKind, expectedAccountId, markVerified);
+    _pendingFolders.set(verifiedKey, request);
+    try { return await request; }
+    finally {
+      if (_pendingFolders.get(verifiedKey) === request) _pendingFolders.delete(verifiedKey);
+    }
+  }
+
+  async function _checkOrCreateFolder(normalized, namespaceKind, expectedAccountId, markVerified) {
     try {
       const meta = await _rpc('files/get_metadata', {
         path: normalized, include_deleted: false, include_has_explicit_shared_members: false,
       }, namespaceKind, null, expectedAccountId);
       if (meta?.['.tag'] === 'folder') {
-        _VERIFIED_FOLDERS.add(verifiedKey);
+        markVerified();
         return false;
       }
       throw new (_contract().SystemStorageError)(`${normalized} はDropbox上でフォルダではありません`);
@@ -249,7 +271,7 @@
     }
     try {
       await _rpc('files/create_folder_v2', { path: normalized, autorename: false }, namespaceKind, null, expectedAccountId);
-      _VERIFIED_FOLDERS.add(verifiedKey);
+      markVerified();
       return true;
     } catch (err) {
       if (!_isConflictError(err)) throw err;
@@ -259,7 +281,7 @@
           path: normalized, include_deleted: false, include_has_explicit_shared_members: false,
         }, namespaceKind, null, expectedAccountId);
       } catch { /* メタデータ取得も失敗した場合は直前の create_folder_v2 のエラーをそのまま投げる */ }
-      if (meta?.['.tag'] === 'folder') { _VERIFIED_FOLDERS.add(verifiedKey); return false; }
+      if (meta?.['.tag'] === 'folder') { markVerified(); return false; }
       if (meta) throw new (_contract().SystemStorageError)(`${normalized} はDropbox上でフォルダではありません`);
       throw err;
     }
@@ -474,11 +496,15 @@
           return cached;
         }
       }
+      // 表示ロックの応答が来るまで最初のパネル境界ドラッグを適用できない。
+      // 同期やサムネイルの待ち列より先に、表示中の操作と同じ優先度で読む。
+      const priority = options?.priority ?? (kind === contract.SystemStorageKind.VIEW_LOCKS
+        ? window.MeldexDropboxAuth?.API_PRIORITY?.VISIBLE : undefined);
       const reading = options?.fresh
-        ? this._readExisting(kind, docId, account, options?.priority, options?.queueControl)
+        ? this._readExisting(kind, docId, account, priority, options?.queueControl)
         : (requestedRevision
           ? this._readExistingAtRevision(kind, docId, requestedRevision)
-          : this._loadDirect(kind, docId, account, options?.priority, options?.queueControl));
+          : this._loadDirect(kind, docId, account, priority, options?.queueControl));
       const [record] = await Promise.all([reading, prepare && this._prepareMoveJournalFolder(kind, account)]);
       this._setCachedLoad(account, kind, docId, record || null);
       if (record) {

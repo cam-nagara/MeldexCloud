@@ -349,7 +349,9 @@
       checkbox.tabIndex = -1;
       checkbox.setAttribute('aria-label', 'チェック項目');
       // 各チェック項目を区別する。描画済みの項目と新規項目でも重ならない。
-      checkbox.setAttribute('data-e2e-id', `note-checklist-check:${crypto.randomUUID()}`);
+      // crypto.randomUUID は http の別ホストで開いた時などには無い。無い時も項目の作成を止めない。
+      const checkId = globalThis.crypto?.randomUUID?.() || (Date.now().toString(36) + Math.random().toString(36).slice(2));
+      checkbox.setAttribute('data-e2e-id', `note-checklist-check:${checkId}`);
       if (opts.checked) checkbox.checked = true;
       li.appendChild(checkbox);
     }

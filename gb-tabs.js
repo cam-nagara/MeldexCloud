@@ -249,6 +249,15 @@ const GBTabs = (() => {
     }
     pane.tabs.push(tab);
     pane.activeTabIndex = pane.tabs.length - 1;
+    // 移したフォルダはタブ列を描く前に並べる。従来の並べ替え履歴は残す。
+    const insert = opts.folderSurface && Number.isInteger(opts.folderInsertIndex)
+      && opts.folderInsertIndex >= 0 && opts.folderInsertIndex < pane.activeTabIndex;
+    const orderBefore = insert ? GBLayout.captureLayoutSnapshot?.() : null;
+    if (insert) {
+      pane.tabs.pop();
+      pane.tabs.splice(opts.folderInsertIndex, 0, tab);
+      pane.activeTabIndex = opts.folderInsertIndex;
+    }
     const previousActivePane = GBLayout.activePane;
     const revealed = _ensurePaneVisible(targetPaneId);
     const fastAdded = !revealed && _refreshPaneTabsFast(targetPaneId);
@@ -261,6 +270,10 @@ const GBTabs = (() => {
       });
     }
 
+    if (orderBefore) {
+      orderBefore.activePaneId = GBLayout.activePane;
+      GBLayout.pushLayoutHistory?.('レイアウト: タブ移動', orderBefore, GBLayout.captureLayoutSnapshot(), tab.label || tab.path || '');
+    }
     return tab.id;
   }
 

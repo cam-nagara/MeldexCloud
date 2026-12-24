@@ -691,7 +691,8 @@
       actions.push({
         label: 'Googleで画像検索',
         icon: 'scanSearch',
-        run: () => _openGoogleUrl('https://www.google.com/searchbyimage?image_url=' + encodeURIComponent(imageUrl)),
+        // 端末内の画像の場所は外へ渡さない（判定はビューワーと共通）。
+        run: () => _openGoogleUrl(window.MeldexResourceUrl.imageSearchUrl(imageUrl)),
       });
     }
     return actions;

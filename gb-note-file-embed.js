@@ -28,7 +28,9 @@
     mp4: 'video', webm: 'video', mov: 'video', m4v: 'video', ogv: 'video',
     mp3: 'audio', wav: 'audio', ogg: 'audio', m4a: 'audio', flac: 'audio', aac: 'audio', opus: 'audio',
     pdf: 'pdf',
-    'mel-board': 'board', 'mel-sheet': 'sheet', 'mel-scenario': 'scenario', 'mel-map': 'map', 'mel-form': 'form', 'mel-timer': 'timer',
+    'mel-board': 'board', 'mel-sheet': 'sheet', 'mel-scenario': 'scenario', 'mel-map': 'map', 'mel-form': 'form', mfrm: 'form', 'mel-timer': 'timer',
+    // 新しい保存形式（1ファイルにまとめた文書）。本文は中に入っているので、読む時は _fetchText が中身を取り出す。
+    mbrd: 'board', mnot: 'note',
     csv: 'csv', tsv: 'csv',
     md: 'note', markdown: 'note', txt: 'note',
   };
@@ -161,6 +163,10 @@
     const raw = String(rawPath || '').replace(/\\/g, '/').trim();
     if (!raw) return '';
     if (/^(?:home|source|vault):\//.test(raw)) return raw;
+    // 保存先そのものが「/」で始まる環境（Linux・macOS）では、保存先の中を指す絶対パスの先頭の「/」を
+    // 落とすと保存先からのパスと取り違え、カードから開けない。保存先の中の絶対パスはそのまま保つ。
+    const vault = String(typeof state !== 'undefined' ? state?.vaultPath || '' : '').replace(/\\/g, '/').replace(/\/+$/, '');
+    if (vault.startsWith('/') && (raw === vault || raw.startsWith(vault + '/'))) return '/' + _normalizePath(raw);
     const noteDir = String(notePath || '').replace(/\\/g, '/').replace(/\/[^/]*$/, '');
     if (raw.startsWith('./') || raw.startsWith('../') || (!raw.includes('/') && noteDir && noteDir !== notePath)) {
       return _normalizePath((noteDir ? noteDir + '/' : '') + raw);
@@ -181,6 +187,13 @@
   async function _fetchText(path) {
     if (textCache.has(path)) return textCache.get(path);
     const pending = (async () => {
+      if (global.MeldexDocumentPackage?.formatForPath?.(path)) {
+        // 新しい保存形式はファイルそのものが本文ではない。開く時と同じ読み出しで中の本文を受け取る。
+        if (typeof global.apiFetch !== 'function') throw new Error('failed');
+        const data = await global.apiFetch('/file?path=' + encodeURIComponent(path), { silentError: true, skipBrowseCache: true })
+          .catch(error => { throw Object.assign(new Error(Number(error?.status) === 404 ? 'missing' : 'failed'), { status: error?.status }); });
+        return String(data?.content || '');
+      }
       const response = await global.fetch(_rawUrl(path), { cache: 'no-store', credentials: 'same-origin' });
       if (!response.ok) {
         const error = new Error(response.status === 404 ? 'missing' : 'failed');

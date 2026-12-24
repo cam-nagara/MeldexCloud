@@ -290,26 +290,28 @@
   function _ensureResizeObserver() {
     if (_resizeObserver || typeof global.ResizeObserver !== 'function') return _resizeObserver;
     _resizeObserver = new global.ResizeObserver(entries => {
-      entries.forEach(entry => {
+      // 幅を全部読んでから書く（1件ごとに読む→書くを繰り返すと、件数分のレイアウト計算が走る）。
+      const widths = entries.map(entry => _textBindings.has(entry.target) ? entry.target.clientWidth : undefined);
+      entries.forEach((entry, index) => {
         const target = entry.target;
-        if (_textBindings.has(target)) _refreshMiddleEllipsisText(target);
+        if (_textBindings.has(target)) _refreshMiddleEllipsisText(target, widths[index]);
         if (_inputBindings.has(target)) _refreshMiddleEllipsisInput(target);
       });
     });
     return _resizeObserver;
   }
 
-  function _refreshMiddleEllipsisText(el) {
+  function _refreshMiddleEllipsisText(el, width) {
     const binding = _textBindings.get(el);
     if (!binding) return;
-    const rendered = _fitToElement(el, binding.fullText);
+    const rendered = _fitToElement(el, binding.fullText, width);
     binding.rendered = rendered;
     if (el.textContent !== rendered) el.textContent = rendered;
     if (binding.fullText) el.title = binding.fullText;
     else el.removeAttribute('title');
   }
 
-  function applyMiddleEllipsis(el, fullText) {
+  function applyMiddleEllipsis(el, fullText, width) {
     if (!el || el.childElementCount > 0) return;
     let binding = _textBindings.get(el);
     if (!binding) {
@@ -319,7 +321,7 @@
       _ensureResizeObserver()?.observe(el);
     }
     binding.fullText = String(fullText == null ? '' : fullText);
-    _refreshMiddleEllipsisText(el);
+    _refreshMiddleEllipsisText(el, width);
   }
 
   function _hideInputOverlay(binding) {
@@ -370,13 +372,31 @@
     input.classList.add('gb-middle-ellipsis-input-active');
   }
 
+  // 取付済みの欄が再び追加された時（並べ替え・再配置）の測り直し。追加の通知の中で
+  // 幅を読むと未確定の配置を同期計算するため、描画後にまとめて1回ずつ行う。
+  const _pendingInputRefresh = new Set();
+  function _scheduleMiddleEllipsisInputRefresh(input) {
+    if (typeof global.requestAnimationFrame !== 'function') {
+      _refreshMiddleEllipsisInput(input);
+      return;
+    }
+    const first = _pendingInputRefresh.size === 0;
+    _pendingInputRefresh.add(input);
+    if (!first) return;
+    global.requestAnimationFrame(() => setTimeout(() => {
+      const inputs = Array.from(_pendingInputRefresh);
+      _pendingInputRefresh.clear();
+      inputs.forEach(item => { if (item.isConnected) _refreshMiddleEllipsisInput(item); });
+    }, 0));
+  }
+
   function bindMiddleEllipsisInput(input) {
     if (!input || input.tagName !== 'INPUT') return null;
     const type = String(input.type || 'text').toLowerCase();
     if (!['text', 'url'].includes(type) || input.closest?.('[contenteditable="true"]')) return null;
     const current = _inputBindings.get(input);
     if (current) {
-      _refreshMiddleEllipsisInput(input);
+      _scheduleMiddleEllipsisInputRefresh(input);
       return current;
     }
     const parent = input.parentNode;
@@ -402,8 +422,16 @@
     input.addEventListener('blur', binding.onRefresh);
     input.addEventListener('input', binding.onRefresh);
     input.addEventListener('change', binding.onRefresh);
-    _ensureResizeObserver()?.observe(input);
-    _refreshMiddleEllipsisInput(input);
+    const observer = _ensureResizeObserver();
+    observer?.observe(input);
+    // 取付直後に幅を読むと、追加した側の未確定の配置を全体で同期計算する
+    // （起動復元中に1回40〜60ms）。監視の初回通知は配置後・描画前に同じ実測を行う。
+    // 表示されていない欄は幅が0で、従来も中略を出さない。
+    if (observer && input.isConnected) {
+      if (input.value) input.title = String(input.value);
+    } else {
+      _refreshMiddleEllipsisInput(input);
+    }
     return binding;
   }
 
@@ -448,6 +476,8 @@
     for (let i = 0; i < inputs.length; i += 1) {
       bindMiddleEllipsisInput(inputs[i]);
     }
+    // 対象と幅を全部読んでから書く（一覧の100行を1行ずつ読む→書くと、行数分のレイアウト計算が走る）。
+    const pending = [];
     for (let i = 0; i < texts.length; i += 1) {
       const el = texts[i];
       if (el.childElementCount > 0) continue;
@@ -455,9 +485,10 @@
       const fullText = _fullTextForAutoElement(el);
       const directValue = el.matches?.('.value-url, [data-gb-path-display]');
       if (_looksLikePathOrUrl(visibleText) || (directValue && _looksLikePathOrUrl(fullText))) {
-        applyMiddleEllipsis(el, fullText);
+        pending.push([el, fullText, el.clientWidth]);
       }
     }
+    for (let i = 0; i < pending.length; i += 1) applyMiddleEllipsis(pending[i][0], pending[i][1], pending[i][2]);
   }
 
   function _startAutoBinding() {
@@ -465,6 +496,9 @@
     autoBindMiddleEllipsis(document);
     const onMutations = records => {
       const hasAnyBindings = (_textBindings.size + _inputBindings.size) > 0;
+      // 同じ要素を何度も付け替える更新（段組みの組み直し等）では、追加の通知が要素ごとに
+      // 繰り返される。解除は通知の順に行い、取付は最後に、画面につながっている要素へ1回ずつ行う。
+      const addedElements = new Set();
       for (let r = 0; r < records.length; r += 1) {
         const record = records[r];
         if (record.type !== 'childList') continue;
@@ -476,7 +510,7 @@
         const added = record.addedNodes;
         for (let i = 0; i < added.length; i += 1) {
           const node = added[i];
-          if (node.nodeType === 1) autoBindMiddleEllipsis(node);
+          if (node.nodeType === 1) addedElements.add(node);
         }
         if ((_textBindings.size + _inputBindings.size) > 0) {
           const removed = record.removedNodes;
@@ -490,8 +524,9 @@
           }
         }
       }
+      addedElements.forEach(node => { if (node.isConnected) autoBindMiddleEllipsis(node); });
     };
-    _mutationObserver = new MutationObserver(global.GBMutationBus?.deferWhileDragging(onMutations) || onMutations);
+    _mutationObserver = new MutationObserver(global.GBMutationBus?.deferWhileDragging(onMutations, { skipSettledRootMoves: true }) || onMutations);
     _mutationObserver.observe(document.body, { childList: true, subtree: true });
   }
 

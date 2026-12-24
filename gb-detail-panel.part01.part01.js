@@ -76,13 +76,13 @@ function switchDetailTab(tab) {
     const tabId = t.dataset.detailTab || '';
     const active = !t.hidden && t.dataset.detailTab === tab;
     if (tabId) {
-      t.setAttribute('role', 'tab');
-      t.setAttribute('aria-controls', _detailTabPanelId(tabId));
+      if (t.getAttribute('role') !== 'tab') t.setAttribute('role', 'tab');
+      if (t.getAttribute('aria-controls') !== _detailTabPanelId(tabId)) t.setAttribute('aria-controls', _detailTabPanelId(tabId));
       if (!t.dataset.e2eId) t.dataset.e2eId = 'detail-tab-' + tabId;
     }
     t.classList.toggle('gb-inner-tab-active', active);
     t.classList.toggle('active', active);
-    t.setAttribute('aria-selected', active ? 'true' : 'false');
+    if (t.getAttribute('aria-selected') !== (active ? 'true' : 'false')) t.setAttribute('aria-selected', active ? 'true' : 'false');
     // 旧経路 (_applyScopedDetailTab) が付与したインライン style を除去
     t.style.borderBottomColor = '';
     t.style.color = '';
@@ -94,7 +94,7 @@ function switchDetailTab(tab) {
     // 台本タブ(sn2-*)は共通コンテナ detail-tab-sn2-main を使用
     const isSn2 = tab && tab.startsWith('sn2-');
     const show = id === tab || (id === 'sn2-main' && isSn2);
-    el.hidden = !show;
+    if (el.hidden !== !show) el.hidden = !show;
     // 旧経路の style.display 残留をクリア
     el.style.display = '';
   });
@@ -106,7 +106,7 @@ function switchDetailTab(tab) {
   }
   // 空状態プレースホルダー: どのタブもアクティブでない場合のみ表示
   const emptyEl = document.getElementById('detail-tab-empty');
-  if (emptyEl) emptyEl.hidden = !!tab;
+  if (emptyEl && emptyEl.hidden !== !!tab) emptyEl.hidden = !!tab;
   // §12.5 バックリンク: タブに切り替わった瞬間に現在の選択対象で一覧取得。
   // OptionTargetContext（計画書§11.1）を単一の情報源として使う。固定優先順位の
   // フォールバック（currentEntityPath || currentPagePath || currentFilePath）は
@@ -442,7 +442,7 @@ function showFileInfoTab(visible) {
   const rpDetail = document.getElementById('rp-detail');
   if (rpDetail) _ensureDetailTabShell(rpDetail);
   document.querySelectorAll('.detail-tab-note-editor').forEach(t => {
-    t.hidden = !visible;
+    if (t.hidden !== !visible) t.hidden = !visible;
   });
   if (!visible && _currentDetailTab === 'note-editor') switchDetailTab(null);
 }
@@ -469,7 +469,7 @@ function showNoteTabs(visible) {
   showFileInfoTab(visible);
   // バックリンクタブもノート/DB文脈で表示
   document.querySelectorAll('.detail-tab-backlinks').forEach(t => {
-    t.hidden = !(visible || dbVisible);
+    if (t.hidden !== !(visible || dbVisible)) t.hidden = !(visible || dbVisible);
   });
   _clearBacklinksTabIfHidden();
   if (visible) _refreshBacklinksIfActive();
@@ -480,15 +480,15 @@ function showDbTabs(visible) {
   if (rpDetail) _ensureDetailTabShell(rpDetail);
   const noteVisible = [...document.querySelectorAll('.detail-tab-note-editor')].some(t => !t.hidden);
   document.querySelectorAll('.detail-tab-db-property-settings').forEach(t => {
-    t.hidden = !visible;
+    if (t.hidden !== !visible) t.hidden = !visible;
   });
   const treeVisible = visible && typeof _dbTreeIsCurrentView === 'function' && _dbTreeIsCurrentView();
   document.querySelectorAll('.detail-tab-db-tree').forEach(t => {
-    t.hidden = !treeVisible;
+    if (t.hidden !== !treeVisible) t.hidden = !treeVisible;
   });
   // バックリンクタブも DB 文脈で表示（showNoteTabs と重複してよい；上書き）
   document.querySelectorAll('.detail-tab-backlinks').forEach(t => {
-    t.hidden = !(visible || noteVisible);
+    if (t.hidden !== !(visible || noteVisible)) t.hidden = !(visible || noteVisible);
   });
   if ((!visible && _currentDetailTab === 'db-property-settings')
       || (!treeVisible && _currentDetailTab === 'db-tree')) {
@@ -529,7 +529,7 @@ function showBoardTabs(visibility) {
   };
   Object.entries(map).forEach(([key, sel]) => {
     if (norm[key] === undefined) return;
-    document.querySelectorAll(sel).forEach(t => { t.hidden = !norm[key]; });
+    document.querySelectorAll(sel).forEach(t => { if (t.hidden !== !norm[key]) t.hidden = !norm[key]; });
   });
   // 現在のタブが隠された場合はクリアする
   if (_currentDetailTab === 'board-card' && norm.card === false) switchDetailTab(null);

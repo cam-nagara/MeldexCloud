@@ -102,7 +102,7 @@
       const targets = operation === 'compress' ? [items] : items.map(item => [item]);
       const results = [];
       const failures = [];
-      const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: ' + (operation === 'compress' ? '圧縮' : '解凍'), '') : null;
+      const reservation = typeof historyReserve === 'function' ? historyReserve('フォルダ: ' + (operation === 'compress' ? '圧縮' : '解凍'), '', null, { preserveRedoOnCancel: true }) : null;
       try {
         for (const group of targets) {
           let result;

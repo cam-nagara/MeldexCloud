@@ -120,7 +120,7 @@ const GBSubPanel = (() => {
     if (read.path === to?.path) Object.defineProperty(to, '_formOpenRead', { value: read, configurable: true });
   }
 
-  async function _normalizeTarget(target) {
+  async function _normalizeTarget(target, fromDrop = false) {
     let entry;
     if (target && typeof target === 'object' && target.type) {
       const targetState = target.state && typeof target.state === 'object' ? target.state : {};
@@ -153,7 +153,16 @@ const GBSubPanel = (() => {
     if (!entry.external && entry.path && entry.type !== 'unsupported' && entry.type !== 'compare' && entry.type !== 'entity'
         && entry.type !== 'form-app' && entry.type !== 'folder'
         && typeof GBLinkRouter !== 'undefined' && typeof GBLinkRouter.checkAvailability === 'function') {
-      entry.availability = await GBLinkRouter.checkAvailability(entry.path);
+      // 本体で明示的に落としたノートは、保存ガード通過後の /file が実在・読取権限を
+      // 確認する。失敗時だけ欠落かを調べる。前回開いたタブの欠落情報も持ち越さない。
+      const readOnMount = fromDrop && entry.type === 'page' && /\.mnot$/i.test(entry.path)
+        && typeof openPage === 'function' && window.MeldexRuntimeAdapter?.getMode?.() === 'legacy';
+      // 専用エディタの /file が読取権限と存在を検証し、失敗時は再試行を表示する。
+      // ドロップごとに同じファイルの /check-type を直列に挟まない。
+      const editorRead = fromDrop && (
+        (entry.type === 'scriptnote' && /\.mscn$/i.test(entry.path) && typeof ScriptNoteComponent !== 'undefined')
+        || (entry.type === 'map' && /\.mmap$/i.test(entry.path) && typeof MapAppComponent !== 'undefined'));
+      entry.availability = readOnMount || editorRead ? null : await GBLinkRouter.checkAvailability(entry.path);
     }
     if (!entry.external && entry.path && entry.type === 'form-app' && typeof FormAppComponent !== 'undefined' && typeof FormAppComponent.prepareOpenRead === 'function') {
       const read = FormAppComponent.prepareOpenRead(entry.path);
@@ -333,7 +342,9 @@ const GBSubPanel = (() => {
       }
       // シナリオ: ScriptNoteComponent.flush()（gb-tool-scriptnote.js）が公開する
       // 遷移前flush契約。保留中の自動保存タイマーを即座に実行し保存する。
-      if (type === 'scriptnote') {
+      // マップも同じ契約（MapAppComponent.flush()）。閉じる・対象の置き換えの前に、未保存の編集と、
+      // 利用者が動かした表示位置を保存する（メインのタブを閉じる時と同じ）。
+      if (type === 'scriptnote' || type === 'map') {
         const tabId = _pane?.tabs?.[0]?.id || '';
         if (tabId && typeof getComponentInstance === 'function') {
           const comp = getComponentInstance(tabId);
@@ -503,7 +514,12 @@ const GBSubPanel = (() => {
     // マップ・フォームは自分のタブをレイアウトから探すが、この仮想ペインはレイアウトの外にあるため、
     // 開く対象のパスを状態にも入れておく（入れないと「作成するか開いてください」と表示されていた）。
     const pathState = entry.type === 'map' ? { mapPath: entry.path } : entry.type === 'form-app' ? { formPath: entry.path } : {};
-    const state = entry.path ? { ...(entry.state || {}), ...pathState } : (entry.state || null);
+    // 仮想ペインはレイアウトからタブを引けない。以前の表示状態に残る同名の
+    // 別原稿を開かず、今回選んだタブの保存先を編集部品にも渡す。
+    if (entry.type === 'scriptnote') pathState.scenarioPath = entry.path;
+    // 仮想ペインだけでなく、履歴・再表示・メイン昇格が参照する元のタブにも同じ保存先を残す。
+    if (entry.path && (pathState.formPath || pathState.mapPath || pathState.scenarioPath)) entry.state = { ...entry.state, ...pathState };
+    const state = entry.path ? { ...entry.state } : (entry.state || null);
     const tab = typeof GBTabs !== 'undefined' && typeof GBTabs.createTab === 'function'
       ? GBTabs.createTab(entry.label, entry.type, entry.path || '', state)
       : {
@@ -628,9 +644,15 @@ const GBSubPanel = (() => {
       skipRecent: true,
       skipHighlight: true,
       skipHistoryScope: true,
-    }).then(ok => {
-      if (ok === false && _current === entry) _renderErrorState(entry, 'ノートを読み込めませんでした');
-      else if (_current === entry) {
+    }).then(async ok => {
+      if (_current !== entry || !root.isConnected) return;
+      if (ok === false) {
+        const availability = entry.availability === null && typeof GBLinkRouter !== 'undefined'
+          ? await GBLinkRouter.checkAvailability?.(entry.path) : entry.availability;
+        if (_current !== entry || !root.isConnected) return;
+        _renderErrorState(entry, availability?.checked && availability.exists === false
+          ? 'ファイルが見つかりません' : 'ノートを読み込めませんでした');
+      } else {
         _applySurfaceScroll(root, entry.state?._subpanelSurface?.scroll);
         _restoreSelection(root, entry.state?._subpanelSurface?.selection);
       }

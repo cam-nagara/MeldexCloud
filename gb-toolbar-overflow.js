@@ -58,8 +58,20 @@
     }
   }
 
+  // 同じ見出し・同じIDでも、シートの切替で処理先の異なるボタンに入れ替わる。
+  const ownsSource = (entry, source) => registry.get(entry.toolbar) === entry &&
+    source.isConnected && entry.toolbar.contains(source);
+
+  function canForward(entry, source, row) {
+    // 閉じたメニューの遅延イベントで、別パネルや開き直したメニューを閉じない。
+    if (active !== entry || !entry.popup.contains(row)) return false;
+    if (row.isConnected && ownsSource(entry, source)) return !source.matches(':disabled');
+    close();
+    return false;
+  }
+
   function activate(entry, source, row) {
-    if (source.disabled) return;
+    if (!canForward(entry, source, row)) return;
     const rect = row.getBoundingClientRect();
     // Make the original anchor measurable for menus opened by its click handler.
     const ancestors = [];
@@ -76,8 +88,9 @@
     source.style.setProperty('height', rect.height / zoom + 'px', 'important');
     close();
     try {
+      if (!ownsSource(entry, source)) return;
       source.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      source.click();
+      if (ownsSource(entry, source) && !source.matches(':disabled')) source.click();
     } finally {
       ancestors.forEach(([node, style]) => style === null ? node.removeAttribute('style') : node.setAttribute('style', style));
     }
@@ -93,11 +106,21 @@
   }
 
   function open(entry) {
+    if (!ownsSource(entry, entry.more)) return;
     if (active === entry) { close(true); return; }
     close();
+    // 通常の再計測は描画後。差し替え直後に開かれた場合だけ、このバーの古い参照を更新する。
+    if (entry.overflow.some(item => entry.sources.get(item)?.some(source => !ownsSource(entry, source)))) {
+      entry.geometrySignature = null;
+      recompute(entry);
+      if (entry.more.hidden) return;
+    }
     const popup = document.createElement('div');
     popup.className = 'gb-context-menu gb-toolbar-overflow-popup';
-    popup._cleanup = () => close();
+    const closePopup = restoreFocus => {
+      if (active === entry && entry.popup === popup) close(restoreFocus);
+    };
+    popup._cleanup = () => closePopup(false);
     popup.setAttribute('role', 'dialog');
     popup.setAttribute('aria-label', '隠れているツールバーの操作');
     const dismiss = document.createElement('button');
@@ -105,7 +128,7 @@
     dismiss.className = 'gb-tbo-close';
     dismiss.dataset.e2eId = entry.more.dataset.e2eId + '-close';
     dismiss.textContent = '閉じる';
-    dismiss.addEventListener('click', () => close(true));
+    dismiss.addEventListener('click', () => closePopup(true));
     popup.appendChild(dismiss);
     entry.overflow.forEach(item => (entry.sources.get(item) || []).forEach(source => {
       if (source.hidden) return;
@@ -139,10 +162,14 @@
         copy.checked = source.checked;
         for (const name of ['input', 'change']) copy.addEventListener(name, event => {
           event.stopPropagation();
+          if (!canForward(entry, source, row)) return;
           source.value = copy.value;
           source.checked = copy.checked;
           source.dispatchEvent(new Event(name, { bubbles: true }));
-          if (name === 'change' && source.tagName === 'SELECT') close(true);
+          if (active === entry && entry.popup === popup) {
+            if (!ownsSource(entry, source)) close();
+            else if (name === 'change' && source.tagName === 'SELECT') close(true);
+          }
         });
         row.append(text, copy);
       }
@@ -185,7 +212,7 @@
     const items = Array.from(toolbar.children).filter(el => el !== more && !el.hidden && getComputedStyle(el).display !== 'none');
     entry.sources = new Map(items.map(el => [el, controls(el)]));
     const candidates = items.filter(el => entry.sources.get(el).length && !matches(el, entry.keep) &&
-      !el.matches('.tb-app-icon, .tb-file-icon, .qm-brand, .sa-title, .tb-title, .tb-file-title, .gb-toolbar-title, #sidebar-search-input, #folder-toolbar-up, [data-folder-toolbar-id="folder-toolbar-up"], [data-e2e-id="folder-toolbar-up"]') &&
+      !el.matches('.tb-app-icon, .tb-file-icon, .qm-brand, .mn-tb-scroll-btn, .sa-title, .tb-title, .tb-file-title, .gb-toolbar-title, #sidebar-search-input, #folder-toolbar-up, [data-folder-toolbar-id="folder-toolbar-up"], [data-e2e-id="folder-toolbar-up"]') &&
       !el.querySelector('#titleInput, #title-input, .sa-title-input'));
     const fits = () => {
       const box = toolbar.getBoundingClientRect();
@@ -280,9 +307,11 @@
   }
 
   function syncPopup(entry) {
-    if (active === entry) entry.popup.querySelectorAll('.gb-tbo-row').forEach(row => {
+    if (active !== entry) return;
+    for (const row of entry.popup.querySelectorAll('.gb-tbo-row')) {
       const source = row._gbTboSource;
-      if (!source) return;
+      if (!source) continue;
+      if (!ownsSource(entry, source)) return close();
       const text = row.querySelector('.gb-tbo-label'), caption = label(source);
       if (text && text.textContent !== caption) { text.textContent = caption; text.title = caption; }
       if (row.tagName === 'BUTTON') {
@@ -292,7 +321,7 @@
         const copy = row.querySelector('input,select');
         if (copy && copy !== document.activeElement) { copy.value = source.value; copy.checked = source.checked; copy.disabled = source.disabled; }
       }
-    });
+    }
   }
 
   function schedule(toolbar) {
@@ -302,12 +331,36 @@
     else registry.forEach((_, host) => dirtyToolbars.add(host));
     if (pending) return;
     pending = true;
+    let inputWaitStarted = 0;
+    let yieldedToHeavyLayout = false;
     const flush = () => {
+      // 同時復元したシートと縦書きの境界操作中は、両方のバーでボタンを
+      // 全展開して測り直さない。最終幅で同じ優先順・同じ実測を一度だけ通す。
+      if (document.querySelector('.gb-split-handle.active')) {
+        requestAnimationFrame(flush);
+        return;
+      }
+      // 起動復元中の押下・クリックの直後は、その結果を先に描画する（最長300ms）。
+      // 通常操作で起きた再計測は遅らせない。
+      if (typeof GBLayout !== 'undefined' && GBLayout.isInputBusy?.({ startupOnly: true })) {
+        inputWaitStarted = inputWaitStarted || performance.now();
+        if (performance.now() - inputWaitStarted < 300) {
+          requestAnimationFrame(flush);
+          return;
+        }
+      }
+      // 同じ描画で縦書きの段組み直しが済んだ直後なら、退避計算は次の描画へ1回だけ送る。
+      if (!yieldedToHeavyLayout && typeof GBLayout !== 'undefined' && GBLayout.heavyLayoutThisFrame?.()
+          && document.visibilityState !== 'hidden') {
+        yieldedToHeavyLayout = true;
+        requestAnimationFrame(() => setTimeout(flush, 0));
+        return;
+      }
       pending = false;
       const changed = new Set(dirtyToolbars);
       dirtyToolbars.clear();
       registry.forEach((entry, toolbar) => {
-        if (!toolbar.isConnected) { if (active === entry) close(); entry.observer.disconnect(); registry.delete(toolbar); }
+        if (!toolbar.isConnected) teardown(toolbar);
         else if (changed.has(toolbar)) recompute(entry);
       });
     };
@@ -431,6 +484,9 @@
   function start() {
     scan(document.body);
     const onMutations = records => {
+      // A shared Escape handler can remove the popup before our keydown
+      // listener runs. Release the opener and its auto-hide hold as well.
+      if (active && !active.popup.isConnected) close();
       const changed = new Set();
       for (const record of records) {
         if (record.type === 'childList') {
@@ -482,8 +538,11 @@
         if (affected) { entry.geometrySignature = null; schedule(toolbar); }
       });
     };
-    document.fonts?.ready.then(fontsChanged);
     document.fonts?.addEventListener?.('loadingdone', fontsChanged);
+    // 読込済みの字形は初回の実測に含まれる。無条件に fonts.ready を読むと
+    // ここで配置を同期計算し、初回の実測後なら同じ幅をもう一度測ってしまう。
+    // 既に進行中の読込だけ完了を待ち、これからの変更は上の通知で追う。
+    if (document.fonts?.status === 'loading') document.fonts.ready.then(fontsChanged);
   }
   // あふれメニューへ退避した操作は非表示でfocusできない。ダイアログを閉じた後の
   // focus復帰先などには、見えている「隠れている操作を表示」ボタンを代わりに返す。
@@ -494,14 +553,18 @@
     }
     return el;
   }
-  window.MeldexToolbarOverflow = { setup, refresh: schedule, close, focusTarget, teardown(toolbar) {
+  function teardown(toolbar) {
     const entry = registry.get(toolbar);
     if (!entry) return;
     if (active === entry) close();
-    entry.observer.disconnect(); entry.more.remove(); registry.delete(toolbar);
+    entry.observer.disconnect();
+    entry.attrObserver?.disconnect();
+    entry.more.remove();
+    registry.delete(toolbar);
     Array.from(toolbar.children).forEach(el => el.classList.remove(hiddenClass));
     toolbar.classList.remove('gb-toolbar-overflow-host');
-  } };
+  }
+  window.MeldexToolbarOverflow = { setup, refresh: schedule, close, focusTarget, teardown };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
   else start();
 })();
@@ -527,8 +590,30 @@
   function isEnabled() {
     try { return localStorage.getItem(KEY) === '1'; } catch { return false; }
   }
+  // オフでも :has() と全子孫の組み合わせが、チャット等のDOM変更ごとに
+  // 全画面のスタイル再計算を招く。専用の @media だけを休止し、オンで元に戻す。
+  let autoHideMedia;
   function applyRootState() {
-    document.documentElement.dataset.toolbarAutohide = isEnabled() ? 'on' : 'off';
+    const enabled = isEnabled();
+    document.documentElement.dataset.toolbarAutohide = enabled ? 'on' : 'off';
+    if (!autoHideMedia) {
+      const link = document.querySelector('link[rel="stylesheet"][href*="gb-ui.css"]');
+      try {
+        const sheet = Array.from(link?.sheet?.cssRules || []).find(rule =>
+          rule.href?.split('?')[0].endsWith('gb-toolbar-overflow.css'))?.styleSheet;
+        const rule = Array.from(sheet?.cssRules || []).find(item =>
+          item.media && item.cssRules?.length === 1 &&
+          item.cssRules[0].selectorText?.startsWith(':root:not([data-toolbar-autohide='));
+        if (rule) autoHideMedia = { media: rule.media, original: rule.media.mediaText };
+      } catch {
+        // 外部スタイル等で CSSOM を読めない場合も、従来の属性切替が効く。
+        return;
+      }
+    }
+    if (autoHideMedia) {
+      const text = enabled ? autoHideMedia.original : 'not all';
+      if (autoHideMedia.media.mediaText !== text) autoHideMedia.media.mediaText = text;
+    }
   }
   function setEnabled(enabled) {
     try {

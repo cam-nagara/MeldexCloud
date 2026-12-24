@@ -171,12 +171,33 @@ async function _sheetArchiveSavePolicy() {
     older_than_days: _sheetArchiveNum(st.modal, '[data-sheet-archive-days]', 0),
     batch_limit: _sheetArchiveNum(st.modal, '[data-sheet-archive-limit]', 500),
   };
+  // アーカイブ条件の保存は取り消し・やり直しの対象。枠は保存の前に取り、失敗したら取り除く。
+  const fields = ['max_active_entries', 'older_than_days', 'batch_limit'];
+  const pick = source => Object.fromEntries(fields.map(key => [key, Number(source?.[key]) || 0]));
+  const before = pick(st.policy);
+  const after = pick(body);
+  const sheetPath = st.path;
+  const scope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(sheetPath) : (typeof _dbScope === 'function' ? _dbScope(sheetPath) : '');
+  const reservation = JSON.stringify(before) !== JSON.stringify(after) && scope && typeof historyReserve === 'function'
+    ? historyReserve('アーカイブ条件の変更', scope, null, { preserveRedoOnCancel: true }) : null;
   _sheetArchiveBeginBusy();
   try {
     const res = await apiPut('/sheet-archive/policy', body);
     st.policy = res.policy || body;
+    if (reservation) {
+      const restore = async target => {
+        const restored = await apiPut('/sheet-archive/policy', { path: sheetPath, ...target });
+        const open = _sheetArchiveModalState;
+        if (open?.path === sheetPath) {
+          open.policy = restored.policy || target;
+          _sheetArchiveRenderStatus();
+        }
+      };
+      reservation.fill(() => restore(before), () => restore(after), 'アーカイブ条件の変更');
+    }
     _sheetArchiveSetStatus('アーカイブ条件を保存しました');
   } catch (error) {
+    reservation?.cancel();
     _sheetArchiveSetStatus(error?.message || 'アーカイブ条件を保存できませんでした', true);
   } finally {
     _sheetArchiveEndBusy();
@@ -205,6 +226,41 @@ async function _sheetArchivePreviewCandidates() {
   }
 }
 
+// アーカイブの実行と復元は取り消し・やり直しの対象。対象のトピックの識別子で、同じトピックだけを
+// アーカイブ⇔表示中のシートの間で移し直す（データは消さない）。枠は保存の前に取り、失敗したら取り除く。
+function _sheetArchiveReserveHistory(label, path) {
+  const scope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(path) : (typeof _dbScope === 'function' ? _dbScope(path) : '');
+  return scope && typeof historyReserve === 'function' ? historyReserve(label, scope, path, { preserveRedoOnCancel: true }) : null;
+}
+
+function _sheetArchiveFillHistory(reservation, label, path, ids, archiveId, archivedNow) {
+  if (!reservation) return;
+  const entryIds = (Array.isArray(ids) ? ids : []).map(String).filter(Boolean);
+  if (!entryIds.length || !archiveId) { reservation.cancel({ changed: entryIds.length > 0 }); return; }
+  let currentArchiveId = archiveId;
+  const refresh = async () => {
+    if (_sheetArchiveModalState?.path === path) await _sheetArchiveLoad(true);
+    if (typeof selectDatabase === 'function' && typeof state !== 'undefined' && state.currentDbPath === path) await selectDatabase(path);
+  };
+  const toArchive = async () => {
+    const res = await apiPost('/sheet-archive/archive', { path, entry_ids: entryIds, limit: entryIds.length });
+    if (Number(res?.archived || 0) !== entryIds.length || !res.archive_id) {
+      await refresh();
+      throw new Error('同じトピックをアーカイブへ戻せませんでした（' + Number(res?.archived || 0) + '/' + entryIds.length + '件）');
+    }
+    currentArchiveId = res.archive_id;
+    await refresh();
+  };
+  const toSheet = async () => {
+    const res = await apiPost('/sheet-archive/restore', { path, archive_id: currentArchiveId, entry_ids: entryIds, limit: entryIds.length });
+    await refresh();
+    if (Number(res?.restored || 0) !== entryIds.length) {
+      throw new Error('同じトピックを表示中のシートへ戻せませんでした（' + Number(res?.restored || 0) + '/' + entryIds.length + '件）');
+    }
+  };
+  reservation.fill(archivedNow ? toSheet : toArchive, archivedNow ? toArchive : toSheet, label);
+}
+
 async function _sheetArchiveRun() {
   const st = _sheetArchiveModalState;
   if (!st) return;
@@ -220,12 +276,15 @@ async function _sheetArchiveRun() {
   };
   _sheetArchiveSetStatus('アーカイブしています...');
   _sheetArchiveBeginBusy();
+  const reservation = _sheetArchiveReserveHistory('アーカイブの実行', st.path);
   try {
     const res = await apiPost('/sheet-archive/archive', body);
+    _sheetArchiveFillHistory(reservation, 'アーカイブの実行', st.path, res.entry_ids, res.archive_id, true);
     _sheetArchiveSetStatus(Number(res.archived || 0).toLocaleString('ja-JP') + '件をアーカイブしました');
     await _sheetArchiveLoad(true);
     if (typeof selectDatabase === 'function') selectDatabase(st.path);
   } catch (error) {
+    reservation?.cancel();
     _sheetArchiveSetStatus(error?.message || 'アーカイブに失敗しました', true);
   } finally {
     _sheetArchiveEndBusy();
@@ -241,13 +300,16 @@ async function _sheetArchiveRestore(archiveId) {
   if (!ok) return;
   _sheetArchiveSetStatus('復元しています...');
   _sheetArchiveBeginBusy();
+  const reservation = _sheetArchiveReserveHistory('アーカイブから復元', st.path);
   try {
     const res = await apiPost('/sheet-archive/restore', { path: st.path, archive_id: archiveId, limit: _sheetArchiveNum(st.modal, '[data-sheet-archive-limit]', 500) });
+    _sheetArchiveFillHistory(reservation, 'アーカイブから復元', st.path, res.restored_ids, res.archive_id || archiveId, false);
     const conflicts = Array.isArray(res.conflicts) ? res.conflicts.length : 0;
     _sheetArchiveSetStatus(Number(res.restored || 0).toLocaleString('ja-JP') + '件を復元しました' + (conflicts ? '（重複 ' + conflicts + '件）' : ''));
     await _sheetArchiveLoad(true);
     if (typeof selectDatabase === 'function') selectDatabase(st.path);
   } catch (error) {
+    reservation?.cancel();
     _sheetArchiveSetStatus(error?.message || '復元に失敗しました', true);
   } finally {
     _sheetArchiveEndBusy();
@@ -305,6 +367,7 @@ async function _sheetArchiveRestoreOne(item) {
   const st = _sheetArchiveModalState;
   if (!st || !item?.archive_id) return;
   _sheetArchiveBeginBusy();
+  const reservation = _sheetArchiveReserveHistory('アーカイブから復元', st.path);
   try {
     const res = await apiPost('/sheet-archive/restore', {
       path: st.path,
@@ -312,10 +375,12 @@ async function _sheetArchiveRestoreOne(item) {
       entry_names: [item.file_name || item.name],
       limit: 1,
     });
+    _sheetArchiveFillHistory(reservation, 'アーカイブから復元', st.path, res.restored_ids, res.archive_id || item.archive_id, false);
     _sheetArchiveSetStatus(Number(res.restored || 0).toLocaleString('ja-JP') + '件を復元しました');
     await _sheetArchiveLoad(true);
     if (typeof selectDatabase === 'function') selectDatabase(st.path);
   } catch (error) {
+    reservation?.cancel();
     _sheetArchiveSetStatus(error?.message || '復元に失敗しました', true);
   } finally {
     _sheetArchiveEndBusy();

@@ -1,3 +1,17 @@
+    if (state.currentPagePath === newPath && state.view === 'page') {
+      const title = document.getElementById('page-title');
+      if (title && document.activeElement !== title) { title.textContent = exactLabel; window.MeldexFileLockBadge?.apply?.(title, newPath); }
+      if (typeof _pageTitleOld !== 'undefined') _pageTitleOld = exactLabel;
+    }
+    if (typeof bd !== 'undefined' && (bd.path === oldPath || bd.path === newPath)) {
+      bd.label = exactLabel;
+      const writer = window.GBPathUtils?.displayTitle;
+      if (writer) {
+        const header = writer.write('---\n' + (bd._preservedFrontmatter || '') + '\n---\n', exactLabel, newPath);
+        bd._preservedFrontmatter = header.replace(/^---\n/, '').replace(/\n---\n?$/, '');
+      }
+      const title = document.getElementById('bd-title');
+      if (title && document.activeElement !== title) title.textContent = exactLabel;
     }
   }
   if (typeof _csvPath !== 'undefined' && _csvPath) {
@@ -884,16 +898,3 @@ function _normalizeOpenTypeForNav(type) {
 }
 
 function _openInNewTab(label, path, type) {
-  const openType = _normalizeOpenTypeForNav(type);
-  const id = 'tab-' + (++_tabIdCounter);
-  _tabs.push({ id, label: label || '(無題)', type: openType, path: path || '', icon: _tabIcon(openType) });
-  _activeTabId = id;
-  renderTabs();
-  // コンテンツを開く
-  _addingTab = true;
-  try {
-    return navOpen({ type: openType, label, path });
-  } finally {
-    _addingTab = false;
-  }
-}

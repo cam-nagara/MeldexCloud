@@ -986,6 +986,23 @@ function bdWrapAccentCardTitle(textHtml) {
 function bdAppendNodeText(div, node, nodeStyle, options = {}) {
   const txt = document.createElement('div');
   txt.className = 'bd-text';
+  const findBar = document.getElementById('bd-find-bar');
+  const findActive = !!(findBar && findBar.style.display !== 'none' && bd?._findQuery
+    && typeof _bdRenderTextWithHighlight === 'function');
+  const currentMatch = findActive && Array.isArray(bd._findMatches) ? bd._findMatches[bd._findIndex] : null;
+  const currentOccurrence = currentMatch?.type === 'node' && currentMatch?.id === node.id
+    ? (currentMatch.occurrence || 0)
+    : -1;
+  if (node.img) txt._bdImageNameHidden = !options.showImageNames;
+  bdFillNodeText(txt, node, nodeStyle.shape, options, findActive ? bd._findQuery : '', currentOccurrence);
+  txt.style.position = 'relative';
+  txt.style.zIndex = '9';
+  bdApplyNodeTextStyles(txt, nodeStyle, node.id);
+  div.appendChild(txt);
+}
+
+// 検索時も通常描画と同じ本文を使い、リンクのアイコンと選択中の一致を保つ。
+function bdFillNodeText(txt, node, shape, options, query, occurrence) {
   const numPrefix = (typeof _bdGetNumber === 'function') ? _bdGetNumber(node.id) : '';
   // 画像ドロップで本文を持たない既存カードも、表示だけ保存先のファイル名で補う。
   // 元の本文・リンク先は変更しない（非表示と再表示で文書を変えない）。
@@ -995,41 +1012,40 @@ function bdAppendNodeText(div, node, nodeStyle, options = {}) {
   const imageName = String(imagePath || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '';
   const sourceText = node.text || (node.img ? imageName : '');
   const rawText = (node.img && !options.showImageNames) ? '' : (node.minimized ? String(sourceText).split('\n')[0] : sourceText);
-  const displayText = numPrefix + (rawText || '');
-  const findBar = document.getElementById('bd-find-bar');
-  const findActive = !!(findBar && findBar.style.display !== 'none' && bd?._findQuery
-    && typeof _bdRenderTextWithHighlight === 'function');
-  const currentMatch = findActive && Array.isArray(bd._findMatches) ? bd._findMatches[bd._findIndex] : null;
-  const currentOccurrence = currentMatch?.type === 'node' && currentMatch?.id === node.id
-    ? (currentMatch.occurrence || 0)
-    : -1;
-  const plainHtml = findActive
-    ? _bdRenderTextWithHighlight(displayText, bd._findQuery, currentOccurrence)
-    : esc(displayText).replace(/\n/g, '<br>');
-  const textHtml = nodeStyle.shape === 'accent-card' && !node.img ? bdWrapAccentCardTitle(plainHtml) : plainHtml;
+  const accent = shape === 'accent-card' && !node.img;
+  let textHtml = rawText && node.text && node.textFormat && typeof bdFormattedTextHtml === 'function'
+    ? bdFormattedTextHtml(node, { prefix: numPrefix, firstLineOnly: !!node.minimized, query, occurrence, accent })
+    : null;
+  if (textHtml == null) {
+    const displayText = numPrefix + (rawText || '');
+    const plainHtml = query
+      ? _bdRenderTextWithHighlight(displayText, query, occurrence)
+      : esc(displayText).replace(/\n/g, '<br>');
+    textHtml = accent ? bdWrapAccentCardTitle(plainHtml) : plainHtml;
+  }
   if (node.link && !node.img) {
-    const content = document.createElement('span');
-    content.className = 'bd-link-card-content';
-    const icon = document.createElement('span');
-    icon.className = 'bd-link-card-icon';
-    const linkExt = typeof _bdLinkExt === 'function' ? _bdLinkExt(node.link) : '';
-    const iconName = typeof _bdFileIcon === 'function' ? _bdFileIcon(linkExt, node.link, node.linkType) : 'link2';
-    icon.innerHTML = typeof _bdIcon === 'function'
-      ? _bdIcon(iconName, 18)
-      : (typeof lucide === 'function' ? lucide(iconName, 18) : '');
-    const label = document.createElement('span');
-    label.className = 'bd-link-card-label';
+    let label = txt.firstElementChild && txt.querySelector('.bd-link-card-label');
+    if (!label) {
+      const content = document.createElement('span');
+      content.className = 'bd-link-card-content';
+      const icon = document.createElement('span');
+      icon.className = 'bd-link-card-icon';
+      const linkExt = typeof _bdLinkExt === 'function' ? _bdLinkExt(node.link) : '';
+      const iconName = typeof _bdFileIcon === 'function' ? _bdFileIcon(linkExt, node.link, node.linkType) : 'link2';
+      icon.innerHTML = typeof _bdIcon === 'function'
+        ? _bdIcon(iconName, 18)
+        : (typeof lucide === 'function' ? lucide(iconName, 18) : '');
+      label = document.createElement('span');
+      label.className = 'bd-link-card-label';
+      content.appendChild(icon);
+      content.appendChild(label);
+      if (txt.firstChild) txt.replaceChildren();
+      txt.appendChild(content);
+    }
     label.innerHTML = textHtml;
-    content.appendChild(icon);
-    content.appendChild(label);
-    txt.appendChild(content);
   } else {
     txt.innerHTML = options.fastCardRender ? textHtml : applyAutoLinks(textHtml, bd.path);
   }
-  txt.style.position = 'relative';
-  txt.style.zIndex = '9';
-  bdApplyNodeTextStyles(txt, nodeStyle, node.id);
-  div.appendChild(txt);
 }
 
 function bdApplyNodeTextStyles(txt, nodeStyle, nodeId) {

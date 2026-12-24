@@ -76,6 +76,7 @@ class MapAppComponent extends ToolComponent {
     const generation = ++this._generation;
     const storageScope = this._draftScope();
     this._sheetSignature = null; this._sheetCache = new Map(); this._directParents = [];
+    this._viewportMovedByUser = false;
     clearTimeout(this._saveTimer); this._generatorPreview?.destroy(); this._settlementsPreview?.destroy(); this._climatePreview?.destroy(); this._worldPreview?.destroy();this._terrainPreview?.destroy(); this._interchange?.destroy(); this.view?.destroy(); MeldexMapChrome.destroy(this); this.view = null; this.store = null; this.path = path;
     this.el.textContent = 'マップを読み込んでいます…';
     try {
@@ -522,7 +523,7 @@ class MapAppComponent extends ToolComponent {
       rotation: degrees => { this.state.mapRotation = degrees; this._saveViewState(); this._renderZoom(); }, zoom: () => this._renderZoom(),
       draft: (count, distance) => { this.finishButton.disabled = count < (this.view?.tool === 'region' ? 3 : 2); if (count) this.message.textContent = `${count}点 ・ ${distance}`; MeldexMapChrome.refresh(this); },
       position: point => { this.position.textContent = point.map(n => n.toFixed(this.store.doc.coordinate_system === 'world' ? 5 : 1)).join(', '); },
-      view: view => { this._viewport = view; this.state.mapViewport = view; this.state.mapViewSystem = this.store.doc.coordinate_system; this._saveViewState(); },
+      view: (view, origin) => { this._viewport = view; if (!origin?.automatic) this._viewportMovedByUser = true; this.state.mapViewport = view; this.state.mapViewSystem = this.store.doc.coordinate_system; this._saveViewState(); },
       period: id => {
         MeldexMapPeriods.choose(this, id); this._render();
         this._message('表示する章・時代を「' + ((this.store.doc.periods || []).find(period => period.id === id)?.name || 'すべて') + '」へ切り替えました');
@@ -632,7 +633,9 @@ class MapAppComponent extends ToolComponent {
     this._commitInput(); clearTimeout(this._saveTimer);
     if (!this.store) return true;
     if (this._inputDirty) { this._message('入力内容を確認してから保存してください'); return false; }
-    if (!this.editingDisabled && this._viewport) this.update(doc => { doc.view = this._viewport; }, false);
+    // 表示位置が未設定のマップは、利用者が地図を動かす・拡大縮小した時だけ位置を文書へ書く
+    // （開いて閉じるだけでは、自動で全体を収めた位置を保存しない）。保存済みの位置を持つマップは従来どおり。
+    if (!this.editingDisabled && this._viewport && (this._viewportMovedByUser || this.store.doc.view)) this.update(doc => { doc.view = this._viewport; }, false);
     clearTimeout(this._saveTimer);
     const store = this.store, hadChanges = store.dirty || !!store.error, saved = await store.save();
     await this._draftPending;

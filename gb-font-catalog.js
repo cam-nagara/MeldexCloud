@@ -24,7 +24,8 @@
   // 名前は記号・装飾フォントでも読めるよう、プレビューとは別の書体で表示する。
   const OPTION_STYLE = 'font-family:"Noto Sans JP",sans-serif;font-size:13px;font-weight:normal;font-style:normal;';
   let _fontDetectionCtx = null;
-  let _localFetchStarted = false;
+  let _localFetch = null;
+  let _localLoaded = false;
   let _localFontAccessStarted = false;
 
   function normalizeFontFamilyValue(value) {
@@ -56,6 +57,21 @@
     return `${name.trim().slice(0, 48)}${name.trim().length > 48 ? '…' : ''}（現在の設定）`;
   }
 
+  let _notificationPending = false;
+  function _notifyCatalogUpdate() {
+    if (_notificationPending) return;
+    // 選択中のネイティブメニューの option を再構築しない。確定・取消・要素の
+    // 取り外し後に最新の選択値で1回更新する。待機はメニューが開いている間のみ。
+    const select = document.activeElement;
+    if (global.CSS?.supports?.('selector(select:open)') &&
+        select?.matches?.('select:open:is(.cs-font-select,.bd-font-family-select,.gb-fmt-sel--font,#modal-font-family)')) {
+      _notificationPending = true;
+      setTimeout(() => { _notificationPending = false; _notifyCatalogUpdate(); }, 100);
+      return;
+    }
+    global.dispatchEvent?.(new CustomEvent('meldex:font-catalog-updated'));
+  }
+
   function _addFamilies(values) {
     let changed = false;
     (Array.isArray(values) ? values : []).forEach(value => {
@@ -66,7 +82,7 @@
       _families.set(key, name);
       changed = true;
     });
-    if (changed) global.dispatchEvent?.(new CustomEvent('meldex:font-catalog-updated'));
+    if (changed) _notifyCatalogUpdate();
     return changed;
   }
 
@@ -91,19 +107,26 @@
     }));
   }
 
-  async function _loadLocalApiFonts() {
-    if (_localFetchStarted) return;
-    _localFetchStarted = true;
+  function _loadLocalApiFonts(force = false) {
     const host = String(global.location?.hostname || '').toLowerCase();
-    if (!['127.0.0.1', 'localhost', '::1'].includes(host)) return;
-    try {
-      const response = await fetch('/api/system-fonts', { cache: 'no-store' });
-      if (!response.ok) return;
-      const payload = await response.json();
-      _addFamilies(payload?.families);
-    } catch {
-      // Cloud/PWA や停止中のローカルサーバーでは利用できないため、候補検出へフォールバックする。
-    }
+    if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(host)) return;
+    // 候補の同期描画は待たせない。同時に開く書式欄と更新イベントでも要求は1本。
+    if (_localFetch || (_localLoaded && !force)) return _localFetch;
+    _localFetch = Promise.resolve().then(async () => {
+      try {
+        const response = await fetch('/api/system-fonts', { cache: 'no-store' });
+        const payload = response.ok ? await response.json() : null;
+        if (Array.isArray(payload?.families) && payload.families.some(name => typeof name === 'string' && name.trim())) {
+          _localLoaded = true;
+          _addFamilies(payload.families);
+        }
+      } catch {
+        // 起動直後の一時的な失敗では検出済みの候補を保ち、次に一覧を開く時に再試行。
+      } finally {
+        _localFetch = null;
+      }
+    });
+    return _localFetch;
   }
 
   async function requestLocalFontAccess() {
@@ -125,12 +148,21 @@
 
   function getDetectedSystemFonts() {
     _ensureCatalogRefresh();
+    return _detectedFontItems();
+  }
+
+  function _detectedFontItems() {
     return [..._families.values()]
       .sort((a, b) => a.localeCompare(b, 'ja'))
       .map(name => ({ name, family: _cssFamily(name) }));
   }
 
   function getFontFamilyOptionItems(currentValue) {
+    _ensureCatalogRefresh();
+    return getCachedFontFamilyOptionItems(currentValue);
+  }
+
+  function getCachedFontFamilyOptionItems(currentValue) {
     const seen = new Set();
     const items = [{ v: '', l: '共通フォント', style: OPTION_STYLE }];
     PRESET_FONTS.filter(item => item.family).forEach(item => {
@@ -138,7 +170,7 @@
       seen.add(_familyKey(item.family));
       items.push({ v: item.family, l: item.name, style: OPTION_STYLE });
     });
-    getDetectedSystemFonts().forEach(item => {
+    _detectedFontItems().forEach(item => {
       if (seen.has(_familyKey(item.family))) return;
       seen.add(_familyKey(item.family));
       items.push({ v: item.family, l: item.name, style: OPTION_STYLE, group: 'システムフォント' });
@@ -192,10 +224,6 @@
     // PCのフォント一覧は最初の操作（押す・打つ）で読む。
     ['pointerdown', 'keydown'].forEach(type => document.addEventListener(type, () => { void _loadLocalApiFonts(); },
       { capture: true, once: true }));
-  } else if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', _loadLocalApiFonts, { once: true });
-  } else {
-    void _loadLocalApiFonts();
   }
 
   global.MeldexFontCatalog = Object.freeze({
@@ -204,11 +232,13 @@
     PRESET_FONTS,
     getDetectedSystemFonts,
     getFontFamilyOptionItems,
+    getCachedFontFamilyOptionItems,
+    ensureLoaded: _ensureCatalogRefresh,
     getFontFamilyOptions,
     getUIFontOptions,
     normalizeFontFamilyValue,
     getFamilies: () => [..._families.values()],
-    refresh: requestLocalFontAccess,
+    refresh: async () => { await Promise.all([_loadLocalApiFonts(true), requestLocalFontAccess()]); },
   });
   global.getDetectedSystemFonts = getDetectedSystemFonts;
   global.getFontFamilyOptionItems = getFontFamilyOptionItems;

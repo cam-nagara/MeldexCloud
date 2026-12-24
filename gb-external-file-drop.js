@@ -49,8 +49,7 @@
     Object.defineProperty(result, 'dropEffect', {get:() => transfer.dropEffect, set:value => { transfer.dropEffect = value; }});
     return result;
   }
-  function external(transfer) {
-    const types = Array.from(transfer?.types || []);
+  function external(transfer, types = Array.from(transfer?.types || [])) {
     return !types.some(internal) && (types.includes('Files') || types.includes('text/uri-list')
       || types.some(type => type.toLowerCase() === 'downloadurl') || types.includes('text/x-moz-url') || types.includes('text/html'));
   }
@@ -275,8 +274,8 @@
     await _folderImportOsDrop(eventFor(event, transfer), {type:route.type, path:route.path});
   }
   function fail(error) { global.showStatus?.(error?.userMessage || error?.message || 'ファイルの取り込みに失敗しました', true); }
-  document.addEventListener('dragover', event => {
-    if (!external(event.dataTransfer)) return;
+  const previewExternalDrop = (event, types) => {
+    if (!external(event.dataTransfer, types)) return;
     const route = routeFor(event.target);
     if (!route) return;
     event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
@@ -294,7 +293,9 @@
     if (typeof MeldexDnD !== 'undefined') {
       MeldexDnD.showDropIndicator?.(target, { kind:'external', label: MeldexDnD.dropOperationLabel?.('import') || '取り込み（元のファイルは残ります）' });
     }
-  }, true);
+  };
+  if (typeof MeldexDnD !== 'undefined' && MeldexDnD.onDragOverCapture) MeldexDnD.onDragOverCapture(previewExternalDrop);
+  else document.addEventListener('dragover', previewExternalDrop, true);
   document.addEventListener('dragleave', event => { if (!highlighted?.contains(event.relatedTarget)) clearHighlight(); }, true);
   document.addEventListener('dragend', clearHighlight, true);
   document.addEventListener('drop', event => {

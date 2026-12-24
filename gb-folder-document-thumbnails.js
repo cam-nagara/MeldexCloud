@@ -95,6 +95,16 @@
     } catch {}
   }
 
+  async function removeThumbs(keys) {
+    if (!keys.size || !globalThis.indexedDB) return;
+    const db = await openThumbDb();
+    if (!db) return;
+    try {
+      const store = db.transaction(THUMB_STORE_NAME, 'readwrite').objectStore(THUMB_STORE_NAME);
+      for (const key of keys) store.delete(key);
+    } catch { /* 永続キャッシュを使えない場合もメモリ側は破棄する。 */ }
+  }
+
   async function clearThumbIdb() {
     if (!globalThis.indexedDB) return;
     const db = await openThumbDb();
@@ -331,6 +341,13 @@
       ]);
       return rows || metadata ? { ...rows, ...metadata } : null;
     }
+    if (['database', 'pivot'].includes(item.type) && /\.mel-sheet$/i.test(item.path)
+        && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
+      const metadata = await apiFetch('/db-metadata?path=' + path + '&thumbnail=true', opts);
+      if (!metadata?.legacySheetJson || Number(item.size) > maxBytes) return metadata;
+      // 旧JSONだけを通常のファイル読取経路で開く。変換済みシートは読み取り専用のまま。
+      return apiFetch('/file?path=' + path, opts);
+    }
     const excerptQuery = ['page', 'entity', 'chat'].includes(item.type) ? '&preview_chars=12000' : '';
     if (!excerptQuery && Number(item.size) > maxBytes) return null;
     return apiFetch('/file?path=' + path + excerptQuery, opts);
@@ -374,8 +391,10 @@
     const pKey = pathKey(item?.path);
     const key = JSON.stringify([pKey, type, providerId,
       revToken, hasModSize ? String(item.modified) : '', hasModSize ? String(item.size) : '']);
+    // 以前、旧JSONにも変換済み用の空の見本を保存していた。シートだけキーを更新する。
+    const sheet = (type === 'database' || type === 'pivot') && /\.mel-sheet$/i.test(pKey);
     const persistentKey = versioned ? JSON.stringify([
-      type,
+      sheet ? type + ':sheet-v2' : type,
       providerId || pKey,
       revToken || `${item.modified}|${item.size}`,
     ]) : '';
@@ -429,7 +448,7 @@
     return { ...source, content: raw.slice(0, CACHE_MAX_CHARS) };
   }
 
-  function remember(key, item, source) {
+  function remember(key, item, source, persistentKey) {
     const cacheable = compactSourceForCache(item, source);
     const raw = typeof cacheable?.content === 'string' ? cacheable.content : '';
     if (!cacheable || raw.length > CACHE_MAX_CHARS) return null;
@@ -437,7 +456,7 @@
     const type = typeof item === 'object' ? documentType(item) : '';
     sourceCache.delete(key);
     sourceCache.set(key, {
-      path: pKey,
+      path: pKey, persistentKey,
       folderBacked: isFolderBackedItem(type, item?.path || pKey),
       source: cacheable,
       at: Date.now(),
@@ -473,18 +492,23 @@
     invalidationSeq += 1;
     invalidationLog.push({ seq: invalidationSeq, changed, renamedList });
     if (invalidationLog.length > 256) invalidationLog.splice(0, invalidationLog.length - 256);
-    if (!sourceCache.size) return;
-    for (const [key, entry] of [...sourceCache]) {
-      if (entryMatchesInvalidation(entry.path, entry.folderBacked, changed, renamedList)) {
-        sourceCache.delete(key);
+    // 書き込み直後は一覧がまだ旧版のキーを持つ。読込中の旧版にも相乗りさせない。
+    const obsolete = new Set();
+    for (const cache of [sourceCache, sourceInflight]) {
+      for (const [key, entry] of cache) {
+        if (!entryMatchesInvalidation(entry.path, entry.folderBacked, changed, renamedList)) continue;
+        cache.delete(key);
+        if (entry.persistentKey) obsolete.add(entry.persistentKey);
       }
     }
+    void removeThumbs(obsolete);
   }
 
   function clear() {
     clearGeneration += 1;
     invalidationLog.length = 0;
     sourceCache.clear();
+    sourceInflight.clear();
     void clearThumbIdb();
   }
 
@@ -501,29 +525,43 @@
     return false;
   }
 
-  async function readCached(item) {
+  async function readCached(item, current) {
     const { key, persistentKey, hit } = cachedSource(item);
     if (hit) return hit.source;
-    if (sourceInflight.has(key)) return sourceInflight.get(key);
+    const existing = sourceInflight.get(key);
+    if (existing) {
+      const shared = await existing.pending;
+      // レイアウト変更で先着カードが外れた場合、表示中のカードで取得を引き継ぐ。
+      if (shared === undefined && current()) return readCached(item, current);
+      return shared;
+    }
     const startClearGen = clearGeneration;
     const startSeq = invalidationSeq;
     const pending = (async () => {
       if (persistentKey) {
         const persisted = await readThumbIdb(persistentKey);
         if (persisted && !wasInvalidatedSince(item, startClearGen, startSeq)) {
-          remember(key, item, persisted);
+          remember(key, item, persisted, persistentKey);
           return persisted;
         }
       }
+      if (typeof _outlinerAwaitPendingRenameForTarget === 'function'
+          && typeof _outlinerPendingRenames !== 'undefined' && _outlinerPendingRenames.size) {
+        try { await _outlinerAwaitPendingRenameForTarget(item.path); } catch { /* 元の名前に復帰 */ }
+      }
+      if (wasInvalidatedSince(item, startClearGen, startSeq)) return null;
+      if (!current()) return undefined;
       const source = await read(item);
       // 取得中に同じファイル（または親フォルダ改名）への変更があった時だけ結果を捨てる。
-      if (source && !wasInvalidatedSince(item, startClearGen, startSeq)) {
-        const cached = remember(key, item, source);
+      if (wasInvalidatedSince(item, startClearGen, startSeq)) return null;
+      if (source) {
+        const cached = remember(key, item, source, persistentKey);
         if (persistentKey && cached) void writeThumbIdb(persistentKey, cached);
       }
       return source;
-    })().finally(() => { if (sourceInflight.get(key) === pending) sourceInflight.delete(key); });
-    sourceInflight.set(key, pending);
+    })().finally(() => { if (sourceInflight.get(key)?.pending === pending) sourceInflight.delete(key); });
+    sourceInflight.set(key, { pending, persistentKey, path: pathKey(item.path),
+      folderBacked: isFolderBackedItem(documentType(item), item.path) });
     return pending;
   }
 
@@ -538,7 +576,8 @@
     const badge = element('span', 'fv-document-format');
     badge.setAttribute('aria-hidden', 'true');
     const type = documentType(item);
-    badge.innerHTML = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
+    const fallback = lucide(type === 'timer' ? 'timer' : _outlinerIconName(type, item.path, false), 16);
+    badge.innerHTML = type === 'form-app' ? window.MeldexFileIcons?.render?.(item, 16, fallback) || fallback : fallback;
     thumb.append(badge);
   }
 
@@ -562,6 +601,17 @@
   }
 
   function request(thumb, item, icon) {
+    // 新規作成やF2の編集中は確定後の名前を使う。入力待ちで読込キューを塞がない。
+    const edit = thumb.closest?.('.fv-item')?.querySelector('input[type="text"]');
+    if (edit) {
+      edit.addEventListener('blur', async () => {
+        if (typeof _outlinerAwaitPendingRenameForTarget === 'function') {
+          try { await _outlinerAwaitPendingRenameForTarget(item.path); } catch { /* 失敗時は元の名前に戻る */ }
+        }
+        if (thumb.isConnected) request(thumb, item, icon);
+      }, { once: true });
+      return;
+    }
     queue ||= window.GBOutlinerThumbnails?.createRequestQueue?.(4);
     const shots = window.MeldexDocumentSnapshots;
     if (shots) {
@@ -597,11 +647,20 @@
       if (shots?.lookup) void shots.lookup(item).then(shot => drawShot(thumb, item, icon, shot)).catch(() => {});
       return;
     }
+    const requestedPath = item.path;
+    const current = () => thumb.isConnected && item.path === requestedPath
+      && !thumb.closest?.('.fv-item')?.querySelector('input[type="text"]');
     const load = async () => {
       if (!thumb.isConnected) return;
       const shot = shots?.lookup ? await shots.lookup(item).catch(() => null) : null;
+      if (!current()) {
+        if (thumb.isConnected) request(thumb, item, icon);
+        return;
+      }
       if (shot) { drawShot(thumb, item, icon, shot); return; }
-      draw(await readCached(item));
+      const source = await readCached(item, current);
+      if (current()) draw(source);
+      else if (thumb.isConnected) request(thumb, item, icon);
     };
     const pending = queue ? queue.request(thumb, load) : load();
     pending.catch(() => {}); // A missing or unreadable document keeps its regular icon.

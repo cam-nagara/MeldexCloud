@@ -1,3 +1,162 @@
+    const lockedPath = candidates.find(p => {
+      try { return isItemLocked(p); } catch { return false; }
+    });
+    if (lockedPath) {
+      const reason = typeof getItemLockReason === 'function' ? getItemLockReason(lockedPath) : '';
+      const message = reason
+        ? `編集ロック中のため編集できません（理由: ${reason}）`
+        : '編集ロック中のため編集できません';
+      if (typeof showStatus === 'function') showStatus(message, true);
+      throw new Error(message);
+    }
+  }
+  if (typeof window?.isItemDropboxReadOnly === 'function') {
+    const readOnlyPath = candidates.find(p => {
+      try { return !!window.isItemDropboxReadOnly(p); } catch { return false; }
+    });
+    if (readOnlyPath) {
+      const message = 'Dropboxで閲覧専用のため編集できません';
+      if (typeof showStatus === 'function') showStatus(message, true);
+      throw Object.assign(new Error(message), { status: 403, code: 'dropbox_read_only', path: readOnlyPath });
+    }
+  }
+  if (typeof window?.getItemDropboxLockInfo === 'function') {
+    for (const candidate of candidates) {
+      let info = null;
+      try { info = window.getItemDropboxLockInfo(candidate); } catch { info = null; }
+      if (!info) continue;
+      const isLocked = info.is_locked === true || info.locked === true;
+      const isHolder = info.is_lockholder === true || info.isLockholder === true;
+      if (isLocked && !isHolder) {
+        const holder = String(info.lockholder_name || info.lockholderName || '').trim();
+        const message = holder
+          ? `Dropboxで${holder}がロック中のため編集できません`
+          : 'Dropboxで他のメンバーがロック中のため編集できません';
+        if (typeof showStatus === 'function') showStatus(message, true);
+        throw Object.assign(new Error(message), { status: 423, code: 'dropbox_file_locked', path: candidate, lock_info: info });
+      }
+    }
+  }
+  return false;
+}
+
+function _apiIsSheetWideWrite(path, opts) {
+  const method = String(opts?.method || 'GET').toUpperCase();
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return false;
+  let route = '';
+  try { route = new URL(String(path || ''), window.location.origin).pathname.replace(/^\/api(?=\/|$)/, '') || '/'; }
+  catch { return false; }
+  if (route === '/db-property/rename') return 'schema';
+  if (route !== '/db-metadata') return false;
+  // 表示の設定だけの保存は行の中身を変えないので、ほかの人が入力中の行は待たない（シートを開いた時の自動保存もある）。
+  const keys = Object.keys(_apiLockJsonBody(opts)).filter(key => !['view_config', 'operation_id', 'expected_schema_revision', 'path', 'db_path'].includes(key));
+  return keys.length ? 'schema' : 'view';
+}
+
+function _apiUsesTransientActiveLock(_path) {
+  // 2026-12-03 M-034決定: ファイル操作ごとの自動編集中ロック（active-lock）は廃止し、CASと原子移動に一本化する。
+  return false;
+}
+
+// apiFetchをオーバーライドしてユーザー名を付加
+const _origApiFetch = apiFetch;
+
+// まとめての移動・削除（項目ごとに結果が返る要求）かどうか。該当すれば経路名を返す。
+function _apiLockBatchRoute(path, opts) {
+  if (String(opts?.method || 'GET').toUpperCase() !== 'POST') return '';
+  let route = '';
+  try { route = new URL(String(path || ''), window.location.origin).pathname.replace(/^\/api(?=\/|$)/, '') || '/'; }
+  catch { return ''; }
+  return route === '/outliner/move-batch' || route === '/outliner/delete-batch' || route === '/outliner/copy-batch' ? route : '';
+}
+
+// 編集中ロックを取れなかった項目を要求から外す。外した項目は、サーバーの項目ごとの失敗と同じ形で返す。
+// 移動先フォルダのロックが取れない時は全体を止める（fatal）。
+function _apiSplitLockRejectedItems(opts, failedLocks, route = '') {
+  const normalize = window.MeldexActiveLocks?.normalizePath || (value => String(value || ''));
+  const body = _apiLockJsonBody(opts) || {};
+  const items = Array.isArray(body.items) ? body.items : [];
+  const failedByPath = new Map((failedLocks || []).map(item => [item.path, item.error]));
+  const destination = normalize(body.dest_folder || '');
+  if (destination && failedByPath.has(destination)) return { fatal: failedByPath.get(destination) };
+  const kept = [];
+  const order = [];
+  for (const item of items) {
+    const rawPath = item && typeof item === 'object' ? item.path : item;
+    // まとめての複製は元のフォルダをロックするので、取れなかったフォルダの中の項目を外す
+    const error = failedByPath.get(normalize(rawPath))
+      || (route === '/outliner/copy-batch' && body.operation === 'duplicate' ? failedByPath.get(normalize(_apiLockPathDir(rawPath))) : undefined);
+    if (!error) {
+      kept.push(item);
+      order.push(null);
+      continue;
+    }
+    const detail = error?.payload?.detail;
+    order.push({
+      ok: false, path: String(rawPath || ''), status: Number(error?.status) || 423,
+      detail: detail || error?.message || 'ほかの端末で編集中のため操作できません', lock_rejected: true,
+    });
+  }
+  if (!order.some(Boolean)) return { opts, order: null };
+  return { opts: { ...opts, body: JSON.stringify({ ...body, items: kept }) }, order, keptCount: kept.length };
+}
+
+function _apiMergeLockRejectedResults(result, order) {
+  const served = Array.isArray(result?.results) ? result.results.slice() : [];
+  const results = order.map(rejected => rejected || served.shift()).filter(Boolean).concat(served);
+  const failed = results.filter(item => !item?.ok);
+  return { ...(result || {}), ok: !failed.length, results, failed };
+}
+
+apiFetch = async function(path, opts) {
+  opts = opts || {};
+  // ファイル移動の進捗に、送る直前の移動元と移動先を出す（全ての移動の入口が通る）。
+  if (String(opts.method || 'GET').toUpperCase() === 'POST') {
+    const moveRoute = String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, '');
+    if (moveRoute === '/outliner/move' || moveRoute === '/outliner/move-batch') {
+      try { window.MeldexImportProgress?.noteMoveRequest?.(moveRoute, _apiLockJsonBody(opts)); }
+      catch (error) { console.warn('[Meldex] 移動の進捗表示を更新できませんでした', error); }
+    }
+  }
+  // 2026-12-03 M-034決定: 通常操作では active-lock の事前取得・事後解放を行わず、
+  // 手動編集ロック・Dropbox閲覧専用・他者ファイルロックの同期ブロックと CAS のみを通す。
+  _apiLockBlockIfNeeded(path, opts);
+  const useExplicitActiveLock = opts.useActiveLock === true;
+  const activeLocks = useExplicitActiveLock ? window.MeldexActiveLocks : null;
+  const lockCandidatePaths = useExplicitActiveLock ? _apiLockWriteCandidatePaths(path, opts) : [];
+  let sentLockCandidatePaths = lockCandidatePaths;
+  const lockBatchRoute = useExplicitActiveLock ? _apiLockBatchRoute(path, opts) : '';
+  const sheetWide = useExplicitActiveLock ? _apiIsSheetWideWrite(path, opts) : false;
+  const lockSpecs = sheetWide === 'schema'
+    ? lockCandidatePaths.map(candidate => ({ path: candidate, includeDescendants: true, transaction: true }))
+    : lockCandidatePaths.map(candidate => ({ path: candidate, transaction: true }));
+  const transientLease = !(useExplicitActiveLock && activeLocks?.acquireMutationLocks) ? null
+    : lockBatchRoute ? await activeLocks.acquireMutationLocks(lockSpecs, { partial: true, transaction: true })
+    : await activeLocks.acquireMutationLocks(lockSpecs, { transaction: true });
+  let releaseAfterResponse = false;
+  let lockRejectedOrder = null;
+  if (lockBatchRoute && transientLease?.failed?.length) {
+    const split = _apiSplitLockRejectedItems(opts, transientLease.failed, lockBatchRoute);
+    if (split.fatal || (split.order && !split.keptCount)) {
+      await transientLease.release();
+      if (split.fatal) throw split.fatal;
+      return _apiMergeLockRejectedResults({ results: [] }, split.order);
+    }
+    if (split.order) {
+      opts = split.opts;
+      sentLockCandidatePaths = _apiLockWriteCandidatePaths(path, opts);
+      lockRejectedOrder = split.order;
+    }
+  }
+  try {
+    if (useExplicitActiveLock && activeLocks?.beforeApiFetch) {
+      opts = await activeLocks.beforeApiFetch(path, opts, {
+        candidatePaths: sheetWide === 'schema' ? lockSpecs : sentLockCandidatePaths,
+        transaction: true,
+      });
+    }
+    // 移動・削除の後に、フォルダパネルの監視が自分の変更で一覧を読み直さないよう、表示中のフォルダの世代を付ける（M-029 方針8）
+    const folderWatchHeader = window.MeldexFolderWatchSelfChanges?.header?.(String(path || '').split('?')[0].replace(/^\/api(?=\/|$)/, ''));
     if (folderWatchHeader) {
       const headers = new Headers(opts.headers || undefined);
       headers.set('X-Meldex-Folder-Watch', folderWatchHeader);
@@ -15,6 +174,13 @@
     if (identityParams.length) path += (path.includes('?') ? '&' : '?') + identityParams.join('&');
     let result = await _origApiFetch(path, opts);
     if (lockRejectedOrder) result = _apiMergeLockRejectedResults(result, lockRejectedOrder);
+    if (sheetWide === 'schema' && opts.deferSchemaUnlock === true && result?.ok === true) {
+      const body = _apiLockJsonBody(opts);
+      releaseAfterResponse = typeof body?.operation_id === 'string' && !!body.operation_id
+        && body.operation_id === result.operation_id
+        && Number.isSafeInteger(body.expected_schema_revision) && body.expected_schema_revision >= 0
+        && result.schema_revision === body.expected_schema_revision + 1;
+    }
     if (result?.history_sync_pending) {
       if (typeof showStatus === 'function') showStatus('本文は保存しました。変更履歴は接続回復後に同期します', true);
     } else if (result?.history_recorded === false) {
@@ -30,7 +196,13 @@
     throw error;
   } finally {
     if (transientLease?.release) {
-      await transientLease.release();
+      // releaseLock registers pendingReleases before yielding. The next lease still waits.
+      const cleanup = transientLease.release();
+      if (releaseAfterResponse) {
+        void Promise.resolve(cleanup).catch(error => console.warn('保存後のロック解除に失敗:', error));
+      } else {
+        await cleanup;
+      }
     }
   }
 };
@@ -204,6 +376,9 @@ function _refreshOutlinerAfterStartupReady() {
 
 function _highlightLastOutlinerNodeAfterStartup() {
   setTimeout(() => {
+    // プレビューがオフなら、最後に開いた画像と利用者が今選んだ行は別になる。
+    // 遅れて終わる起動時の復元で選択中の行から強調を奪わない。
+    if (document.querySelector('.tree-node-row.selected.active')) return;
     const last = _readLastViewFromStorage();
     if (!last) return;
     const p = last.path || last.dbPath || last.entityPath || '';
@@ -540,7 +715,7 @@ async function init() {
     }
 
     // 起動後の重い補助処理は背景で継続し、表示を先に返す。
-    if (!isChatStandalone) _scheduleStartupDatabaseViewTabsRepair();
+    if (!isStandaloneSurface) _scheduleStartupDatabaseViewTabsRepair();
     _hideStartupSplash();
     if (!isStandaloneSurface) {
       _runStartupBackground('team-profile-sync', _syncMyTeamProfile(roots));
@@ -553,21 +728,30 @@ async function init() {
     if (typeof _logPerfEvent === 'function') {
       _logPerfEvent('startup.visible', initStartedAt, { restored });
     }
-    _runStartupBackground('file-id-migration-finalize', isChatStandalone ? Promise.resolve(null) : rawMigrationPromise.then(() => _migratePathsToFileIds()), () => {
-      if (state.currentDbPath && typeof _refreshDbViewConfigAfterHistory === 'function') {
-        _refreshDbViewConfigAfterHistory(state.currentDbPath);
-      }
+    // 復元中に新しい旧形式キーが届くため二度目の確認は必要。設定の移行・ID変更が
+    // あったシートだけ再読込する。待機中に別のシートへ移った場合も現在のIDで判定する。
+    _runStartupBackground('file-id-migration-finalize', isStandaloneSurface ? Promise.resolve([]) : Promise.all([
+      rawMigrationPromise, rawMigrationPromise.then(() => _migratePathsToFileIds()),
+    ]), changes => {
+      const path = state.currentDbPath;
+      if (!path || typeof _refreshDbViewConfigAfterHistory !== 'function') return;
+      if (changes.some(ids => ids?.has(_pathToFileId(path)))) _refreshDbViewConfigAfterHistory(path);
     });
     _runStartupBackground('post-init-ready', Promise.allSettled([migrationPromise, outlinerPromise, linkDictPromise]), () => {
       if (isChatStandalone) {
-        showStatus('チャット準備完了');
+        // 起動の仕上げの知らせは状態の知らせ。その間に始まった処理の進行中の表示を終わらせない。
+        showStatus('チャット準備完了', false, { keepProgress: true });
+        return;
+      }
+      if (isStandaloneSurface) {
+        showStatus('準備完了', false, { keepProgress: true });
         return;
       }
       initGlobalFilterBar();
       _runStartupBackground('outliner-startup-refresh', _refreshOutlinerAfterStartupReady(), () => {
         if (openedCloudStartupHome) highlightOutlinerNode(homeRes.path);
         else _highlightLastOutlinerNodeAfterStartup();
-        showStatus('準備完了');
+        showStatus('準備完了', false, { keepProgress: true });
       });
     });
   } catch (e) {
@@ -586,7 +770,7 @@ function showView(viewName, ctx) {
   if (ctx && ctx.containerEl) {
     const isDbView = isDbViewName(viewName);
     const c = ctx.containerEl;
-    const hasPaneViewSurfaces = !!c.querySelector('#pivot-view, #tree-view, #gallery-view, #kanban-view, #timeline-view, #chart-view, #graph-view, #form-view, .pivot-view, .tree-view, .gallery-view, .kanban-view, .timeline-view, .chart-view, .graph-view, .form-view');
+    const hasPaneViewSurfaces = !!c.querySelector('#pivot-view, #tree-view, #gallery-view, #kanban-view, #timeline-view, #chart-view, #graph-view, #form-view, .pivot-view, .tree-view, .gallery-view, .kanban-view, .timeline-view, .chart-view, .graph-view, .form-view:not(.gb-form-app-surface)');
     if (hasPaneViewSurfaces) {
       const _sv = (sel, show) => { const el = c.querySelector(sel); if (el) el.style.display = show; };
       _sv('#db-view-container, .db-view-container', isDbView ? 'flex' : 'none');
@@ -597,7 +781,7 @@ function showView(viewName, ctx) {
       _sv('#timeline-view, .timeline-view', resolvedViewName === 'timeline' ? '' : 'none');
       _sv('#chart-view, .chart-view', resolvedViewName === 'chart' ? 'flex' : 'none');
       _sv('#graph-view, .graph-view', resolvedViewName === 'graph' ? 'flex' : 'none');
-      _sv('#form-view, .form-view', resolvedViewName === 'form' ? 'flex' : 'none');
+      _sv('#form-view, .form-view:not(.gb-form-app-surface)', resolvedViewName === 'form' ? 'flex' : 'none');
       ctx.viewMode = viewName;
       if (typeof _dbTreeSetOptionTabVisible === 'function') {
         _dbTreeSetOptionTabVisible(resolvedViewName === 'tree', ctx);
@@ -714,187 +898,3 @@ function showScreenshotMenu(e) {
     existing.remove();
     btn?.setAttribute?.('aria-expanded', 'false');
     return;
-  }
-  const menu = document.createElement('div');
-  menu.className = 'ab-dropdown ss-menu';
-  menu.id = 'screenshot-menu';
-  menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'スクリーンショット');
-  if (btn?.setAttribute) {
-    btn.setAttribute('aria-haspopup', 'menu');
-    btn.setAttribute('aria-expanded', 'true');
-    btn.setAttribute('aria-controls', menu.id);
-  }
-  let closed = false;
-  let pointerCloser = null;
-  let keyCloser = null;
-  const closeMenu = (restoreFocus = false) => {
-    if (closed) return;
-    closed = true;
-    if (pointerCloser) document.removeEventListener('pointerdown', pointerCloser, true);
-    if (keyCloser) document.removeEventListener('keydown', keyCloser, true);
-    if (btn?.setAttribute) btn.setAttribute('aria-expanded', 'false');
-    menu.remove();
-    if (restoreFocus) btn?.focus?.();
-  };
-  function addItem(label, fn, mode) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'ab-dropdown-item';
-    item.setAttribute('role', 'menuitem');
-    if (mode) item.dataset.screenshotMode = mode;
-    item.textContent = label;
-    item.addEventListener('click', () => { closeMenu(false); fn(); });
-    menu.appendChild(item);
-  }
-  function addSep() {
-    const s = document.createElement('div');
-    s.className = 'ab-dropdown-sep';
-    s.setAttribute('role', 'separator');
-    menu.appendChild(s);
-  }
-  addItem('全画面キャプチャ', () => captureScreenshot('full'), 'full');
-  addItem('範囲選択キャプチャ', () => captureScreenshot('region'), 'region');
-  addItem('パネル単位で撮影', () => GBPanelScreenshot.start(), 'panel');
-  addSep();
-  addItem('全画面（GB非表示）', () => captureScreenshot('full-hide'), 'full-hide');
-  addItem('範囲選択（GB非表示）', () => captureScreenshot('region-hide'), 'region-hide');
-  addSep();
-  addItem('トレイアプリから操作', () => showStatus('Ctrl+Shift+S (全画面) / Ctrl+Shift+R (範囲) / Ctrl+Shift+W (ウィンドウ)'));
-  document.body.appendChild(menu);
-  const placeMenu = () => {
-    if (!btn?.getBoundingClientRect) return;
-    const rect = btn.getBoundingClientRect();
-    if (typeof positionPopup === 'function') {
-      positionPopup(menu, rect, { prefer: 'right', gap: 4 });
-      return;
-    }
-    const z = _getZoom();
-    menu.style.left = (rect.right / z + 4) + 'px';
-    menu.style.top = (rect.top / z) + 'px';
-    requestAnimationFrame(() => {
-      const mr = menu.getBoundingClientRect();
-      if (mr.bottom > window.innerHeight) menu.style.top = ((window.innerHeight - mr.height - 4) / z) + 'px';
-      if (mr.right > window.innerWidth) menu.style.left = ((rect.left - mr.width - 4) / z) + 'px';
-    });
-  };
-  placeMenu();
-  menu.addEventListener('keydown', (ev) => {
-    const items = [...menu.querySelectorAll('.ab-dropdown-item')];
-    const index = items.indexOf(document.activeElement);
-    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
-      ev.preventDefault();
-      const delta = ev.key === 'ArrowDown' ? 1 : -1;
-      items[(index + delta + items.length) % items.length]?.focus();
-    } else if (ev.key === 'Home') {
-      ev.preventDefault();
-      items[0]?.focus();
-    } else if (ev.key === 'End') {
-      ev.preventDefault();
-      items.at(-1)?.focus();
-    } else if (ev.key === 'Escape') {
-      ev.preventDefault();
-      closeMenu(true);
-    }
-  });
-  pointerCloser = (ev) => {
-    if (!menu.contains(ev.target) && !btn?.contains?.(ev.target)) closeMenu(false);
-  };
-  keyCloser = (ev) => {
-    if (ev.key === 'Escape') {
-      ev.preventDefault();
-      closeMenu(true);
-    }
-  };
-  document.addEventListener('pointerdown', pointerCloser, true);
-  document.addEventListener('keydown', keyCloser, true);
-  requestAnimationFrame(() => menu.querySelector('.ab-dropdown-item')?.focus());
-}
-
-function _screenshotModeIsRegion(mode) {
-  return String(mode || '').includes('region');
-}
-
-async function _setMeldexWindowVisibilityForScreenshot(action, hwnds) {
-  if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) return null;
-  try {
-    const res = await fetch(API_BASE + '/app-window-visibility', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, hwnds: hwnds || [] }),
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-async function _hideMeldexWindowForScreenshot() {
-  const state = await _setMeldexWindowVisibilityForScreenshot('hide');
-  if (!state?.hidden) window.blur();
-  await new Promise(r => setTimeout(r, 500));
-  return state;
-}
-
-async function _restoreMeldexWindowForScreenshot(state) {
-  if (state?.hidden) await _setMeldexWindowVisibilityForScreenshot('restore', state.hwnds || []);
-  else window.focus();
-}
-
-function _cropScreenshotCanvas(canvas, region) {
-  const cropped = document.createElement('canvas');
-  cropped.width = Math.max(1, Math.round(region.width));
-  cropped.height = Math.max(1, Math.round(region.height));
-  cropped.getContext('2d').drawImage(
-    canvas,
-    Math.round(region.x),
-    Math.round(region.y),
-    cropped.width,
-    cropped.height,
-    0,
-    0,
-    cropped.width,
-    cropped.height
-  );
-  return cropped;
-}
-
-function _selectScreenshotRegionFromCanvas(canvas) {
-  return new Promise(resolve => {
-    if (typeof window.GBUI?.createModal !== 'function') {
-      resolve(null);
-      return;
-    }
-    const restoreFocusTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const stage = document.createElement('div');
-    stage.className = 'screenshot-region-stage';
-    stage.dataset.e2eId = 'screenshot-region-stage';
-    stage.tabIndex = 0;
-    stage.setAttribute('role', 'group');
-    stage.setAttribute('aria-label', '保存する範囲');
-
-    const preview = document.createElement('canvas');
-    preview.className = 'screenshot-region-preview';
-    preview.setAttribute('aria-hidden', 'true');
-    preview.width = canvas.width;
-    preview.height = canvas.height;
-    preview.getContext('2d').drawImage(canvas, 0, 0);
-    const maxW = Math.max(1, Math.floor(window.innerWidth * 0.94));
-    const maxH = Math.max(1, Math.floor(window.innerHeight * 0.82));
-    const scale = Math.min(maxW / canvas.width, maxH / canvas.height, 1);
-    preview.style.width = Math.max(1, Math.round(canvas.width * scale)) + 'px';
-    preview.style.height = Math.max(1, Math.round(canvas.height * scale)) + 'px';
-
-    const selection = document.createElement('div');
-    selection.className = 'screenshot-region-selection';
-    selection.setAttribute('aria-hidden', 'true');
-    selection.style.display = 'none';
-
-    const actions = document.createElement('div');
-    actions.className = 'screenshot-region-actions';
-    actions.style.width = '100%';
-    actions.style.minWidth = '0';
-    actions.setAttribute('aria-label', '範囲選択の操作');
-
-    const cancel = document.createElement('button');

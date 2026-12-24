@@ -665,7 +665,9 @@
   }
 
   function _errorNoticeStyle(compact) {
-    const common = 'position:fixed;z-index:100060;background:var(--bg2);color:var(--fg);border:1px solid var(--red);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);padding:12px;display:flex;flex-direction:column;gap:8px;font-size:13px;box-sizing:border-box;pointer-events:auto;';
+    // エラー通知は、開いているダイアログ（スマホ幅の設定画面は重なり順が最大付近）より常に前に出す。
+    // 下に隠れると「閉じる」「再試行」を押せない。進行中の処理の表示（最前面）の1つ下に置く。
+    const common = 'position:fixed;z-index:2147483646;background:var(--bg2);color:var(--fg);border:1px solid var(--red);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.35);padding:12px;display:flex;flex-direction:column;gap:8px;font-size:13px;box-sizing:border-box;pointer-events:auto;';
     if (compact) {
       return common + 'left:12px;right:12px;top:calc(env(safe-area-inset-top, 0px) + 12px);bottom:auto;max-height:min(42vh,320px);overflow:auto;';
     }

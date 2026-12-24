@@ -17,6 +17,8 @@ const MeldexLinkModal = (() => {
 
   function _inferTypeFromPath(path) {
     const lower = String(path || '').toLowerCase();
+    const packageType = globalThis.MeldexDocumentPackage?.browseTypeForPath?.(lower);
+    if (packageType) return packageType;
     if (lower.endsWith('.mel-scenario') || lower.endsWith('.scriptnote.json')) return 'scriptnote';
     if (lower.endsWith('.mel-sheet')) return 'database';
     if (lower.endsWith('.mel-timer') || lower.endsWith('.timer.json')) return 'unsupported';

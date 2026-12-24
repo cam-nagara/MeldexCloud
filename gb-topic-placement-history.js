@@ -173,6 +173,18 @@
     return `db:${path}`;
   }
 
+  // 履歴は、利用者がいま操作している側へ登録する。シートの行をボードへ落とした直後は落とした先のボードを
+  // 操作しているので、そこで Ctrl+Z が効くようにする（以前は常に操作元へ登録し、落とした先では
+  // 「元に戻す操作がありません」になっていた）。メニューから別の場所へ配置した時などは従来どおり操作元。
+  function registrationScope(source, target) {
+    const sourceScope = historyScope(source);
+    if (!target?.path) return sourceScope;
+    let active = '';
+    try { active = typeof _historyActiveScope !== 'undefined' ? String(_historyActiveScope || '') : ''; } catch (_) { active = ''; }
+    const targetScope = historyScope(target);
+    return active && active === targetScope && active !== sourceScope ? targetScope : sourceScope;
+  }
+
   function register(detail) {
     if (typeof global.historyPush !== 'function' || !detail?.source || !detail?.result) return false;
     const operation = detail.operation;
@@ -238,7 +250,7 @@
       };
     }
     global.historyPush(`${label}: ${detail.source.label || 'トピック'}`, undo, redo,
-      historyScope(detail.source));
+      registrationScope(detail.source, detail.target));
     return true;
   }
 

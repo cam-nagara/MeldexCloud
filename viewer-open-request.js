@@ -10,7 +10,7 @@
      - URL解析・対応可否判定の純粋ロジックは viewer-scene-utils.js（Utils.canReopenWithUrl）、
        実際の状態差し替えは viewer-scene.js（Scene.reopenWithUrl）が担当する。本ファイルは
        postMessageプロトコルの配線だけを担当する。
-   公開: なし（副作用のみ。message リスナーと ready 通知の登録） */
+   公開: MeldexViewerOpenRequest.watchReady（シーンの初期化完了を親へ通知） */
 (function () {
   'use strict';
 
@@ -28,7 +28,7 @@
   async function handleOpenRequest(data) {
     const requestId = data?.requestId;
     const url = data?.url;
-    if (!Utils.canReopenWithUrl(url)) {
+    if (!Scene() || !Utils.canReopenWithUrl(url)) {
       postToParent({ type: 'viewer-open-nack', requestId });
       return;
     }
@@ -50,5 +50,11 @@
 
   // 初期化（PDF読み込み・フォルダ一覧取得等）が完了してから親へ通知する。
   // init()は失敗時も早期returnで正常終了するため、readyは成功/失敗に関わらず解決する。
-  Scene()?.ready?.then(() => postToParent({ type: 'viewer-ready' }));
+  // 親が Scene を検出した時点で最初の要求を受け取れるよう、受信登録を先に済ませる。
+  // 単独版など Scene が先の構成でも同じ初期化完了を一度だけ通知する。
+  function watchReady(ready) {
+    ready.then(() => postToParent({ type: 'viewer-ready' }));
+  }
+  if (Scene()?.ready) watchReady(Scene().ready);
+  else window.MeldexViewerOpenRequest = { watchReady };
 })();

@@ -343,6 +343,11 @@
     return rows.join('\n');
   }
 
+  function _isStandardPackageSide(detail) {
+    const format = path => window.MeldexDocumentPackage?.formatForPath?.(path || '');
+    return !!(format(detail?.conflict?.path) || format(detail?.original?.path));
+  }
+
   async function _binarySideSummary(side, label) {
     if (!side?.exists || !side?.path) return `${label}\nファイルなし`;
     const knownSize = Number(side?.size || 0);
@@ -474,7 +479,14 @@
       const conflictMeta = _overlay.querySelector('[data-conflict-meta="conflict"]');
       _setMeta(originalMeta, '元ファイル', detail.original);
       _setMeta(conflictMeta, '競合コピー', detail.conflict);
-      if (!detail.text_like) {
+      if (!detail.text_like && _isStandardPackageSide(detail)) {
+        // 標準の形式は内容の比較を出さない。どちらを残すかは上の日時・大きさで選べる。
+        const note = 'この形式は内容の比較を表示できません';
+        for (const pane of ['original', 'conflict']) {
+          _renderLines(_overlay.querySelector(`[data-conflict-pane="${pane}"]`), note, note);
+        }
+        _setStatus(note);
+      } else if (!detail.text_like) {
         _clearDetail('非テキスト形式の比較情報を読み込み中...');
         await _renderBinaryDetail(detail, requestSeq);
       } else {

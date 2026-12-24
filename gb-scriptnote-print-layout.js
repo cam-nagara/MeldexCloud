@@ -165,10 +165,11 @@
     page.dataset.templateVersion = String(settings.templateVersion || '');
     page.style.setProperty('--sn-page-width', `${settings.paper.widthMm}mm`);
     page.style.setProperty('--sn-page-height', `${settings.paper.heightMm}mm`);
-    page.style.setProperty('--sn-margin-top', `${settings.margin?.topMm || 20}mm`);
-    page.style.setProperty('--sn-margin-bottom', `${settings.margin?.bottomMm || 20}mm`);
-    page.style.setProperty('--sn-margin-inner', `${settings.margin?.innerMm || settings.margin?.rightMm || 20}mm`);
-    page.style.setProperty('--sn-margin-outer', `${settings.margin?.outerMm || settings.margin?.leftMm || 20}mm`);
+    // 余白と開始ページの 0 は設定欄の有効な値。未指定のときだけ既定値を使う。
+    page.style.setProperty('--sn-margin-top', `${settings.margin?.topMm ?? 20}mm`);
+    page.style.setProperty('--sn-margin-bottom', `${settings.margin?.bottomMm ?? 20}mm`);
+    page.style.setProperty('--sn-margin-inner', `${settings.margin?.innerMm ?? settings.margin?.rightMm ?? 20}mm`);
+    page.style.setProperty('--sn-margin-outer', `${settings.margin?.outerMm ?? settings.margin?.leftMm ?? 20}mm`);
     page.style.setProperty('--sn-font-size', `${settings.grid?.fontSizePt || 10.5}pt`);
     page.style.setProperty('--sn-line-height', `${settings.grid?.lineSpacingPt || 16}pt`);
     page.style.setProperty('--sn-body-font', [settings.fonts?.body, ...(settings.fonts?.fallback || [])].filter(Boolean).join(','));
@@ -221,7 +222,7 @@
     page.appendChild(content);
     const number = document.createElement('span');
     number.className = 'sn-print-page-number';
-    number.textContent = String(pageNumber + Number(settings.pageNumber?.start || 1) - 1);
+    number.textContent = String(pageNumber + Number(settings.pageNumber?.start ?? 1) - 1);
     number.hidden = settings.pageNumber?.enabled === false;
     page.appendChild(number);
     if (settings.footer?.enabled && settings.footer?.text) {

@@ -439,6 +439,7 @@
   function _usesWorkspaceOpenPane(type, ext) {
     if (type === 'chat') return false;
     if (['folder', 'database', 'board', 'scriptnote', 'scenario', 'calendar', 'page'].includes(type)) return true;
+    if (['scriptnote', 'board'].includes(globalThis.MeldexDocumentPackage?.browseTypeForPath?.(ext))) return true;
     if (['.mel-board', '.mel-sheet', '.mel-scenario', '.csv', '.html', '.htm', '.pdf'].includes(ext)) return true;
     return IMAGE_EXTS.has(ext) || VIDEO_EXTS.has(ext) || AUDIO_EXTS.has(ext);
   }
@@ -466,9 +467,9 @@
       else if (type === 'calendar' && typeof openCalendarFile === 'function') await openCalendarFile(label, cleanPath, opts);
       else if (type === 'chat' && typeof openSavedChat === 'function') await openSavedChat(cleanPath);
       else if (type === 'page' && typeof openPage === 'function') await openPage(label, cleanPath, opts);
-      else if (ext === '.mel-board' && typeof openBoard === 'function') await openBoard(label, cleanPath, opts);
+      else if ((ext === '.mel-board' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(ext) === 'board') && typeof openBoard === 'function') await openBoard(label, cleanPath, opts);
       else if (ext === '.mel-sheet' && typeof selectDatabase === 'function') await selectDatabase(cleanPath, null, opts);
-      else if (ext === '.mel-scenario' && typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(cleanPath, label, opts);
+      else if ((ext === '.mel-scenario' || globalThis.MeldexDocumentPackage?.browseTypeForPath?.(ext) === 'scriptnote') && typeof openScenarioInScriptNote === 'function') openScenarioInScriptNote(cleanPath, label, opts);
       else if (ext === '.csv' && typeof openCsvFile === 'function') await openCsvFile(label, cleanPath, opts);
       else if ((ext === '.html' || ext === '.htm') && typeof openHtmlFile === 'function') await openHtmlFile(label, cleanPath, opts);
       else if (ext === '.pdf' && typeof openViewer === 'function') openViewer('/viewer?pdf=' + encodeURIComponent(cleanPath), opts);

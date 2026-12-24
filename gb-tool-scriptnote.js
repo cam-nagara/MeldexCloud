@@ -423,7 +423,7 @@ class ScriptNoteComponent extends ToolComponent {
     try { window.MeldexFileLockBadge?.apply?.(this.el?.querySelector?.('#title-input'), mapped); } catch (_) {}
   }
 
-  activate() {
+  activate(options = {}) {
     super.activate();
     this._bindToolbar();
     const paneInfo = (typeof GBLayout !== 'undefined')
@@ -455,15 +455,17 @@ class ScriptNoteComponent extends ToolComponent {
         const loadPath = this.state.scenarioPath;
         this._lastLoadError = null;
         const loading = this._loadScenario(loadPath, isPaneActive ? {} : passiveLoadOpts);
+        const loadSeq = this._loadSeq;
         if (!isPaneActive) {
           // 非アクティブなパネルの読込は表示を出さない設定で行うが、失敗まで黙ると
           // 空のパネルだけが残るため、どのシナリオが読めなかったかを知らせる。
           Promise.resolve(loading).then(loaded => loaded, error => {
+            if (this._loadSeq !== loadSeq) return false;
             this._lastLoadError = error;
             return false;
           }).then(loaded => {
             // 新しい読込に追い越された場合（エラーなしの false）は失敗ではない。
-            if (loaded !== false || !this._lastLoadError) return;
+            if (this._loadSeq !== loadSeq || loaded !== false || !this._lastLoadError) return;
             const name = String(loadPath).split(/[\\/]/).pop() || loadPath;
             const reason = this._lastLoadError?.message || this._lastLoadError || '';
             if (typeof showStatus === 'function') {
@@ -473,7 +475,8 @@ class ScriptNoteComponent extends ToolComponent {
         }
         return;
       }
-    } else if (!this._editor?.doc) {
+    } else if (!this._editor?.doc && !options?.pendingDocument) {
+      // 単独版の起動時は初期ファイルか新規文書を直後に配置するので、空のスクロール領域を作らない。
       // scenarioPath が空でも、単独版の「新規シナリオ」等で既にドキュメントが
       // メモリ上にロード済みの場合は空状態で上書きしない（未保存の新規文書を保持する）。
       this._renderEmptyState();
@@ -498,6 +501,8 @@ class ScriptNoteComponent extends ToolComponent {
       }
       return false;
     }
+    this._resumeDockLoad?.();
+    this._loadSeq = (this._loadSeq || 0) + 1;
     if (this._editor) { this._editor.destroy(); this._editor = null; }
     window.removeEventListener?.('meldex:file-locks-updated', this._fileLockChangeHandler);
     window.removeEventListener?.('meldex:scriptnote-history-restored', this._historyRestoredHandler);
@@ -660,14 +665,19 @@ class ScriptNoteComponent extends ToolComponent {
     if (typeof showCalendarDetailTabs === 'function') showCalendarDetailTabs(false);
     if (typeof showNoteTabs === 'function') showNoteTabs(false);
     if (typeof showFileInfoTab === 'function') showFileInfoTab(true);
-    if (scenarioPath && typeof renderFileInfoDetailTab === 'function') {
+    // 本体ではファイル情報とテーマは独立パネル。旧分割用の非表示ホストだけが
+    // 残る場合、タイプ管理の更新でメタデータを取得したりテーマ欄を作ったりしない。
+    const needsLegacyPanel = id => !document.getElementById('detail-tab-' + id)?.hidden
+      || !!rpDetail?.querySelector(`#detail-tab-bar [data-detail-tab="${id}"]`);
+    if (scenarioPath && typeof renderFileInfoDetailTab === 'function' && needsLegacyPanel('note-editor')) {
       void renderFileInfoDetailTab(scenarioPath, null, { type: 'scriptnote', typeLabel: 'シナリオ' });
     }
     if (typeof showDbTabs === 'function') showDbTabs(false);
     if (typeof showPublishDetailTab === 'function') showPublishDetailTab(false);
     if (typeof showNoteRubyDetailTab === 'function') showNoteRubyDetailTab(false);
     if (typeof showFileStyleTab === 'function') showFileStyleTab(true);
-    if (typeof renderFileStyleTab === 'function') renderFileStyleTab('scriptnote');
+    if (this._editor?._detailActiveTab !== 'style' && needsLegacyPanel('file-style')
+      && typeof renderFileStyleTab === 'function') renderFileStyleTab('scriptnote');
     // シナリオ用タブを追加
     this._ensureScriptnoteDetailTabs();
     // シナリオ専用コンテナにシナリオパネルを描画
@@ -1027,7 +1037,7 @@ class ScriptNoteComponent extends ToolComponent {
         // 改名済みの旧パスへ2回目の改名を送って「見つかりません」になっていた。S8）
         if (titleInput.value === previousTitle) {
           const storageNameFn = window.GBPathUtils?.displayTitle?.storageName;
-          const stemNow = String(editor._path || '').split(/[\\/]/).pop().replace(/\.(?:mel-scenario|scenario\.json|scriptnote\.json|json)$/i, '');
+          const stemNow = String(editor._path || '').split(/[\\/]/).pop().replace(/\.(?:mscn|mel-scenario|scenario\.json|scriptnote\.json|json)$/i, '');
           if (!previousTitle.trim() || typeof storageNameFn !== 'function' || storageNameFn(previousTitle.trim()) === stemNow) return;
         }
         const newTitle = titleInput.value.trim();
@@ -1057,7 +1067,7 @@ class ScriptNoteComponent extends ToolComponent {
             // 1) 表示中の文書は自動保存と同じ列でタイトルを確定する（並走すると409になる）。
             let res = await apiPost('/outliner/rename', { old_path: oldPath, new_name: newTitle, type: 'scriptnote', title_only: true }, { scriptnoteEditor: editor });
             const storageName = window.GBPathUtils?.displayTitle?.storageName;
-            const currentStem = String(oldPath).split(/[\\/]/).pop().replace(/\.(?:mel-scenario|scenario\.json|scriptnote\.json|json)$/i, '');
+            const currentStem = String(oldPath).split(/[\\/]/).pop().replace(/\.(?:mscn|mel-scenario|scenario\.json|scriptnote\.json|json)$/i, '');
             const needsFileRename = res?.new_path === oldPath && typeof storageName === 'function' && storageName(newTitle) !== currentStem;
             // タイトルを続けて変えた場合は、後続の change が改名を引き継ぐ。
             if (editor.doc?.title !== newTitle) return;
@@ -1173,7 +1183,7 @@ class ScriptNoteComponent extends ToolComponent {
             if (newTitle !== previousTitle && editor._path === oldPath && editor.doc?.title === titleInput.value) {
               editor.doc.title = previousTitle;
               titleInput.value = previousTitle;
-              const fileStem = String(oldPath).split(/[\\/]/).pop().replace(/\.(?:mel-scenario|scenario\.json|scriptnote\.json|json)$/i, '');
+              const fileStem = String(oldPath).split(/[\\/]/).pop().replace(/\.(?:mscn|mel-scenario|scenario\.json|scriptnote\.json|json)$/i, '');
               showTreeLabel(previousTitle || fileStem);
             }
             if (typeof showStatus === 'function') showStatus('ファイル名の変更に失敗: ' + (e.message || e), true);
@@ -1707,7 +1717,26 @@ class ScriptNoteComponent extends ToolComponent {
     GBLayout.saveLayout?.();
   }
 
+  _waitForDockOpen(host) {
+    // 折り畳み中は表示幅がなく、縦書きを段組みすると全文を再配置する。
+    // 同じホストの再表示で再開する。読込交代・破棄でも監視を解除する。
+    return new Promise(resolve => {
+      const resume = () => {
+        if (this._resumeDockLoad !== resume) return;
+        observer.disconnect();
+        this._resumeDockLoad = null;
+        resolve();
+      };
+      const observer = new ResizeObserver(entries => {
+        if (entries.some(entry => entry.contentRect.width > 0)) resume();
+      });
+      this._resumeDockLoad = resume;
+      observer.observe(host);
+    });
+  }
+
   async _loadScenario(path, options = {}) {
+    this._resumeDockLoad?.();
     const nextPath = path || '';
     const coordinator = window.MeldexDocumentSaveCoordinator;
     const documentKey = coordinator && nextPath ? coordinator.documentKeyForPath(nextPath) : nextPath;
@@ -1728,13 +1757,13 @@ class ScriptNoteComponent extends ToolComponent {
     // しているため、conflictGeneration付き経路だけこのflushを重ねない。
     if (previousPath && nextPath !== previousPath && conflictGeneration == null && this._editor) {
       const flushed = await this.flush();
+      if (isStaleLoad()) return false;
       if (flushed === false) {
         if (typeof showStatus === 'function') {
           showStatus('シナリオを保存できなかったため、切り替えを中止しました', true);
         }
         return false;
       }
-      if (isStaleLoad()) return false;
     }
     const showGlobalLoading = !options.silent && !options.skipGlobalUi
       && typeof showLoading === 'function' && typeof hideLoading === 'function';
@@ -1789,7 +1818,10 @@ class ScriptNoteComponent extends ToolComponent {
         this._editor.host = host;
         host.__meldexScriptNoteEditor = this._editor;
       }
-      const loaded = this._editor.loadDoc(parsed, nextPath, etag, conflictGeneration, identity);
+      let rows = null;
+      const initial = options.bridgeLoad && !this._editor.doc && !pending && conflictGeneration == null;
+      const loaded = this._editor.loadDoc(parsed, nextPath, etag, conflictGeneration, identity,
+        initial ? { prepareRows: steps => { rows = steps; } } : {});
       if (!loaded) {
         throw new Error('競合状態が更新されたため、再読込を中止しました');
       }
@@ -1799,6 +1831,61 @@ class ScriptNoteComponent extends ToolComponent {
       this.state.scenarioPath = nextPath;
       this.state.label = parsed.title || fallbackLabel;
       this._syncReadOnlyFromFileLock();
+      if (rows) {
+        const editor = this._editor, doc = editor.doc;
+        let mounting = false;
+        let waitingSince = null;
+        let inputWaitUntil = null;
+        // 保存先・履歴・ロックを確定してから入力を通す。タブ切替や破棄で失効した
+        // 読込は、別の編集面に行やツールバーを取り付けない。
+        do {
+          // 境界を動かす間、未接続の行生成は入力や前景の本文取得より後に回す。
+          // 寸法の反映後に接続する段階では通常のタスクへ戻す。
+          if (!mounting && typeof requestIdleCallback === 'function'
+              && (host.ownerDocument.querySelector('.gb-split-handle.active')
+                || (typeof GBLayout !== 'undefined' && GBLayout.isInputBusy?.()))) {
+            await new Promise(resolve => requestIdleCallback(resolve, { timeout: 80 }));
+          } else if (mounting && waitingSince == null) {
+            // 本文応答と同じ描画でテーマや表の配置まで強制しない。
+            // 未接続の行は保持し、描画後に対象と境界の状態を再確認する。
+            await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+          } else {
+            await new Promise(resolve => setTimeout(resolve, 0));
+          }
+          if (isStaleLoad() || this._editor !== editor || editor.host !== host || editor.doc !== doc) return false;
+          if (editor._readOnly && host.querySelector('.sn2-scroll')) break;
+          if (host.closest('.gb-dock-collapsed') && typeof ResizeObserver === 'function') {
+            await this._waitForDockOpen(host);
+            continue;
+          }
+          // 未接続の行と測定キーは次の境界入力を待つ間にも準備する。
+          // DOMに取り付ける段階だけは、ドラッグ後の寸法通知まで待つ。
+          // 連続入力でも同じ生成ステップを無期限に保留しない。
+          const pending = typeof GBLayout !== 'undefined'
+            ? GBLayout.isViewportResizePending?.(mounting ? undefined : { pendingMoveOnly: true })
+            : host.ownerDocument.querySelector('.gb-split-handle.active');
+          if (pending) waitingSince ??= performance.now();
+          // 全行の取付と段組みの実測は1回で数百msかかる。押下・ドラッグが続く間は
+          // 始めず、入力が落ち着いた時点か最長3秒で再開する（対象は上で再確認する）。
+          if (mounting && typeof GBLayout !== 'undefined' && GBLayout.isInputBusy?.()) {
+            inputWaitUntil ??= performance.now() + 3000;
+            if (performance.now() < inputWaitUntil) {
+              await GBLayout.afterInputSettles(inputWaitUntil - performance.now());
+              waitingSince = null;
+              continue;
+            }
+          }
+          if (pending && performance.now() - waitingSince < 100) {
+            // 既存のリサイズ通知の後、次の入力を受け取るフレームを挟んでから再確認する。
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            continue;
+          }
+          waitingSince = null;
+          const step = rows.next();
+          if (step.done) break;
+          mounting = step.value === 'mount';
+        } while (true);
+      }
 
       // UI反映
       const titleInput = this.el?.querySelector?.('#title-input');
@@ -1810,21 +1897,29 @@ class ScriptNoteComponent extends ToolComponent {
       this._syncTabStateFromScenario();
       this._syncEditorToggleButtons();
 
-      // ナビゲーション登録
-      if (!options.skipSaveLastView && typeof saveLastView === 'function') {
-        saveLastView({ type: 'scriptnote', label: this.state.label || nextPath.split('/').pop(), path: nextPath });
+      // 読込開始時に手前だった面も、完了時には別のノートに替わり得る。
+      // サブパネル内の操作先はレイアウトの activePane だけでは判別できない。
+      const owner = window.GBEditorHost?.get?.();
+      const foreground = owner ? owner.component === this
+        : typeof GBLayout === 'undefined' || !this.paneId
+          || (this.paneId === GBLayout.activePane && this._active);
+      if (foreground) {
+        // ナビゲーション登録
+        if (!options.skipSaveLastView && typeof saveLastView === 'function') {
+          saveLastView({ type: 'scriptnote', label: this.state.label || nextPath.split('/').pop(), path: nextPath });
+        }
+        if (!options.skipNavPush && typeof navPush === 'function') {
+          const _navEntry = { type: 'scriptnote', label: this.state.label || nextPath.split('/').pop(), path: nextPath };
+          navPush(_navEntry);
+        }
+        if (!options.skipRecent && typeof addRecent === 'function') {
+          addRecent(this.state.label || nextPath.split('/').pop(), nextPath, 'scriptnote');
+        }
+        if (!options.skipAutoVersion && typeof startAutoVersion === 'function') startAutoVersion(nextPath, 'file');
+        // ヒストリースコープ設定
+        if (typeof historySetScope === 'function') historySetScope(this._editor._historyScope());
+        if (this._skipDetailSync !== true && this._active) this._syncDetailPanel();
       }
-      if (!options.skipNavPush && typeof navPush === 'function') {
-        const _navEntry = { type: 'scriptnote', label: this.state.label || nextPath.split('/').pop(), path: nextPath };
-        navPush(_navEntry);
-      }
-      if (!options.skipRecent && typeof addRecent === 'function') {
-        addRecent(this.state.label || nextPath.split('/').pop(), nextPath, 'scriptnote');
-      }
-      if (!options.skipAutoVersion && typeof startAutoVersion === 'function') startAutoVersion(nextPath, 'file');
-      // ヒストリースコープ設定
-      if (typeof historySetScope === 'function') historySetScope(this._editor._historyScope());
-      if (this._skipDetailSync !== true && this._active) this._syncDetailPanel();
       // 詳細欄の初期描画が補う既定の表示設定も、読込直後の基準へ含める。
       // 含めないと未編集でも「編集」が履歴へ割り込み、ファイル複製の取り消しが
       // 元のシナリオまで保存し直してしまう。
@@ -1833,13 +1928,15 @@ class ScriptNoteComponent extends ToolComponent {
         ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
       // アノテートフローティング UI を再評価（targetPath を新ファイルに合わせ、ボタン表示を更新）
       // showView 経由ではコンポーネントタイプは早期 return するため、ここで明示的に呼ぶ
-      if (typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.mountFloatingAnnotationUi === 'function') {
+      if (foreground && typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.mountFloatingAnnotationUi === 'function') {
         GBPaneBridge.mountFloatingAnnotationUi();
       }
       if (this.el) delete this.el.dataset.loadFailed;
-      if (!options.skipStatus && typeof showStatus === 'function') showStatus('シナリオを読み込みました');
+      if (foreground && !options.skipStatus && typeof showStatus === 'function') showStatus('シナリオを読み込みました');
       return true;
     } catch (err) {
+      // 古い失敗に印を付けると、サブパネルの監視が新しい本文まで取り下げる。
+      if (isStaleLoad()) return false;
       this._lastLoadError = err;
       if (this.el) this.el.dataset.loadFailed = '1';
       if (!this._editor?.doc) {

@@ -72,6 +72,33 @@ function bdDrawConns(options) {
   return draw();
 }
 
+// 部分描画した線は末尾に追加される。交差点のクリック先とラベルの重なりを
+// 全描画と揃えるため、描き直した要素だけを次の線の前へ戻す。
+function bdRestorePartialConnectionOrder(svg, updated, connections) {
+  const first = connections.findIndex(c => updated.has(c.id));
+  if (first < 0 || !connections.some((c, i) => i > first && !updated.has(c.id))) return;
+  const restore = (layer, selector) => {
+    if (!layer?.querySelectorAll || typeof layer.insertBefore !== 'function') return;
+    const groups = new Map();
+    for (const el of layer.querySelectorAll(selector)) {
+      const id = el.dataset.connId;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(el);
+    }
+    let anchor = null;
+    for (let i = connections.length - 1; i >= 0; --i) {
+      const id = connections[i].id, group = groups.get(id);
+      if (!group) continue;
+      if (anchor && updated.has(id)) {
+        for (const el of group) layer.insertBefore(el, anchor);
+      }
+      anchor = group[0];
+    }
+  };
+  restore(svg, ':scope > [data-conn-id]');
+  restore(document.getElementById('bd-nodes'), ':scope > .bd-conn-label[data-conn-id], :scope > .bd-line-comment-badge[data-conn-id]');
+}
+
 function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
   // defsを保持してpathをクリア + ラベルDOMもクリア
   let defs = svg.querySelector('defs');
@@ -90,12 +117,13 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     if (typeof bdPerfEnd === 'function') bdPerfEnd('bdDrawConns', _bdDrawPerf, 'partial-empty');
     return;
   }
-  if (partialConnIds) {
+  const clearPartial = () => {
     partialConnIds.forEach(connId => {
       bdRemoveConnectionRender(svg, defs, connId);
       _bdRemoveLineCommentBadge(connId);
     });
-  } else {
+  };
+  if (!partialConnIds) {
     defs.innerHTML = '';
     svg.querySelectorAll('.bd-conn-path, .bd-conn-hit, .bd-conn-arrow, .bd-conn-selection, .bd-conn-selection-dot, .bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line, .bd-conn-label-path').forEach(p => p.remove());
     if (typeof _bdConnSelectionOverlay === 'function') _bdConnSelectionOverlay(svg)?.querySelectorAll?.('.bd-conn-selection-handle, .bd-anchor-candidate, .bd-curve-handle, .bd-curve-handle-line').forEach(p => p.remove());
@@ -139,6 +167,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     if (!partialConnIds || partialConnIds.size > 160) {
       effectiveConnIds = interactiveSvgIds;
       if (effectiveConnIds.size === 0) {
+        if (partialConnIds) clearPartial();
         if (typeof bdPerfEnd === 'function') bdPerfEnd('bdDrawConns', _bdDrawPerf, 'massive-canvas-only');
         return;
       }
@@ -156,11 +185,15 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
   endpointIds.forEach(id => {
     const element = document.getElementById('bdn-' + id);
     if (element) {
+      const measured = options?.measurements?.get(element);
+      const width = measured?.width ?? element.offsetWidth;
+      const height = measured?.height ?? element.offsetHeight;
       endpointMeasurements.set(id, {
-        offsetWidth: element.offsetWidth,
-        offsetHeight: element.offsetHeight,
+        offsetWidth: width,
+        offsetHeight: height,
         dataset: { shape: element.dataset?.shape || '' },
       });
+      options?.recordMeasurements?.set(element, { width, height });
     } else if (isMassiveBoard) {
       const node = fastNodeMap.get(id);
       if (node) {
@@ -172,6 +205,8 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       }
     }
   });
+  // 線の削除で再配置を起こす前に、反対側の端点も含めて読み終える。
+  if (partialConnIds) clearPartial();
   bd.connections.forEach(c => {
     if (effectiveConnIds && !effectiveConnIds.has(c.id)) return;
     // 選択 UI (端点ハンドル / 中央ハンドル) を hit append の後に持ち上げるための一時バッファ。
@@ -557,8 +592,18 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       if (arrow === 'end' || arrow === 'both') p.setAttribute('marker-end', markerRef);
     }
     svg.appendChild(p);
-    const centerMeta = _bdMeasureConnectionCenter(p, pathData.pathPoints, pathType, pathData.labelPoint, d);
-    _bdAppendLineCommentBadge(c, centerMeta.point);
+    const labelVisible = (bd.displayFilters && bd.displayFilters.showConnLabels === false) !== true
+      && !c.hidden
+      && c.label
+      && connStyle.textVisible !== false;
+    // 曲線の長さの取得は、追加直後の SVG 全体のレイアウトを強制する。
+    // 表示中のラベルとコメントは即時配置し、空のラインはホバー時に初めて測る。
+    let centerMeta;
+    const center = () => centerMeta ??= _bdMeasureConnectionCenter(p, pathData.pathPoints, pathType, pathData.labelPoint, d);
+    if (labelVisible || (typeof CommentBadges !== 'undefined' && CommentBadges.getBoardLineCount?.(c.id, bd.path || ''))) {
+      center();
+      _bdAppendLineCommentBadge(c, centerMeta.point);
+    }
     if (bdIsConnectionSelected(c.id)) {
       const selectionBaseWidth = strokeWidth + 12 / zoom;
       const selectionAccentWidth = strokeWidth + 6 / zoom;
@@ -634,7 +679,7 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
       addLongPressHandler(hit, (ev) => bdConnContextMenu(ev, c));
     }
     hit.addEventListener('mouseenter', () => {
-      _showConnActionBtn(c, centerMeta.point);
+      _showConnActionBtn(c, center().point);
     });
     hit.addEventListener('mouseleave', (e) => {
       // マウスがボタン（またはその子）へ移動した場合は hide をスキップ。
@@ -690,10 +735,6 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     // textVisible=false の場合はラベルを描画しない (Phase 5-3)。
     // textAlongPath=true の時は SVG textPath モードで沿線回転させる (Phase 5-2)。
     // ただし編集中 (c._editingInline) は HTML モードに一時切替 (contentEditable は div のみ有効)。
-    const labelVisible = (bd.displayFilters && bd.displayFilters.showConnLabels === false) !== true
-      && !c.hidden
-      && c.label
-      && connStyle.textVisible !== false;
     if (labelVisible && connStyle.textAlongPath && !c._editingInline) {
       // --- SVG textPath モード ---
       const ns = 'http://www.w3.org/2000/svg';
@@ -833,11 +874,10 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
         ev.preventDefault();
         ev.stopPropagation();
         _enterLabelEditMode();
-        // 選択変更イベントで gb-text-selection-format のポップアップが開く
+        // 通常の右クリックで抑止される自動表示とは別に、このラベルの書式を明示的に開く。
         setTimeout(() => {
-          if (window.GBTextSelectionFormat?.openForSelection) {
-            window.GBTextSelectionFormat.openForSelection();
-          }
+          if (document.activeElement !== labelDiv || !labelDiv.isContentEditable) return;
+          window.GBTextSelectionFormat?.openForSelection?.({ force: true });
         }, 0);
       };
       document.getElementById('bd-nodes').appendChild(labelDiv);
@@ -860,6 +900,9 @@ function _bdDrawConnectionContents(options, svg, _bdDrawPerf) {
     const id = (typeof el.id === 'string' && el.id.startsWith('bdn-')) ? el.id.slice(4) : '';
     el.classList.toggle('bd-line-endpoint', !!id && _endpointNodeIds.has(id));
   });
+  if (partialConnIds && !isMassiveBoard && bd.connections.length > 1) {
+    bdRestorePartialConnectionOrder(svg, partialConnIds, bd.connections);
+  }
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdDrawConns', _bdDrawPerf, drawMeta);
 }
 
@@ -868,6 +911,9 @@ function bdSelect(id, add) {
   const _bdSelectPerf = typeof bdPerfStart === 'function' ? bdPerfStart('bdSelect') : 0;
   const deferExtras = typeof bdShouldDeferBoardExtras === 'function' && bdShouldDeferBoardExtras();
   const previousSelected = new Set(bd.selected);
+  const repeat = !add && !bd.editing && !bd.selectedConnId && !bd.selectedConnIds?.size
+    && (id ? bd._activeNode === id && previousSelected.size === 1 && previousSelected.has(id)
+           : !bd._activeNode && !previousSelected.size);
   const previousConnIds = (bd.selectedConnIds instanceof Set) ? [...bd.selectedConnIds] : [];
   _removeConnActionBtn();
   bdClearConnectionSelection();
@@ -889,6 +935,8 @@ function bdSelect(id, add) {
     previousConnIds.forEach(connId => {
       if (typeof bdMarkConnectionDirty === 'function') bdMarkConnectionDirty(connId, 'select-clear-conn');
     });
+  } else if (typeof bdApplySelectionDomClass === 'function') {
+    bdApplySelectionDomClass();
   } else {
     document.querySelectorAll('.bd-node').forEach(el => {
       el.classList.toggle('bd-selected', bd.selected.has(el.id.replace('bdn-','')));
@@ -918,7 +966,7 @@ function bdSelect(id, add) {
   if (deferExtras) {
     if (typeof bdMarkBoardUiDirty === 'function') bdMarkBoardUiDirty('select');
     else if (typeof bdRequestBoardExtras === 'function') bdRequestBoardExtras();
-  } else if (typeof bdSyncBoardUi === 'function') bdSyncBoardUi(!id);
+  } else if (typeof bdSyncBoardUi === 'function') bdSyncBoardUi(!id, repeat);
   if (typeof bdPerfEnd === 'function') bdPerfEnd('bdSelect', _bdSelectPerf);
 }
 
@@ -944,31 +992,68 @@ function bdSelectConnection(connId) {
 }
 
 // --- 編集 ---
+let _bdActiveTextEdit = null;
+function _bdEditNodeElement(id) {
+  // 複製元と同じIDでも、検索・編集・確定は現在のボード内のカードだけに行う。
+  const root = typeof bdGetActiveBoardRoot === 'function' ? bdGetActiveBoardRoot() : null;
+  if (root && typeof _bdFindNodeElement === 'function') return _bdFindNodeElement(id, root);
+  return document.getElementById('bdn-' + id);
+}
 function bdEditNode(id) {
   if (bdDropboxReadOnly()) return;
+  // 語の選択などで同じ本文を再度ダブルクリックしても、未確定のDOMを作り直さない。
+  if (bd.editing === id && _bdActiveTextEdit?.currentEdit()) return;
+  if (bd.editing) bdFinishEdit();
+  _bdActiveTextEdit?.close();
   const n = typeof bdFastNodeById === 'function' ? bdFastNodeById(id) : bd.nodes.find(v=>v.id===id);
   if (!n) return;
   if (typeof bdEnsureMassiveNodeMounted === 'function') bdEnsureMassiveNodeMounted(id);
-  bdSelect(id); bd.editing = id;
-  const el = document.getElementById('bdn-'+id); if (!el) return;
+  bdSelect(id);
+  const el = _bdEditNodeElement(id);
+  const txt = el?.querySelector('.bd-text');
+  if (!txt) return;
+  bd.editing = id;
   el.classList.add('bd-editing');
-  // 編集中は `.bd-selection-rect` を `is-editing` 経由で隠すため、bd-editing クラス追加後に同期する
-  if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
-  else if (typeof bdSyncResizeHandles === 'function') bdSyncResizeHandles();
   // 選択色・カーソル色はボード全体の CSS 変数が継承されるので、個別セット不要。
-  const txt = el.querySelector('.bd-text');
-  txt.innerHTML = esc(n.text).replace(/\n/g,'<br>');
-  txt.contentEditable = 'true';
-  try { txt.focus({ preventScroll: true }); } catch (_) { txt.focus(); }
+  const formatted = typeof bdFormattedTextHtml === 'function' ? bdFormattedTextHtml(n) : null;
+  const editHtml = formatted ?? esc(n.text).replace(/\n/g,'<br>');
+  // 装飾や自動リンクの解除が不要なプレーン本文は、選択直後のテキストノードを保つ。
+  if (formatted != null || txt.childElementCount || txt.innerHTML !== editHtml) txt.innerHTML = editHtml;
+  const editPath = bd.path, editSeq = bd._openSeq, editDoc = bd.topicViewDocument?.documentId;
+  const sourceId = n.topicRef?.sourceId, topicId = n.topicRef?.topicId;
+  const currentEdit = () => txt._bdEditSession === session && bd.editing === id
+    && bd.path === editPath && bd._openSeq === editSeq && n.id === id && bd.nodes.includes(n)
+    && (!editDoc || bd.topicViewDocument?.documentId === editDoc)
+    && (!topicId || (n.topicRef?.sourceId === sourceId && n.topicRef?.topicId === topicId))
+    && el === _bdEditNodeElement(id) && el.querySelector('.bd-text') === txt;
   let _draftReserveTimer = 0;
+  const session = { currentEdit, node: n, initial: txt.innerHTML, close() {
+    if (_draftReserveTimer) flushDraftReservation();
+    txt.removeEventListener('blur', onBlur);
+    if (_bdActiveTextEdit === session) {
+      _bdActiveTextEdit = null;
+      if (bd.editing === id) bd.editing = null;
+    }
+    if (txt._bdEditSession !== session) return;
+    delete txt._bdEditSession;
+    txt.oninput = null;
+    if (el._bdCaretUpdate) document.removeEventListener('selectionchange', el._bdCaretUpdate);
+    el._bdCaretUpdate = null;
+    el.querySelector(':scope > .bd-custom-caret')?.remove();
+    el.classList.remove('bd-editing');
+    txt.contentEditable = 'false';
+  } };
+  _bdActiveTextEdit = txt._bdEditSession = session;
+  txt.contentEditable = 'true';
   const flushDraftReservation = () => {
     if (_draftReserveTimer) {
       clearTimeout(_draftReserveTimer);
       _draftReserveTimer = 0;
     }
-    if (bd.editing !== id || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
+    if (!currentEdit() || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
+    const edit = bdReadTextEdit(txt);
     const snapshot = { ...bd, editing: null,
-      nodes: bd.nodes.map(node => ({ ...node, text: node.id === id ? txt.innerText.trim() : node.text })),
+      nodes: bd.nodes.map(node => node === n ? { ...node, text: edit.text, textFormat: edit.format } : { ...node }),
       connections: bd.connections.map(connection => ({ ...connection })),
       topicViewDocument: bd.topicViewDocument ? JSON.parse(JSON.stringify(bd.topicViewDocument)) : null };
     const content = bdToMd(snapshot);
@@ -978,7 +1063,7 @@ function bdEditNode(id) {
     if (!result?.ok && typeof showStatus === 'function') showStatus('端末内の下書き退避に失敗しました。編集を確定して保存してください', true);
   };
   txt.oninput = () => {
-    if (bd.editing !== id || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
+    if (!currentEdit() || n._topicCanonicalOnly || !window.MeldexDraftRecovery?.reserveDraft) return;
     if (typeof bdIsMassiveBoardActive === 'function' && bdIsMassiveBoardActive()) {
       clearTimeout(_draftReserveTimer);
       _draftReserveTimer = setTimeout(flushDraftReservation, 260);
@@ -991,10 +1076,17 @@ function bdEditNode(id) {
   // Escape/Enter/Tab) からしか bdFinishEdit() が呼ばれず、確定前に他操作の bdRender() が
   // 走ると入力内容が無警告で消えていた。{once:true} は bdFinishEdit() 内の
   // contentEditable='false' 代入が同期的に blur を誘発した場合の多重登録を避けるため。
-  txt.addEventListener('blur', () => {
-    if (_draftReserveTimer) flushDraftReservation();
-    if (bd.editing === id && typeof bdFinishEdit === 'function') bdFinishEdit();
-  }, { once: true });
+  function onBlur() {
+    if (currentEdit()) bdFinishEdit();
+    else session.close();
+  }
+  txt.addEventListener('blur', onBlur, { once: true });
+  try { txt.focus({ preventScroll: true }); } catch (_) { txt.focus(); }
+  if (!currentEdit()) { session.close(); return; }
+  // 編集用の本文とクラスを反映してから、フォーカスで確定した寸法で枠を隠す。
+  // 入れ替え前の本文で一度レイアウトを確定し直す必要はない。
+  if (typeof bdSyncResizeHandleForNode === 'function') bdSyncResizeHandleForNode(id);
+  else if (typeof bdSyncResizeHandles === 'function') bdSyncResizeHandles();
   const s = window.getSelection(), r = document.createRange();
   r.selectNodeContents(txt); s.removeAllRanges(); s.addRange(r);
   // カスタムキャレット: ネイティブキャレットを透明化 (CSS) し、カーソル太さを変えられる擬似キャレットを重ねる。
@@ -1002,7 +1094,8 @@ function bdEditNode(id) {
   if (!caret) { caret = document.createElement('div'); caret.className = 'bd-custom-caret'; el.appendChild(caret); }
   let _caretMeasuring = false;
   const updateCaret = () => {
-    if (_caretMeasuring) return;
+    if (_caretMeasuring || txt._bdEditSession !== session) return;
+    if (txt.isConnected === false) { session.close(); return; }
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) { caret.style.display = 'none'; return; }
     const origRange = sel.getRangeAt(0);

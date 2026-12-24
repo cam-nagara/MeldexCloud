@@ -398,7 +398,7 @@ async function _deleteColumn(dbPath, propName, ctx) {
   // 取り消してしまう。Cloud版・exe など保存が遅い環境で再現、2026-11-21）。保存に失敗した時は枠を取り除く。
   const historyScope = (typeof historyPush === 'function' && typeof _dbScope === 'function')
     ? (typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : _dbScope(dbPath)) : '';
-  const reservation = historyScope && typeof historyReserve === 'function' ? historyReserve('列削除: ' + propName, historyScope) : null;
+  const reservation = historyScope && typeof historyReserve === 'function' ? historyReserve('列削除: ' + propName, historyScope, null, { preserveRedoOnCancel: true }) : null;
   try {
     const result = await _deleteColumnConfirmed(dbPath, propName, renderCtx, reservation, historyScope);
     if (result !== true) reservation?.cancel();
@@ -1152,9 +1152,9 @@ async function _ptRecoverInterruptedLegacyRename(dbPath, ctx) {
     }
     _ptClearLegacyRenameJournal(dbPath);
     if (restored) {
-      showStatus('中断した列名の変更（' + journal.oldName + ' → ' + journal.newName + '）を元に戻しました。もう一度変更してください', true);
       window.MeldexDiagnostics?.recordSheetIncident?.('retry-failed', { op: 'column-rename-interrupted', sheet: dbPath, errorType: 'rolled-back' });
       if (typeof selectDatabase === 'function') await selectDatabase(dbPath, ctx, { silent: true, forceReload: true });
+      showStatus('中断した列名の変更（' + journal.oldName + ' → ' + journal.newName + '）を元に戻しました。もう一度変更してください', true);
     }
     return restored > 0;
   } finally {
@@ -1172,7 +1172,7 @@ async function renameDbProperty(dbPath, oldName, newName, ctxOverride, opts = {}
     return _renameDbPropertyCore(dbPath, oldName, newName, ctxOverride, opts);
   }
   const scope = typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
-  const reservation = scope ? historyReserve('列名変更: ' + oldName + ' → ' + newName, scope) : null;
+  const reservation = scope ? historyReserve('列名変更: ' + oldName + ' → ' + newName, scope, null, { preserveRedoOnCancel: true }) : null;
   try {
     const result = await _renameDbPropertyCore(dbPath, oldName, newName, ctxOverride, { ...opts, historyReservation: reservation });
     if (result !== true) reservation?.cancel();

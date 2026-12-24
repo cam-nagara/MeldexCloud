@@ -85,7 +85,8 @@
       return { destName, destPath };
     }
 
-    const _completedDirectCopyOps = new Map();
+    const _completedDirectCopyOps = _directCopyOperationMemory.completed;
+    const _publishedDirectCopyOps = _directCopyOperationMemory.published;
 
     async function runDirectDropboxCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
       const memKey = `${provider?.getVaultPath?.() || ''}|${operation}|${operationId}`;
@@ -93,22 +94,43 @@
       if (memoized && JSON.stringify(memoized.payload) === JSON.stringify(payload)) {
         return JSON.parse(JSON.stringify(memoized.response));
       }
-      const { destPath, destName } = await chooseDestination();
-      await window.MeldexFileLockStore?.requireUnlocked?.(provider, destPath, {
-        action: 'copy-destination',
-        includeDescendants: source.kind === 'directory',
-      });
-      const transaction = await _copyPathWithIdentityTransaction(
-        provider,
-        payload.path,
-        destPath,
-        source.kind,
-        { includeFormContent: options.includeFormContent === true },
-      );
+      // 保存済みのコピーの後処理（保護情報の更新・識別番号の登録）だけが失敗した時、同じ操作の
+      // 再試行で2つ目のコピーを作らない。保存済みの控えはメモリだけに置き、通常の複製の通信を増やさない。
+      const pending = _publishedDirectCopyOps.get(memKey);
+      const resuming = !!pending && JSON.stringify(pending.payload) === JSON.stringify(payload);
+      let destPath, destName, transaction;
+      if (resuming) {
+        ({ destPath, destName, transaction } = pending);
+        const current = _providerObjectRevision(await provider.getMetadata(destPath));
+        if (current?.id !== transaction.ownership.id
+            || (source.kind !== 'directory' && current?.rev !== transaction.ownership.rev)) {
+          _publishedDirectCopyOps.delete(memKey);
+          throw Object.assign(new Error('保存済みのコピーが変更されたため、複製を再開できません'), { status: 409 });
+        }
+      } else {
+        ({ destPath, destName } = await chooseDestination());
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, destPath, {
+          action: 'copy-destination',
+          includeDescendants: source.kind === 'directory',
+        });
+        transaction = await _copyPathWithIdentityTransaction(
+          provider,
+          payload.path,
+          destPath,
+          source.kind,
+          { includeFormContent: options.includeFormContent === true },
+        );
+      }
       const ownership = transaction.ownership;
       const formContent = transaction.form_content || null;
       if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
         throw new Error('Cloud複製先のprovider identityを確認できません');
+      }
+      if (!resuming) {
+        if (_publishedDirectCopyOps.size >= 256) {
+          _publishedDirectCopyOps.delete(_publishedDirectCopyOps.keys().next().value);
+        }
+        _publishedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), destPath, destName, transaction });
       }
       try {
         window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
@@ -145,6 +167,7 @@
       if (_completedDirectCopyOps.size >= 256) {
         _completedDirectCopyOps.delete(_completedDirectCopyOps.keys().next().value);
       }
+      _publishedDirectCopyOps.delete(memKey);
       _completedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), response: JSON.parse(JSON.stringify(response)) });
       return response;
     }
@@ -399,6 +422,8 @@
       const sourceName = _basename(sourcePath); const sourceSplit = _splitNameAndExt(sourceName);
       const newName = _validateItemName(String(body?.new_name || (source.kind === 'file' ? sourceSplit.stem : sourceName)).replace(/[\\/]/g, '').replace(/\.\./g, '').trim(), 'new_name');
       const destFolder = _normalizeFolderPath(body?.dest_folder || _dirname(sourcePath));
+      // 別の場所への保存・コピーでも、シートの中へトピック以外を入れない（同じフォルダ内の複製は従来どおり）。
+      if (destFolder !== _normalizeFolderPath(_dirname(sourcePath))) await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
       if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(destFolder, provider)) {
         throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため保存できません: ${destFolder || '/'}`), {
           status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
@@ -498,6 +523,8 @@
           if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) {
             throw Object.assign(new Error('フォルダ自身の中には複製できません'), { status: 400 });
           }
+          // 別の場所へのコピーでも、シートの中へトピック以外を入れない（同じフォルダ内の複製は従来どおり）。
+          if (destFolder !== _dirname(sourcePath)) await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
           const operationId = String(raw.operation_id || newCopyOpId()).trim();
           const sourceName = _basename(sourcePath);
           const sourceSplit = _splitNameAndExt(sourceName);

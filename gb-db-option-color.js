@@ -828,7 +828,7 @@ function renderDbSelectOptionRows(container, scope) {
         renderRows(next);
       });
       input.addEventListener('keydown', event => {
-        if (event.key === 'Enter') { event.preventDefault(); input.blur(); }
+        if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); input.blur(); }
         if (event.key === 'Escape') { event.preventDefault(); input.value = option; input.blur(); }
       });
       row.appendChild(input);

@@ -704,8 +704,8 @@
     _appliedThemeVarKeys.clear();
   }
 
-  function invalidatePaletteTargetCache() {
-    _paletteTargetCache = null;
+  function invalidatePaletteTargetCache(targets = null) {
+    _paletteTargetCache = targets;
     if (!_activeThemeColorSet) return;
     if (_paletteBindRaf) return;
     const requestFrame = global.requestAnimationFrame || (fn => setTimeout(fn, 16));
@@ -714,6 +714,9 @@
       if (_activeThemeColorSet) bindPaletteTargets(_activeThemeColorSet);
     });
   }
+
+  const PALETTE_DETAIL_PANELS = '#detail-tab-board-card, #detail-tab-board-line';
+  let _paletteFullRescanQueued = false;
 
   function ensurePaletteObserver() {
     if (_paletteObserver || typeof MutationObserver === 'undefined') return;
@@ -732,8 +735,23 @@
       _paletteObserver = global.GBMutationBus.subscribe('theme-palette-targets', {
         // 対象一覧を捨てた後で、作り直し待ちの間は調べても結果は変わらない。画面の作り直しで
         // 大量の要素が追加された時に、要素ごとの検索を省く。
-        filter: (mutation) => !paletteInvalidationPending() && paletteMutationTouchesTargets([mutation]),
-        callback: handlePaletteDomMutations,
+        // 詳細欄（トピック・線）の外で対象が1件でも変われば文書全体を取り直すと決まるので、以後の変化は
+        // 調べない（最初の一致で探索を止めるのと同じ負荷）。詳細欄の中だけの変化は全件を受け取り、
+        // 文書全体を探し直さずに差分で直す。
+        filter: (mutation) => {
+          if (_paletteFullRescanQueued || paletteInvalidationPending()) return false;
+          if (!paletteMutationTouchesTargets([mutation])) return false;
+          if (!mutation.target?.closest?.(PALETTE_DETAIL_PANELS)) _paletteFullRescanQueued = true;
+          return true;
+        },
+        callback: (mutations) => {
+          if (_paletteFullRescanQueued) {
+            _paletteFullRescanQueued = false;
+            invalidatePaletteTargetCache();
+            return;
+          }
+          handlePaletteDomMutations(mutations);
+        },
         throttle: 50,
       });
     } else {
@@ -758,8 +776,26 @@
   // 部分木を検索すると、大きな画面の作り直しで数十回の全体検索になる）。
   const PALETTE_TARGET_SELECTOR = PALETTE_TARGET_SPECS.map(([selector]) => selector).join(', ');
 
+  // 段組みの組み直しでは、同じ行が1回の通知の中で外す・付けるを繰り返す。行内の検索結果は
+  // 同じ通知の処理中（同期で続く間）は変わらないので、その間だけ使い回す。
+  let _paletteRowCheckMemo = null;
+
   function paletteNodeTouchesTarget(node) {
     if (!node || node.nodeType !== 1) return false;
+    // 段組みで移る行の外枠は配色対象ではない。行内に追加されたボタン等は
+    // 従来どおり調べ、配色対象の追加・削除・順序変更を取りこぼさない。
+    if (node.localName === 'div' && node.className === 'sn2-row' && !node.id) {
+      if (!_paletteRowCheckMemo) {
+        _paletteRowCheckMemo = new Map();
+        queueMicrotask(() => { _paletteRowCheckMemo = null; });
+      }
+      let touches = _paletteRowCheckMemo.get(node);
+      if (touches === undefined) {
+        touches = !!node.querySelector(PALETTE_TARGET_SELECTOR);
+        _paletteRowCheckMemo.set(node, touches);
+      }
+      return touches;
+    }
     if (paletteNodeIsBoardRenderMutation(node)) return false;
     try {
       return !!(node.matches?.(PALETTE_TARGET_SELECTOR) || node.querySelector?.(PALETTE_TARGET_SELECTOR));
@@ -785,6 +821,26 @@
   }
 
   function handlePaletteDomMutations(mutations) {
+    // トピックと線の詳細だけが入れ替わった時は、ボードの全カード・全線を
+    // 検索し直さない。混在した変更と強制更新は従来どおり文書全体を調べる。
+    if (_paletteTargetCache && mutations?.length) {
+      const panels = new Set(mutations.map(m => m.target?.closest?.(PALETTE_DETAIL_PANELS)));
+      if ([...panels].every(panel => panel?.isConnected && panel.ownerDocument === document)) {
+        const elements = new Set();
+        for (const { el } of _paletteTargetCache) {
+          if (el.isConnected && el.ownerDocument === document) elements.add(el);
+        }
+        for (const panel of panels) {
+          panel.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => elements.add(el));
+        }
+        const ordered = [...elements].sort((a, b) => {
+          if (a === b) return 0;
+          return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1;
+        });
+        invalidatePaletteTargetCache(groupPaletteTargets(ordered));
+        return;
+      }
+    }
     if (paletteMutationTouchesTargets(mutations)) invalidatePaletteTargetCache();
   }
 
@@ -792,17 +848,20 @@
     if (!options.force && _paletteTargetCache) return _paletteTargetCache;
     ensurePaletteObserver();
     // 全画面の走査は一度にし、従来の選択子ごとの順序・番号・重複を保つ。
+    _paletteTargetCache = groupPaletteTargets(document.querySelectorAll(PALETTE_TARGET_SELECTOR));
+    return _paletteTargetCache;
+  }
+
+  function groupPaletteTargets(elements) {
     const groups = PALETTE_TARGET_SPECS.map(() => []);
-    document.querySelectorAll(PALETTE_TARGET_SELECTOR).forEach(el => {
+    elements.forEach(el => {
       PALETTE_TARGET_SPECS.forEach(([selector, target], groupIndex) => {
         if (!el.matches(selector)) return;
         const group = groups[groupIndex];
         group.push({ el, index: group.length, target });
       });
     });
-    const targets = groups.flat();
-    _paletteTargetCache = targets;
-    return targets;
+    return groups.flat();
   }
 
   function bindPaletteTargets(palette, options = {}) {

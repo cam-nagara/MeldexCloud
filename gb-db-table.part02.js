@@ -1214,7 +1214,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
   td.appendChild(container);
   // 条件付きカラー
   const cellValues = colorValues.map(v => v.value).join(', ');
-  const cc = getCellColor(cellValues, propName, dbPath, ctx);
+  const cc = getCellColor(cellValues, propName, dbPath, ctx, options.conditionalColors);
   if (cc) { td.style.background = cc.bg; td.style.color = cc.fg; }
 
   // リンク型: サイドバーD&D（application/x-meldex-node）を受理する
@@ -1417,6 +1417,7 @@ function renderEntityRow(entityName, ctx, options) {
     nameMain.appendChild(attachmentButton);
     if (!canOpenAttachmentTab) continue;
     attachmentButton.type = 'button';
+    attachmentButton.dataset.e2eId = _dbE2eId(ctx, 'topic-attachment', entityName, attachment.id);
     attachmentButton.setAttribute('aria-label', accessibleLabel + ' のタブを開く');
     attachmentButton.addEventListener('pointerdown', event => event.stopPropagation());
     attachmentButton.addEventListener('dblclick', event => event.stopPropagation());
@@ -1434,7 +1435,7 @@ function renderEntityRow(entityName, ctx, options) {
   // フェーズ2: エントリ名列（tdName）もプロパティ列と同じ並べ替え順序（renderedCols）に従って配置する。
   // renderedCols が無い場合（保存済み colOrder に '__entity__' が未含有の旧データ等）は先頭固定として扱う。
   const cols = Array.isArray(renderedCols) && renderedCols.length ? renderedCols : ['__entity__', ...visibleProps];
-  const cellOpts = { propTypes, entitiesMap, dbPath, advFilters, pinnedCols, savedWidths, thumbSize, selectedCols, pinnedOffsets, cellDisplayByCol, cellImageThumbCount };
+  const cellOpts = { conditionalColors: options.conditionalColors, propTypes, entitiesMap, dbPath, advFilters, pinnedCols, savedWidths, thumbSize, selectedCols, pinnedOffsets, cellDisplayByCol, cellImageThumbCount };
   cols.forEach(token => {
     if (token === '__entity__') {
       const entityLeft = pinnedOffsets?.__entity__;

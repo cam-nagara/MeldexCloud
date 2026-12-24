@@ -118,7 +118,9 @@ function _isRightPanelOpenOrDetached() {
   const rightPanel = document.getElementById('right-panel');
   // 単体テスト等で #right-panel が無い環境では即時同期し、実画面で閉じている間だけ保留する。
   if (!rightPanel) return true;
-  return rightPanel.classList.contains('open');
+  // 電話幅では一覧を電話用の右サイドバーへ移して見せる。そちらが開いていれば見えている扱いにする
+  // （保留のままになり、注釈が並んでいるのに「ファイルが選択されていません」と出ていた）。
+  return rightPanel.classList.contains('open') || !!document.querySelector('#mn-right-drawer.open');
 }
 
 function _syncLegacyRightPanelTargetHeaders() {

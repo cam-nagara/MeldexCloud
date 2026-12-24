@@ -335,8 +335,7 @@ function _conditionalColorText(value) {
   return v;
 }
 
-function getCellColor(value, propName, dbPath, ctx = null) {
-  const colors = getConditionalColors(dbPath, { ctx });
+function getCellColor(value, propName, dbPath, ctx = null, colors = getConditionalColors(dbPath, { ctx })) {
   const rules = _conditionalColorRules(colors, propName);
   if (!Array.isArray(rules)) return null;
   const v = _conditionalColorText(value);

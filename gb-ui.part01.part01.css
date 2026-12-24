@@ -800,8 +800,9 @@
 }
 
 /* ツールバー内子要素のデフォルトスタイル (Phase 4-c: legacy 互換)
-   v0.5.131: ツールバー統一の .tb-* クラスは独自スタイルを持つため除外 */
-.gb-toolbar button:not(.tb-icon-btn):not(.tb-text-btn):not(.tb-app-icon):not(.sa-icon-btn):not(.sa-text-btn):not(.qm-icon):not(.gb-toolbar-overflow-button),
+   v0.5.131: ツールバー統一の .tb-* クラスは独自スタイルを持つため除外。
+   単独アプリのメニュー行はツールバーの中にあっても standalone-shell.css の背景と余白を使う。 */
+.gb-toolbar button:not(.tb-icon-btn):not(.tb-text-btn):not(.tb-app-icon):not(.sa-icon-btn):not(.sa-text-btn):not(.qm-icon):not(.gb-toolbar-overflow-button):not(:where(.sa-menu button)),
 .gb-toolbar select:not(.tb-select),
 .gb-toolbar label {
   font-family: var(--ui-toolbar-font, var(--ui-font, inherit));

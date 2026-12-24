@@ -215,6 +215,7 @@
       cb.dataset.e2eId = `sn-row-${rowId}-select`;
       cb.checked = this._rowSelection?.has(rowId) || false;
       cb.setAttribute('aria-label', `行を選択: ${idx + 1}`);
+      cb.setAttribute('spellcheck', 'false');
       cb.addEventListener('click', (ev) => {
         if (this._suppressRowCheckClick) {
           ev.preventDefault();
@@ -350,6 +351,7 @@
       textDiv.className = 'sn2-text';
       textDiv.contentEditable = this._readOnly ? 'false' : 'true';
       textDiv.setAttribute('role', 'textbox');
+      textDiv.setAttribute('spellcheck', 'false');
       textDiv.setAttribute('aria-multiline', 'true');
       textDiv.setAttribute('aria-label', `本文、${idx + 1}行、キャラ${row.character || '未設定'}、タイプ${row.role || '未設定'}`);
       textDiv.setAttribute('aria-readonly', this._readOnly ? 'true' : 'false');
@@ -420,6 +422,7 @@
         inp.className = 'sn2-custom-input';
         inp.dataset.e2eId = `sn-row-${row.id}-custom-${col.id}`;
         inp.setAttribute('aria-label', colControlLabel);
+        inp.setAttribute('spellcheck', 'false');
         inp.value = val;
         inp.addEventListener('change', () => {
           this._pushUndo('列値変更');
@@ -454,6 +457,7 @@
         inp.setAttribute('aria-readonly', this._readOnly ? 'true' : 'false');
         inp.dataset.e2eId = `sn-row-${row.id}-custom-${col.id}`;
         inp.setAttribute('aria-label', colControlLabel);
+        inp.setAttribute('spellcheck', 'false');
         inp.textContent = val;
         this._applyAutoLinks(inp);
         this._applyAutoRuby(inp);
@@ -499,6 +503,8 @@
     }
 
     this._noteBuiltRowEl(el);
+    // 読み上げ用ラベルとスペルチェック無効はここで付け終えている。画面へ付けた後の調べ直しは要らない。
+    window.GBMutationBus?.markSettledRoot?.(el);
     return el;
   }
 
@@ -720,7 +726,8 @@
     // 基準に測り直し、再描画やフォント変更で補正が累積しないようにする。
     // 補正の解除→全字形の測定→補正の書き込みを分けてまとめる（字形ごとに
     // 書いて測ると、字形の数だけ画面全体の再レイアウトが走る）。
-    const glyphs = [...root.querySelectorAll('.sn2-tcy > .sn2-tcy-glyph')];
+    const glyphs = [...root.querySelectorAll('.sn2-tcy > .sn2-tcy-glyph')]
+      .filter(glyph => !glyph.closest('.sn2-long-tiers') || glyph.checkVisibility({contentVisibilityAuto: true}));
     glyphs.forEach(glyph => glyph.style.removeProperty('--sn2-tcy-center-shift'));
     const range = document.createRange();
     const shifts = glyphs.map(glyph => {

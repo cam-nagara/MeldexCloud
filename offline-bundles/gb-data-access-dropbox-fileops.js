@@ -33,6 +33,9 @@
   const handlers = window.__MeldexPwaDataAccessExtensions;
   if (!internals || !Array.isArray(handlers)) return;
   const pathMutationHooks = window.__MeldexPwaPathMutationHooks = window.__MeldexPwaPathMutationHooks || [];
+  // Dropboxの直接複製の控え（完了済みの応答・保存済みで後処理待ちのコピー）。要求ごとの処理の内側へ置くと
+  // 再試行で参照できないため、ここで1回だけ作る。メモリだけに置き、通信は増やさない。
+  const _directCopyOperationMemory = { completed: new Map(), published: new Map() };
 
   const {
     NOT_HANDLED,
@@ -118,9 +121,8 @@
   }
 
   function _isProductionFolderNotePath(path) {
-    const parts = _productionSheetPathParts(path);
-    return parts.length === 4 && parts[0] === '制作管理' && parts[1] === 'シート'
-      && !!parts[2] && parts[3] === `${parts[2]}.md`;
+    // 判定は gb-data-access.part02.js の1か所（現行の定義ファイルと旧形式の同名ノートの両方）を共有する。
+    return !!internals._isProductionSheetSchemaFilePath(path);
   }
 
   const _rejectProductionStructureMutation = internals._rejectProductionStructureMutation || ((path, action = '変更') => {
@@ -140,18 +142,45 @@
   // このIIFE内で明示的に適用する必要がある。判定規則の正本は
   // gb-sheet-attachments.js の MeldexSheetAttachments.itemFitsInSheet に
   // 一本化されているので再実装しない。
-  async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory, readKind = _databaseKind) {
-    const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
-    if (typeof checker !== 'function' || typeof readKind !== 'function'
-        || checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })) return;
+  // 移動先・作成先がシートか。定義ファイルを持たない旧形式のシート（フォルダと同じ名前のノートの
+  // type: settings-db で種類を示す）もシートとして扱う（デスクトップ版 meldex_sheet_folder_guard と同じ）。
+  // 以前は定義ファイルだけを見ていたため、旧形式のシートへボードや画像を移動できていた。
+  async function _isSheetDestination(provider, destFolder, readKind = _databaseKind) {
+    if (typeof readKind !== 'function') return false;
     let kind = '';
     try {
       kind = await readKind(provider, destFolder);
     } catch {
-      return;
+      return false;
     }
-    if (kind !== 'settings-db') return;
-    throw new Error(`シートの中にはトピックだけを置けます。「${_basename(sourcePath)}」はシートの外へ移動してください`);
+    if (kind === 'settings-db') return true;
+    if (kind || typeof internals._legacyFolderNoteType !== 'function') return false;
+    try {
+      return await internals._legacyFolderNoteType(provider, destFolder) === 'settings-db';
+    } catch {
+      return false;
+    }
+  }
+
+  function _sheetRejection(name) {
+    const message = `シートの中にはトピックだけを置けます。「${name}」はシートの外へ移動してください`;
+    return Object.assign(new Error(message), { status: 409, userMessage: message, code: 'sheet_accepts_topics_only' });
+  }
+
+  // 移動・コピー・取り込み（ドロップ・貼り付け）の各入口が、書き込む前に呼ぶ。
+  async function _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, isDirectory, readKind = _databaseKind) {
+    const checker = window.MeldexSheetAttachments?.itemFitsInSheet;
+    if (typeof checker !== 'function' || typeof readKind !== 'function'
+        || checker({ path: sourcePath, type: isDirectory ? 'folder' : '' })) return;
+    if (!await _isSheetDestination(provider, destFolder, readKind)) return;
+    throw _sheetRejection(_basename(sourcePath));
+  }
+
+  // 新規作成（フォルダツリーの＋など）: シートの中にはトピック以外を作らせない（デスクトップ版と同じ）。
+  async function _rejectCreateIntoSheet(provider, parentFolder) {
+    if (!parentFolder || !await _isSheetDestination(provider, parentFolder)) return;
+    const message = 'シートの中にはトピックだけを追加できます。ほかの項目はシートの外に作成してください';
+    throw Object.assign(new Error(message), { status: 409, userMessage: message, code: 'sheet_accepts_topics_only' });
   }
 
   const PRODUCTION_RESERVED_ENTRY_PROPERTIES = Object.freeze({
@@ -551,6 +580,8 @@
     const trashDir = parsedSource
       ? window.MeldexSourceFolderRegistry.sourcePath(parsedSource.sourceId, '_trash')
       : PWA_TRASH_DIR;
+    const generation = provider._folderSnapshotGeneration;
+    let trashReceipt;
     const originalName = _basename(targetPath);
     const split = _splitNameAndExt(originalName);
     let destName = originalName;
@@ -638,7 +669,7 @@
         itemCount: trashItemCount,
         csv_sidecar_trash_path: csvSidecarTrashPath,
       });
-      await _moveEntry(provider, targetPath, destPath);
+      trashReceipt = await _moveEntry(provider, targetPath, destPath, { returnReceipt: true });
       if (csvSidecarTrashPath) await _moveEntry(provider, csvSidecarPath, csvSidecarTrashPath);
     } catch (error) {
       if (await _pathExists(provider, destPath) && !await _pathExists(provider, targetPath)) {
@@ -662,6 +693,7 @@
         ? _removeStoredPathEntriesForProvider(provider, targetPath, source.kind === 'directory')
         : Promise.resolve(_removeStoredPathEntries(targetPath, source.kind === 'directory'))
     ));
+    window.MeldexCloudPathAlias?.rememberBacklinkTrash?.(provider, targetPath, trashReceipt?.metadata, generation);
     await _runPathMutationHooksSafe({ action: 'delete', path: targetPath, isFolder: source.kind === 'directory', trashPath: destPath }, warnings);
     await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
       action: 'delete',
@@ -2730,6 +2762,27 @@ async function _retireResolvedConflict(provider, snapshot, action, backupPath) {
  * CAS tombstoneとして保持する。旧パスだけに存在するrecordのみ旧削除経路を使う。
  */
 
+// 同じ画面からの注釈の保存・復元・削除・一覧の読み直しは、前の処理の完了を待ってから1つずつ行う
+// （取り消し・やり直しを続けて押すと、重なった読み書きが 409・410 になり失敗の表示が出ていた）。
+let _annotationStoreTail = null;
+function _annotationStoreInOrder(task) {
+  const waiting = _annotationStoreTail;
+  const run = waiting ? waiting.then(task, task) : Promise.resolve().then(task);
+  const tail = run.then(() => {}, () => {});
+  _annotationStoreTail = tail;
+  tail.then(() => { if (_annotationStoreTail === tail) _annotationStoreTail = null; });
+  return run;
+}
+// 各処理の本体はそのままにして、入口だけを順番待ちに通す。
+function _annotationInOrder(run) {
+  return function (...args) { return _annotationStoreInOrder(() => run.apply(this, args)); };
+}
+_writeAnnotationRecord = _annotationInOrder(_writeAnnotationRecord);
+_restoreAnnotationRecord = _annotationInOrder(_restoreAnnotationRecord);
+_deleteAnnotationRecordFully = _annotationInOrder(_deleteAnnotationRecordFully);
+_listAnnotationRecords = _annotationInOrder(_listAnnotationRecords);
+
+
 const ANNOTATION_DIR = '_events/annotations'; // 旧パス読取フォールバック専用(新規書込では使わない)
 const _annotationMovedPathByProviderId = new Map();
 const _annotationMovedPathByOldPath = new Map();
@@ -2758,7 +2811,8 @@ window.__MeldexPwaPathMutationHooks.push(event => {
 
 async function _probeAnnotationFileMeta(provider, rawPath) {
   if (!rawPath || !provider) return { supported: false, exists: null, id: '', rev: '' };
-  if (provider._metaCache instanceof Map) {
+  if (typeof provider.statPathFresh !== 'function' && typeof provider.refreshMetadata !== 'function'
+      && provider._metaCache instanceof Map) {
     const cached = provider._metaCache.get(rawPath);
     if (cached && cached['.tag'] !== 'folder' && cached.id) {
       return { supported: true, exists: true, id: String(cached.id), rev: String(cached.rev || '') };
@@ -2891,6 +2945,8 @@ function _annotationRow(record) {
 function _mergeAnnotationRecord(existing, body, options) {
   const now = options?.now || _nowIso();
   const record = { ...(existing || {}) };
+  const read = existing && _annotationReadVersions.get(existing);
+  if (read) _annotationReadVersions.set(record, read);
   if (!record.id) record.id = options?.id || _randomId('ann');
   if (!record.created) record.created = now;
   if (!record.created_at) record.created_at = record.created;
@@ -2977,6 +3033,81 @@ async function _findAnnotationRecordsById(provider, docId) {
   return matches;
 }
 
+// Keep the scope and CAS version out of serialized annotations and user input.
+const _annotationReadVersions = new WeakMap();
+function _annotationReadPayload(migrated, adapter) {
+  const payload = migrated.record?.payload;
+  if (!payload || typeof payload !== 'object') return null;
+  _annotationReadVersions.set(payload, { scope: adapter.describe(), revision: migrated.record.revision });
+  return payload;
+}
+
+function _sameAnnotationScope(a, b) {
+  return !!a?.boundary && ['boundary', 'namespace_kind', 'management_root'].every(key => a[key] === b?.[key]);
+}
+
+async function _prepareAnnotationEdit(provider, adapter, saved, record, movedTo, moveProof) {
+  return _annotationTargetResolver().prepareBoundEdit({
+    provider, adapter, saved, record, fileId: _fnvFileId, movedTo, moveProof,
+    async checkScope(locator, relocated) {
+      if (window.isItemDropboxReadOnly?.(locator, provider)) {
+        throw Object.assign(new Error('Dropboxの閲覧専用フォルダです'), { status: 403, code: 'dropbox_read_only' });
+      }
+      if (window.getItemDropboxLockInfo?.(locator, provider)?.dropbox_locked) {
+        throw Object.assign(new Error('Dropboxの対象ファイルはロック中です'), { status: 423, code: 'dropbox_file_locked' });
+      }
+      if (!relocated) return;
+      const target = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, locator);
+      if (!_sameAnnotationScope(adapter.describe(), target?.describe())) {
+        const error = new Error('アノテート対象の管理スコープが変更されました');
+        error.status = 409; error.code = 'annotation_scope_mismatch'; throw error;
+      }
+    },
+  });
+}
+
+// Only for synchronous compatibility moves and explicit journal replay.
+// No collection reads, legacy migration, or path-only fallback on a move.
+async function _resumeBoundAnnotationMove(provider, event) {
+  const { oldPath, newPath, providerId, providerRev } = event;
+  if (event.isFolder || !providerId || !providerRev || !oldPath || !newPath || oldPath === newPath) return;
+  const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
+  const resolver = _annotationTargetResolver();
+  const adapter = await _managementAdapterForProvider(provider, kind, oldPath);
+  const ids = await resolver.indexedMoveIds(adapter, kind, providerId, oldPath);
+  for (const id of ids) {
+    for (let attempt = 0; ; attempt += 1) {
+      const current = await adapter.load(kind, id);
+      const row = current?.payload;
+      if (!row || _annotationDeleted(row)) break;
+      const source = resolver.sourcePath(row.target_path);
+      if (row.id !== id || !row.target_identity || ![oldPath, newPath].includes(source)
+          || (row.target_provider_id || row.target_canonical?.provider_id) !== providerId) {
+        throw Object.assign(new Error('移動後に注釈の対象が変わりました'), { status: 409 });
+      }
+      event.checkWorkspace?.();
+      const next = await _prepareAnnotationEdit(provider, adapter, row, row, newPath, { id: providerId, rev: providerRev });
+      event.checkWorkspace?.();
+      try {
+        if (source !== newPath) {
+          await adapter.save(kind, id, next, { expectedRevision: current.revision });
+        }
+        // A previous attempt may have saved the annotation but not its index.
+        const persisted = await adapter.load(kind, id);
+        if (!persisted?.payload || _annotationDeleted(persisted.payload)) break;
+        if (resolver.sourcePath(persisted.payload.target_path) !== newPath
+            || persisted.payload.target_provider_id !== providerId) {
+          throw Object.assign(new Error('移動後の注釈を検証できません'), { status: 409 });
+        }
+        await resolver.indexUpsert(adapter, kind, persisted.payload);
+        break;
+      } catch (error) {
+        if (error?.name !== 'SystemStorageConflictError' || attempt >= 4) throw error;
+      }
+    }
+  }
+}
+
 async function _readAnnotationRecord(provider, id, targetPathHint) {
   const docId = _safeId(id, 'annotation id');
   const contract = window.MeldexSystemStorage;
@@ -2989,14 +3120,14 @@ async function _readAnnotationRecord(provider, id, targetPathHint) {
     catch (error) { throw _annotationUnavailable(error, '読込'); }
     if (stored) {
       const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, docId);
-      return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
+      return _annotationReadPayload(migrated, scope.adapter);
     }
     return null;
   }
   const matches = await _findAnnotationRecordsById(provider, docId);
   if (matches.length === 1) {
     const migrated = await _migrateAnnotationStoredRecord(provider, matches[0].scope.adapter, docId);
-    return migrated.record?.payload && typeof migrated.record.payload === 'object' ? migrated.record.payload : null;
+    return _annotationReadPayload(migrated, matches[0].scope.adapter);
   }
   return null;
 }
@@ -3009,10 +3140,28 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     record.target_path || record.path || '',
   );
   const kind = window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS;
+  let saveOptions;
+  let verifiedEdit = false;
+  if ('expectedModified' in options || (record.orphan && _annotationReadVersions.has(record))) {
+    const read = _annotationReadVersions.get(record);
+    const current = await adapter.load(kind, docId);
+    if (!current || _annotationDeleted(current.payload)
+        || ('expectedModified' in options && _annotationRow(current.payload || {}).modified !== options.expectedModified)
+        || (read && (read.revision !== current.revision || !_sameAnnotationScope(read.scope, adapter.describe())))) {
+      const error = new Error('他の画面で更新されたためアノテートを変更できません');
+      error.status = 409; throw error;
+    }
+    saveOptions = { expectedRevision: current.revision };
+    const saved = current.payload;
+    if (saved.target_identity || saved.target_provider_id || saved.target_canonical?.provider_id) {
+      record = await _prepareAnnotationEdit(provider, adapter, saved, record);
+      verifiedEdit = true;
+    }
+  }
   // provider id is an optimization only when it was proven at the write
   // boundary.  Never let a caller bind an annotation to a reused path by
   // trusting an arbitrary id/revision pair.
-  if (!record.target_provider_id && (record.target_path || record.path) && typeof _probeAnnotationFileMeta === 'function') {
+  if (!record.target_provider_id && !record.target_identity && !record.target_canonical && (record.target_path || record.path) && typeof _probeAnnotationFileMeta === 'function') {
     const resolver = _annotationTargetResolver();
     const rawPath = typeof resolver?.sourcePath === 'function'
       ? resolver.sourcePath(record.target_path || record.path)
@@ -3026,7 +3175,7 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
       };
     }
   }
-  if (options.verifyProviderIdentity === true && record.target_provider_id) {
+  if (!verifiedEdit && options.verifyProviderIdentity === true && record.target_provider_id) {
     const verified = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path || record.path || '');
     if (verified.id !== String(record.target_provider_id).trim()
         || (record.target_provider_rev && verified.rev !== String(record.target_provider_rev).trim())) {
@@ -3035,15 +3184,6 @@ async function _writeAnnotationRecord(provider, record, options = {}) {
     }
     record.target_provider_id = verified.id;
     record.target_provider_rev = verified.rev;
-  }
-  let saveOptions;
-  if (options.expectedModified) {
-    const current = await adapter.load(kind, docId);
-    if (!current || _annotationRow(current.payload || {}).modified !== options.expectedModified) {
-      const error = new Error('他の画面で更新されたためアノテートを変更できません');
-      error.status = 409; throw error;
-    }
-    saveOptions = { expectedRevision: current.revision };
   }
   if (!record.target_identity) {
     record = await _annotationTargetResolver().prepareWrite({
@@ -3079,12 +3219,18 @@ async function _restoreAnnotationRecord(provider, body) {
   if (match && match.scope.adapter.describe().boundary !== adapter.describe().boundary) reject();
   if (body.expected_absent && existing && !_annotationDeleted(existing)) reject();
   if (body.expected_modified && (!existing || _annotationDeleted(existing) || existing.modified !== body.expected_modified)) reject();
-  const record = _mergeAnnotationRecord(existing, body, { id, now: _nowIso() });
+  let record = _mergeAnnotationRecord(existing, body, { id, now: _nowIso() });
   if (body.created) { record.created = body.created; record.created_at = body.created_at || body.created; }
   if (body.modified) { record.modified = body.modified; record.modified_at = body.modified_at || body.modified; }
   delete record.tombstone; delete record.deleted; delete record.deleted_at;
   if (record.state === 'deleted') delete record.state;
   if (record.status === 'tombstoned') delete record.status;
+  if (existing?.target_identity || existing?.target_provider_id || existing?.target_canonical?.provider_id) {
+    record = await _prepareAnnotationEdit(provider, adapter, existing, record);
+  } else if (record.target_provider_id) {
+    const meta = await _annotationTargetResolver().freshProviderIdentity(provider, record.target_path);
+    if (record.target_provider_id !== meta.id || (record.target_provider_rev && record.target_provider_rev !== meta.rev)) reject();
+  }
   await adapter.save(kind, id, record, { expectedRevision: current?.revision || null });
   const migrated = await _migrateAnnotationStoredRecord(provider, adapter, id);
   await _annotationTargetResolver().indexUpsert(adapter, kind, migrated.record?.payload || record);
@@ -3141,14 +3287,31 @@ async function _coverAnnotationIndexBatch(provider, scope, kind) {
     return { cursor: '', revision: generation.revision, complete: true, empty: true };
   }
   if (coverage.complete && coverage.revision === generation) return coverage;
-  const page = await scope.adapter.listDocumentHeaders(kind, { cursor: coverage.cursor, limit: 50 });
+  // Dropboxは保存済みの続き位置を無効にして「最初から取り直し」（reset）を返すことがある。
+  // 同じ位置で再試行し続けるとアノテート一覧が読めないままになるため、その時だけ先頭から取り直す。
+  let page;
+  try {
+    page = await scope.adapter.listDocumentHeaders(kind, { cursor: coverage.cursor, limit: 50 });
+  } catch (error) {
+    const status = Number(error?.httpStatus || error?.status || 0);
+    if (!coverage.cursor || (status && status !== 409) || !/^reset(?:\/|$)/i.test(String(error?.message || ''))) throw error;
+    page = await scope.adapter.listDocumentHeaders(kind, { cursor: '', limit: 50 });
+  }
   const rows = [];
   for (const header of page.entries || []) {
     if (header.documentId === resolver.INDEX_ID) continue;
     const stored = await scope.adapter.load(kind, header.documentId);
     if (!stored?.payload) continue;
     if (_annotationDeleted(stored.payload)) { rows.push(stored.payload); continue; }
-    const migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, header.documentId);
+    let migrated;
+    try { migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, header.documentId); }
+    catch (error) {
+      // 読んだ直後に別の画面・端末で削除された注釈は、削除済みとして数える（一覧全体を失敗にしない）。
+      if (error?.status !== 410 || error?.meldexCode !== 'annotation_record_deleted') throw error;
+      const deleted = await scope.adapter.load(kind, header.documentId);
+      if (deleted?.payload) rows.push(deleted.payload);
+      continue;
+    }
     if (migrated.record?.payload) rows.push(migrated.record.payload);
   }
   let complete = page.complete === true;
@@ -3187,6 +3350,10 @@ async function _ensureAnnotationIndexCoverage(provider, scope, kind) {
   return coverage;
 }
 
+// 同じ画面から出す注釈の読み書き（一覧・作成・更新・復元・削除）は、前の1件が終わってから次を始める。
+// 続けて取り消し・やり直しを押した時や、保存の途中で一覧を読み直した時に、互いの照合（409・410）で
+// 失敗しないようにする。待ちが無い通常の1件は、これまでと同じ通信のまま直ちに実行する。
+
 async function _listAnnotationRecords(provider, query) {
   const contract = window.MeldexSystemStorage;
   const records = [];
@@ -3200,7 +3367,8 @@ async function _listAnnotationRecords(provider, query) {
     scopes = await _annotationScopes(provider);
   } catch (error) { throw _annotationUnavailable(error, 'scope解決'); }
   let effectiveQuery = query;
-  let queriedRawTarget = '';
+  let queriedRawTarget = query?.providerId && query.scopeDescriptor?.boundary && query.targetPath
+    ? _annotationTargetResolver().sourcePath(query.targetPath) : '';
   let targetProbe = { supported: false, exists: null, id: '', rev: '' };
   if (query && query.targetPath && !query.providerId && !query.folderPrefix && typeof _probeAnnotationFileMeta === 'function') {
     queriedRawTarget = typeof _normalizeFolderPath === 'function'
@@ -3268,12 +3436,12 @@ async function _listAnnotationRecords(provider, query) {
     }
     for (const item of stored) {
       let payload = item?.payload;
+      let migrated;
       // This typed record remains authoritative over its old path even if it
       // is deleted between the index read and target resolution below.
       if (payload && typeof payload === 'object' && payload.id) seenIds.add(String(payload.id));
       if (_annotationDeleted(payload)) continue;
       if (payload && typeof payload === 'object' && payload.id) {
-        let migrated;
         try { migrated = await _migrateAnnotationStoredRecord(provider, scope.adapter, String(payload.id)); }
         catch (error) {
           if (error?.status === 410 && error?.meldexCode === 'annotation_record_deleted') continue;
@@ -3289,6 +3457,7 @@ async function _listAnnotationRecords(provider, query) {
           error.status = 409; error.code = 'annotation_scope_ambiguous'; throw error;
         }
         const recordPid = String(payload.target_provider_id || payload.target_canonical?.provider_id || '').trim();
+        if (recordPid && effectiveQuery?.providerId && effectiveQuery.providerId !== recordPid) continue;
         if (query?.targetPath && !effectiveQuery?.providerId && targetProbe.supported && targetProbe.exists === false
             && recordPid && !_annotationFlag(payload.orphan)) {
           continue;
@@ -3313,8 +3482,8 @@ async function _listAnnotationRecords(provider, query) {
             : String(payload.target_path).replace(/(\.pdf)#page=[1-9]\d*$/i, '$1');
           const byPid = typeof _annotationMovedPathByProviderId !== 'undefined' ? _annotationMovedPathByProviderId : null;
           const byOld = typeof _annotationMovedPathByOldPath !== 'undefined' ? _annotationMovedPathByOldPath : null;
-          let relocatedSource = (recordPid && byPid?.get(recordPid))
-            || byOld?.get(curSource) || '';
+          // A fresh typed resolution supersedes aliases from a previous move.
+          let relocatedSource = migrated.currentPath || (recordPid ? byPid?.get(recordPid) : byOld?.get(curSource)) || '';
           if (!relocatedSource && recordPid && typeof provider?.resolveFileIdentity === 'function' && typeof _probeAnnotationFileMeta === 'function') {
             const checkCur = await _probeAnnotationFileMeta(provider, curSource);
             if (checkCur.supported && (!checkCur.exists || (checkCur.id && checkCur.id !== recordPid))) {
@@ -3324,6 +3493,9 @@ async function _listAnnotationRecords(provider, query) {
           if (relocatedSource && relocatedSource !== curSource) {
             payload = _projectAnnotationPath(payload, relocatedSource);
           }
+        }
+        if (migrated.record.revision != null) {
+          _annotationReadVersions.set(payload, { scope: scope.adapter.describe(), revision: migrated.record.revision });
         }
         records.push(payload); seenIds.add(id);
       }
@@ -4583,10 +4755,12 @@ async function _relocateMovedVersionHistory(provider, moves) {
 }
 
 async function _canRelocateFileVersion(provider, payload, oldPath, providerId, checks) {
-  void provider; void oldPath; void checks;
   if (!providerId) return true;
   if (payload.target_provider_id) return payload.target_provider_id === providerId;
-  return true;
+  // 識別番号を持たない古い版は場所だけで結び付いている。その場所を別のファイルが使い直していたら引き継がない。
+  const key = JSON.stringify([oldPath, providerId]);
+  if (!checks.has(key)) checks.set(key, _legacyVersionPathIsReused(provider, oldPath, providerId));
+  return !(await checks.get(key));
 }
 
 const _relocationPathProjection = new Map();
@@ -4920,6 +5094,7 @@ async function _pendingMoveVersionPaths(provider, path, providerId) {
     const current = typeof provider.statPathFresh === 'function'
       ? await provider.statPathFresh(oldPath, { skipMissingGuard: true }).catch(() => undefined) : null;
     if (current === undefined || (current && String(current.meta?.id || current.meta?.provider_id || '') !== providerId)) continue;
+    if (await _legacyVersionPathIsReused(provider, oldPath, providerId)) continue;
     accepted.add(oldPath);
   }
   return accepted;
@@ -4930,9 +5105,7 @@ function _matchesPendingMoveVersion(payload, pendingPaths) {
     && pendingPaths.has(_normalizeFolderPath(payload.original_relative_path || ''));
 }
 
-async function _legacyVersionPathIsReused() {
-  return false;
-}
+// 古い版（識別番号なし）の使い直しの確認・持ち主の引き当て・識別番号の刻み込みは、続きの folder-versions.js の先頭にある。
 
 function _isVersionTargetMissingError(error) {
   return error?.status === 404 || error?.code === 'file_missing'
@@ -5015,7 +5188,8 @@ async function _saveFileVersionAt(provider, path, options) {
       return sameBucket || value.content_hash === payload.content_hash;
     });
     const existing = matching.find(row => row.payload.target_provider_id || row.payload.stable_document_id) || matching[0];
-    if (existing) {
+    // 持ち主を確かめられない古い版（場所だけで結び付いた版）は「同じ内容の版が既にある」とみなさない
+    if (existing && (!subject || !_isPathOnlyVersion(existing.payload))) {
       return { ok: true, skipped: true, reason: 'unchanged_or_duplicate', version: existing.payload?.version_name || '' };
     }
     if (payload.schedule_id && payload.schedule_bucket_id) {
@@ -5049,8 +5223,24 @@ async function _listFileVersions(provider, path, options = {}) {
     || '',
   ).trim();
   const pendingPaths = await _pendingMoveVersionPaths(provider, target.effectivePath, subject);
-  const matching = entries.filter(({ payload }) => !payload.deleted_at
-    && (_matchesFileVersionSubject(payload, target.effectivePath, subject, stableDocId) || _matchesPendingMoveVersion(payload, pendingPaths)));
+  const movedPaths = await _movedLegacyVersionPaths(provider, target.effectivePath, subject, entries);
+  const matched = entries.filter(({ payload }) => !payload.deleted_at
+    && (_matchesFileVersionSubject(payload, target.effectivePath, subject, stableDocId)
+      || _matchesPendingMoveVersion(payload, pendingPaths) || _matchesPendingMoveVersion(payload, movedPaths)));
+  const ownLegacy = matched.filter(({ payload }) => _isPathOnlyVersion(payload)
+    && !_matchesPendingMoveVersion(payload, pendingPaths) && !_matchesPendingMoveVersion(payload, movedPaths));
+  const legacyPathReused = ownLegacy.length > 0 && await _legacyVersionPathIsReused(provider, target.effectivePath, subject);
+  const matching = legacyPathReused ? matched.filter(row => !ownLegacy.includes(row)) : matched;
+  // 対応表で持ち主が1つに決まる古い版は、今のうちに識別番号を刻む（対応表の記録が消えた後も取り違えない）。
+  const adopted = matched.filter(({ payload }) => _matchesPendingMoveVersion(payload, movedPaths));
+  if (adopted.length) await _bindLegacyVersions(adapter, adopted, subject, target.effectivePath);
+  if (legacyPathReused) {
+    const owners = await _legacyVersionFormerOwners(provider, target.effectivePath, { left: 1 });
+    if (owners?.length === 1 && owners[0] !== subject) await _bindLegacyVersions(adapter, ownLegacy, owners[0], '');
+  }
+  // 残った「場所だけで結び付いた版」は持ち主を確かめられない（別のファイルの版かもしれない）。一覧には出すが印を付け、
+  // 復元は利用者が中身を確かめて進めた時だけにする。開いただけでは識別番号を刻まない。
+  const unverified = new Set(legacyPathReused || !subject ? [] : ownLegacy.map(({ payload }) => payload.version_name));
   const versions = [];
   for (const { payload } of matching) {
     const entryInfo = _fileVersionInfoFromName(payload.version_name);
@@ -5061,7 +5251,9 @@ async function _listFileVersions(provider, path, options = {}) {
       created: payload.created_at || entryInfo.created || '',
       modified: payload.created_at || '',
       file_kind: String(payload.file_kind || _historyFileKind(normalized, payload.content || '')),
-      size: new TextEncoder().encode(payload.content || '').length,
+      size: payload.content_base64 != null ? Number(payload.byte_length || 0) : new TextEncoder().encode(payload.content || '').length,
+      // 標準の形式（ZIP）を以前の方法で文字として積んだ版は中身が壊れていて復元できない。一覧の行で分かるようにする。
+      ...(payload.content_base64 == null && window.MeldexDocumentPackage?.formatForPath?.(normalized) ? { unrestorable: true } : {}),
       _modifiedMs: Date.parse(payload.created_at || '') || 0,
       ...Object.fromEntries(Object.entries(payload).filter(([key]) =>
         key === 'event_id' || key === 'snapshot_reason' || key === 'restore_point_kind'
@@ -5072,7 +5264,7 @@ async function _listFileVersions(provider, path, options = {}) {
     });
   }
   versions.sort((a, b) => (b._modifiedMs || 0) - (a._modifiedMs || 0));
-  return versions.map(({ _modifiedMs, ...row }) => row);
+  return versions.map(({ _modifiedMs, ...row }) => (unverified.has(row.name) ? { ...row, owner_unverified: true } : row));
 }
 
 async function _buildCloudVersionTimeline(provider, url) {
@@ -5137,6 +5329,7 @@ async function _buildCloudVersionTimeline(provider, url) {
           : (row.label || (auto ? '自動復元ポイント' : 'スナップショット')),
         snapshot_ref: row.name, snapshot_kind: folderTarget ? 'folder' : 'file', snapshot_version: row.name,
         version_type: folderTarget ? 'folder' : 'file', auto,
+        ...(row.owner_unverified ? { owner_unverified: true } : {}),
       });
     }
   }
@@ -5211,10 +5404,12 @@ async function _findFileVersionRecord(provider, path, version, includeDeleted, m
   const records = await adapter.listDocuments(storageKind);
   const stableDocId = await _readTargetStableDocIdIfNeeded(provider, effectivePath, records);
   const pendingPaths = await _pendingMoveVersionPaths(provider, effectivePath, subject);
-  const matching = records.filter(row => {
+  const named = records.filter(row => row?.payload?.version_name === name);
+  const movedPaths = await _movedLegacyVersionPaths(provider, effectivePath, subject, named);
+  const matching = named.filter(row => {
     const payload = row?.payload || {};
-    return (_matchesFileVersionSubject(payload, effectivePath, subject, stableDocId) || _matchesPendingMoveVersion(payload, pendingPaths))
-      && payload.version_name === name
+    return (_matchesFileVersionSubject(payload, effectivePath, subject, stableDocId)
+        || _matchesPendingMoveVersion(payload, pendingPaths) || _matchesPendingMoveVersion(payload, movedPaths))
       && (includeDeleted || !payload.deleted_at);
   });
   const record = matching.find(row => row.payload.target_provider_id)
@@ -5222,11 +5417,19 @@ async function _findFileVersionRecord(provider, path, version, includeDeleted, m
     || matching.find(row => row.payload.original_relative_path === effectivePath)
     || matching[0]
     || null;
-  return { adapter, storageKind, record, name, target };
+  // 場所だけで結び付いた古い版は、その場所を別のファイルが使い直していたら、このファイルの版として渡さない。
+  if (record && _isPathOnlyVersion(record.payload) && !_matchesPendingMoveVersion(record.payload, pendingPaths)
+      && !_matchesPendingMoveVersion(record.payload, movedPaths)
+      && await _legacyVersionPathIsReused(provider, effectivePath, subject)) {
+    return { adapter, storageKind, record: null, name, target };
+  }
+  const ownerUnverified = !!(record && subject && _isPathOnlyVersion(record.payload)
+    && !_matchesPendingMoveVersion(record.payload, pendingPaths) && !_matchesPendingMoveVersion(record.payload, movedPaths));
+  return { adapter, storageKind, record, name, target, ownerUnverified, subject };
 }
 
 async function _readFileVersion(provider, path, version, { forRestore = false } = {}) {
-  const { record, name, target } = await _findFileVersionRecord(provider, path, version, false);
+  const { record, name, target, adapter, ownerUnverified, subject } = await _findFileVersionRecord(provider, path, version, false);
   if (!record || record.payload?.deleted_at) throw new Error('バージョンが見つかりません');
   const effectivePath = target?.effectivePath || _normalizeFolderPath(path);
   const current = await _readConflictSnapshot(provider, effectivePath);
@@ -5241,7 +5444,9 @@ async function _readFileVersion(provider, path, version, { forRestore = false } 
     annotation_snapshot: _rebindVersionAnnotations(record.payload?.annotation_snapshot, effectivePath), current_annotation_snapshot: currentAnnotations,
     annotation_revision: currentAnnotations ? _contentHistoryHash(JSON.stringify(currentAnnotations)) : '',
     etag: current.revision,
-    ...(forRestore ? { currentBytes: current.bytes, currentProviderId: expectedProviderId || '' } : {}),
+    ...(ownerUnverified ? { owner_unverified: true } : {}),
+    ...(forRestore ? { currentBytes: current.bytes, currentProviderId: expectedProviderId || '',
+      bindOwner: ownerUnverified ? () => _bindLegacyVersions(adapter, [record], subject, '') : null } : {}),
     transport_revision: { transport: 'provider-revision', token: current.revision } };
 }
 
@@ -5264,6 +5469,11 @@ async function _restoreFileVersion(provider, path, version, options = {}) {
   }
   const expected = String(options.if_match_etag || options.transport_revision?.token || '').trim();
   if (!expected || expected !== data.etag) throw Object.assign(new Error('復元対象が更新されました。再確認してください'), { status: 409 });
+  // 場所だけで結び付いた古い版は、別のファイルの版かもしれない。利用者が中身を確かめて進めた時だけ復元する。
+  if (data.owner_unverified && options.confirm_unverified_owner !== true) {
+    throw Object.assign(new Error('この版は持ち主を確認できていません（別のファイルの版の可能性があります）。現在のファイルは変更していません'),
+      { status: 409, code: 'version_owner_unverified', detail: { code: 'version_owner_unverified' } });
+  }
   _rejectProductionLegacyEntryContent(normalized, data.content || '');
   // 以前の保存で文字として積まれた標準の形式の版は中身が壊れている。書き戻すとファイルが開けなくなるので復元しない。
   if (!data.binary && window.MeldexDocumentPackage?.formatForPath?.(normalized)) {
@@ -5286,6 +5496,8 @@ async function _restoreFileVersion(provider, path, version, options = {}) {
   try { saved = await provider.uploadBytesConditional(normalized, data.binary
     ? Uint8Array.from(atob(data.content_base64),c=>c.charCodeAt(0)) : new TextEncoder().encode(restoredContent), expected); }
   catch(error) { await rollbackAnnotations(); throw error; }
+  // 利用者が確かめて復元した版は、このファイルの版として識別番号を刻む（以後は確認なしで扱える）
+  if (data.bindOwner) await data.bindOwner();
   const token = String(saved?.rev || saved?.revision || '');
   return { ok: true, etag: token, transport_revision: { transport: 'provider-revision', token } };
 }
@@ -5378,6 +5590,77 @@ async function _countFolderEntriesIncludingTrash(provider, folderPath) {
   return size;
 }
 
+// ---- 場所だけで結び付いた古い版の持ち主（versions.js の1000行上限のためここに置く。同じ関数スコープ）----
+// 識別番号を持たない古い版は、その場所にあったファイルのもの。旧パス対応表が「この場所から別のファイルが
+// 移動していった」と示す時は、今その場所にあるファイルの版として扱わない（一覧・読み取り・復元・削除で同じ）。
+async function _legacyVersionPathIsReused(provider, path, providerId) {
+  return !!providerId && !!await window.MeldexCloudPathAlias?.hasDifferentIdentity?.(provider, path, providerId);
+}
+
+function _isPathOnlyVersion(payload) {
+  return payload?.object_type === 'text-file' && !payload.target_provider_id && !payload.stable_document_id;
+}
+
+const LEGACY_VERSION_OWNER_LOOKUPS = 24;
+const LEGACY_VERSION_OWNER_TTL_MS = 60000;
+const _legacyVersionOwners = new WeakMap();
+
+// 旧パス対応表が記録している「その場所から移動していったファイル」の識別番号。通信は版の一覧に古い版が
+// 残っている場所の分だけで、移動の時には何も読まない。結果は保存先ごとに、対応表が変わるまで（長くて1分）覚える。
+async function _legacyVersionFormerOwners(provider, path, budget) {
+  const alias = window.MeldexCloudPathAlias;
+  if (typeof alias?.formerIdentities !== 'function') return null;
+  let known = _legacyVersionOwners.get(provider);
+  const stamp = String(alias.formerGeneration?.() ?? 0);
+  if (!known || known.stamp !== stamp) {
+    known = { stamp, paths: new Map() };
+    _legacyVersionOwners.set(provider, known);
+  }
+  const cached = known.paths.get(path);
+  if (cached && Date.now() - cached.at < LEGACY_VERSION_OWNER_TTL_MS) return cached.ids;
+  if (budget.left <= 0) return null;
+  budget.left -= 1;
+  let ids;
+  try { ids = [...new Set(await alias.formerIdentities(provider, path))]; }
+  catch (_) { return null; }
+  known.paths.set(path, { ids, at: Date.now() });
+  return ids;
+}
+
+// 移動の時に版の付け替えをしないので、識別番号を持たない古い版は元の場所の名前のまま残る。
+// 対応表が「その場所から移動していったのはこのファイルだけ」と示す場所を返す（曖昧な場所は返さない）。
+async function _movedLegacyVersionPaths(provider, path, providerId, records) {
+  const accepted = new Set();
+  if (!providerId) return accepted;
+  const budget = { left: LEGACY_VERSION_OWNER_LOOKUPS };
+  const seen = new Set([path]);
+  for (const row of records || []) {
+    const payload = row?.payload;
+    if (!_isPathOnlyVersion(payload)) continue;
+    const oldPath = _normalizeFolderPath(payload.original_relative_path || '');
+    if (!oldPath || seen.has(oldPath)) continue;
+    seen.add(oldPath);
+    const owners = await _legacyVersionFormerOwners(provider, oldPath, budget);
+    if (owners?.length === 1 && owners[0] === providerId) accepted.add(oldPath);
+  }
+  return accepted;
+}
+
+// 持ち主が分かった古い版へ識別番号を刻む（以後は場所に関係なくそのファイルの版として引ける）。
+// 失敗しても一覧は変えない（読み取り専用の共有では書けない。次に開いた時にまた引き当てる）。
+async function _bindLegacyVersions(adapter, rows, providerId, path) {
+  const kind = window.MeldexSystemStorage.SystemStorageKind.VERSIONS;
+  for (const row of rows) {
+    try {
+      const saved = await adapter.save(kind, row.documentId,
+        { ...row.payload, target_provider_id: providerId, ...(path ? { original_relative_path: path } : {}) },
+        { expectedRevision: row.revision });
+      row.payload = { ...row.payload, target_provider_id: providerId, ...(path ? { original_relative_path: path } : {}) };
+      if (saved?.revision) row.revision = saved.revision;
+    } catch (_) { return; }
+  }
+}
+
 async function _deleteFileVersion(provider, path, version) {
   const { adapter, storageKind, record, name } = await _findFileVersionRecord(provider, path, version, false, true);
   if (!record) throw new Error('バージョンが見つかりません');
@@ -5407,7 +5690,7 @@ async function _undeleteFileVersion(provider, path, token) {
   const record = matching.find(row => row.payload.target_provider_id)
     || matching.find(row => row.payload.stable_document_id)
     || matching[0];
-  if (!record) {
+  if (!record || (_isPathOnlyVersion(record.payload) && await _legacyVersionPathIsReused(provider, normalized, subject))) {
     throw new Error('削除済みバージョンが見つかりません');
   }
   await adapter.save(
@@ -5524,10 +5807,13 @@ async function _listFolderVersions(provider, folderPath) {
     const adapter = await _managementAdapterForProvider(provider, storageKind, normalized);
     const entries = await adapter.listDocuments(storageKind);
     const versions = [];
+    let reused;
     for (const entry of entries) {
       const meta = entry?.payload || {};
       if (meta.object_type !== 'folder' || meta.deleted_at) continue;
       if (meta.target_provider_id ? meta.target_provider_id !== subject : meta.original_relative_path !== normalized) continue;
+      // 識別番号を持たない古い版は場所だけで結び付いている（ファイルの版と同じ扱い: 使い直した場所には出さず、残りは印を付ける）
+      if (!meta.target_provider_id && (reused ??= await _legacyVersionPathIsReused(provider, normalized, subject))) continue;
       const files = Array.isArray(meta.files) ? meta.files : [];
       versions.push({
         name: meta.version_name,
@@ -5536,6 +5822,7 @@ async function _listFolderVersions(provider, folderPath) {
         auto: !!meta.auto,
         file_count: files.length,
         total_size: files.reduce((sum, file) => sum + Number(file?.size || 0), 0),
+        ...(!meta.target_provider_id && subject ? { owner_unverified: true } : {}),
         ...Object.fromEntries(Object.entries(meta).filter(([key]) =>
           key === 'event_id' || key === 'snapshot_reason' || key.startsWith('content_last_editor_')
           || key.startsWith('snapshot_created_by_') || key.startsWith('next_editor_'))),
@@ -5561,7 +5848,9 @@ async function _listFolderVersions(provider, folderPath) {
         && payload.version_name === safeVersion
         && (includeDeleted || !payload.deleted_at);
     }) || null;
-    return { adapter, storageKind, record };
+    const pathOnly = !!record && !record.payload.target_provider_id;
+    if (pathOnly && await _legacyVersionPathIsReused(provider, normalized, subject)) return { adapter, storageKind, record: null };
+    return { adapter, storageKind, record, effectivePath: normalized, subject, ownerUnverified: pathOnly && !!subject };
   }
 
   async function _folderRestoreBaseline(provider, folderPath, files) {
@@ -5586,13 +5875,25 @@ async function _listFolderVersions(provider, folderPath) {
   }
 
   async function _readFolderVersion(provider, folderPath, version, includeRevision = false) {
-    const { record } = await _findFolderVersionRecord(provider, folderPath, version, false);
+    const found = await _findFolderVersionRecord(provider, folderPath, version, false);
+    const { record } = found;
     if (!record) throw new Error('フォルダバージョンが見つかりません');
-    const effectivePath = _normalizeFolderPath(record.payload.original_relative_path || folderPath);
-    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,effectivePath)};
+    // 復元先は「今そのフォルダがある場所」。保存した時の場所（移動・改名の前）を基準にすると、確認の時と復元の時で照合が食い違う。
+    const effectivePath = found.effectivePath || _normalizeFolderPath(folderPath);
+    const payload={...record.payload,annotation_snapshot:_rebindVersionAnnotations(record.payload.annotation_snapshot,effectivePath),
+      ...(found.ownerUnverified ? { owner_unverified: true } : {})};
     if (!includeRevision) return payload;
     const baseline = await _folderRestoreBaseline(provider, effectivePath, record.payload.files || []);
-    return { ...payload, restore_revision: baseline.token };
+    if (!found.ownerUnverified) return { ...payload, restore_revision: baseline.token };
+    // 持ち主未確認の版は、復元の確認に「今の内容との違い」を添える（ここで既に読んだ現在の内容で判定。追加の通信なし）
+    const stored = new Map((record.payload.files || []).map(file => [file.rel_path, file.content_base64]));
+    const restore_preview = baseline.plans.map(plan => {
+      if (plan.bytes === null) return { rel_path: plan.relPath, state: 'missing' };
+      let binary = '';
+      for (let i = 0; i < plan.bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, plan.bytes.subarray(i, i + 0x8000));
+      return { rel_path: plan.relPath, state: btoa(binary) === stored.get(plan.relPath) ? 'same' : 'different' };
+    });
+    return { ...payload, restore_revision: baseline.token, restore_preview };
   }
 
   async function _readFolderVersionFile(provider, folderPath, version, file) {
@@ -5611,6 +5912,10 @@ async function _listFolderVersions(provider, folderPath) {
     if (!folder || folder.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${normalized}`);
     const safeVersion = _safeVersionName(version);
     const meta = await _readFolderVersion(provider, normalized, safeVersion);
+    if (meta.owner_unverified && options.confirm_unverified_owner !== true) {
+      throw Object.assign(new Error('この版は持ち主を確認できていません（別のフォルダの版の可能性があります）。現在のフォルダは変更していません'),
+        { status: 409, code: 'version_owner_unverified' });
+    }
     const protectedFile = (Array.isArray(meta.files) ? meta.files : []).find(file => {
       const relPath = _normalizeFolderPath(file?.rel_path || '');
       return relPath && _isProductionFolderNotePath(_joinPath(normalized, relPath));
@@ -5663,6 +5968,17 @@ async function _listFolderVersions(provider, folderPath) {
       throw Object.assign(new Error(incomplete.length
         ? `復元を完了できませんでした。元データは復元前版「${backup.version}」に保持しています。再読込してください。`
         : '復元を完了できなかったため、変更したファイルを元に戻しました。' + (error?.message || '')), { status: Number(error?.status || 500) });
+    }
+    if (meta.owner_unverified) {
+      // 利用者が確かめて復元した版だけ、このフォルダのものとして識別番号を刻む（失敗しても復元は済んでいる）
+      try {
+        const found = await _findFolderVersionRecord(provider, normalized, safeVersion, false);
+        if (found.record && found.subject && !found.record.payload.target_provider_id) {
+          await found.adapter.save(found.storageKind, found.record.documentId,
+            { ...found.record.payload, target_provider_id: found.subject, original_relative_path: normalized },
+            { expectedRevision: found.record.revision });
+        }
+      } catch (_) {}
     }
     return { ok: true, restored_count: baseline.plans.length, restored_files: baseline.plans.map(plan => plan.relPath) };
   }
@@ -5881,7 +6197,7 @@ async function _listFolderVersions(provider, folderPath) {
     return { items, total, truncated: total > items.length || scanTruncated, scannedFiles, scannedDirs };
   }
 
-  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview }) => {
+  handlers.push(async ({ method, body, url, pathname, signal, headers, onBrowsePreview, onBacklinkProgress }) => {
     if (pathname === '/cloud/space-usage' && method === 'GET') {
       const provider = await _requirePwaProvider('read');
       if (typeof provider.refreshSharedSpaceUsage !== 'function') return { ok: false, error: 'Dropbox 容量確認に未対応です' };
@@ -5917,7 +6233,10 @@ async function _listFolderVersions(provider, folderPath) {
       const originalStats = originalEntry?.kind === 'file'
         ? await _fileStats(originalEntry.handle).catch(() => ({ size: 0, modified: '' }))
         : { size: 0, modified: '' };
-      const textLike = _isTextLikePath(conflictPath) && (!originalEntry || _isTextLikePath(originalPath));
+      // 標準の形式（ZIPのパッケージ）は文字として読むと意味のない文字になるため、内容の比較には出さない。
+      const packageFormat = window.MeldexDocumentPackage?.formatForPath?.(conflictPath)
+        || (originalEntry ? window.MeldexDocumentPackage?.formatForPath?.(originalPath) : null);
+      const textLike = !packageFormat && _isTextLikePath(conflictPath) && (!originalEntry || _isTextLikePath(originalPath));
       const payload = {
         ok: true,
         text_like: textLike,
@@ -6844,6 +7163,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const rawName = String(body?.filename || body?.name || 'file').split(/[\\/]/).pop();
       const fileName = _validateItemName(rawName || 'file', 'filename');
       const isImage = /\.(?:apng|jpe?g|png|webp)$/i.test(fileName);
+      // 取り込み（ドロップ・貼り付け）でも、シートの直下へトピック以外を作らない。書き込む前に断る。
+      // ノートやボードへ埋め込む画像は共有の置き場（Meldexファイル）へ入るので対象外（確認の通信を足さない。本体と同じ）。
+      if (!embeddedSources.has(String(body?.source || '')) && targetDir) await _rejectNonEntryIntoSheet(provider, targetDir, fileName, false);
       const reservations = uploadNameReservations.get(provider) || new Set();
       uploadNameReservations.set(provider, reservations);
       const createOnlyUpload = binaryUpload && typeof provider.uploadBytesConditional === 'function';
@@ -7031,6 +7353,12 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     if (pathname === '/backlinks' && method === 'GET' && url.searchParams.get('target')) {
       const provider = await _requirePwaProvider('read');
       return _queryBacklinks(provider, url.searchParams.get('target') || '');
+    }
+
+    if (pathname === '/backlinks/query' && method === 'POST') {
+      if (!Array.isArray(body?.targets)) throw Object.assign(new Error('参照先の一覧が必要です'), { status: 400 });
+      const provider = await _requirePwaProvider('read');
+      return _queryBacklinks(provider, '', body, onBacklinkProgress);
     }
 
     if (pathname === '/backlinks/rebuild' && method === 'POST') return { ok: true, mode: 'live-scan' };
@@ -7322,6 +7650,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const provider = await _requirePwaProvider('read');
       return _buildCloudVersionTimeline(provider, url);
     }
+/* Dropbox Cloud fileops continuation: /outliner/add・/outliner/rename 以降のルート（part02.js の1000行上限のため 2026-12-01 に分割。同じ関数スコープ・処理の続き）。 */
+/* 2026-12-22: 同じ上限のため、版の復元・削除・復元取り消しと、カレンダー・チャットの未対応応答のルートも part02.js の末尾からここへ移した（順序と内容は同じ）。 */
     if (pathname === '/version/restore' && method === 'POST') {
       const provider = await _requirePwaProvider('readwrite');
       return _restoreFileVersion(provider, body?.path || '', body?.version || '', body || {});
@@ -7351,7 +7681,6 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     if (pathname === '/chat/stream' && method === 'POST') return _phaseUnsupported('チャット', 'Phase 3');
     if (/^\/collab\/(rooms|messages)/.test(pathname) && method === 'GET') return [];
     if (/^\/collab\//.test(pathname)) return _phaseUnsupported('チャット', 'Phase 3');
-/* Dropbox Cloud fileops continuation: /outliner/add・/outliner/rename 以降のルート（part02.js の1000行上限のため 2026-12-01 に分割。同じ関数スコープ・処理の続き）。 */
     if (pathname === '/outliner/add' && method === 'POST') {
       const provider = await _requirePwaProvider('readwrite');
       let parent = _normalizeFolderPath(body?.parent || '');
@@ -7361,9 +7690,22 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         const personal = _normalizeFolderPath(home?.path || '');
         if (!personal || home.exists === false || personal.split('/').some(part => part === '..' || part === '.'))
           throw new Error('個人のホームを設定してください');
-        if (parent.split('/').some(part => part === '..' || part === '.')
-          || parent !== personal && !parent.startsWith(personal + '/')) parent = personal;
+        // フォルダパネルは同じ場所をルート別名つきの表記で送る。表記ではなく保存先の実際の位置で
+        // ホーム配下かを判定する（別表記というだけでホーム直下へ作り替えない）。
+        const located = path => {
+          try {
+            if (typeof provider?._dropboxLocation !== 'function') return null;
+            const location = provider._dropboxLocation(path);
+            return [String(location.namespaceKind || 'home'), String(location.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()];
+          } catch (_) { return null; }
+        };
+        const personalAt = located(personal), parentAt = located(parent);
+        const underHome = personalAt && parentAt
+          ? personalAt[0] === parentAt[0] && (parentAt[1] === personalAt[1] || parentAt[1].startsWith(personalAt[1] + '/'))
+          : parent === personal || parent.startsWith(personal + '/');
+        if (parent.split('/').some(part => part === '..' || part === '.') || !underHome) parent = personal;
       }
+      await _rejectCreateIntoSheet(provider, parent);
       const titleHelper = window.GBPathUtils?.displayTitle;
       const managed = ['page','board','database','calendar','scriptnote','form-app','map'].includes(type);
       const title = managed && titleHelper ? titleHelper.validate(body?.label || '無題') : null;
@@ -7437,7 +7779,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         });
         const sheetPath = createdSheet?.node?.path;
         if (!sheetPath) throw new Error('シートを作成できませんでした');
-        let content = JSON.stringify({fileType:'meldex-form',schema_version:1,title:shown(labelName),sheet:{path:sheetPath},layout:null,formConfig:{mode:'entry'}},null,2);
+        const sheet = { path: sheetPath };
+        // Retain the same stable sheet identity on first open and on reload.
+        const sheetId = window.MeldexReferenceIds?.knownIdForPath?.(provider, sheetPath);
+        if (sheetId) sheet.cloud_id = sheetId;
+        let content = JSON.stringify({fileType:'meldex-form',schema_version:1,title:shown(labelName),sheet,layout:null,formConfig:{mode:'entry'}},null,2);
         content = titled(content,targetPath);
         if (window.MeldexDocumentIdentity) content = window.MeldexDocumentIdentity.ensureDocumentId(content,'form').text;
         let formContent = null;
@@ -7540,7 +7886,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       let existingDirMetaPath = '';
       if (titleHelper && ['page','board','database','calendar','scenario','scriptnote','form-app','map','chat'].includes(body?.type)) {
         displayName = titleHelper.validate(body?.new_name);
-        const currentStem = source.kind === 'directory' ? _basename(oldPath) : _splitNameAndExt(_basename(oldPath)).stem;
+        const currentStem = source.kind === 'directory' ? _basename(oldPath) : _splitNameAndExt(_basename(oldPath), body?.type).stem;
         const fileName = titleHelper.storageName(displayName);
         titleOnly = body?.title_only === true || fileName === currentStem;
         newName = titleOnly ? displayName : fileName;
@@ -7629,7 +7975,13 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const sourceName = _basename(oldPath);
       if (source.kind === 'directory') {
         const newPath = _joinPath(parentPath, newName);
-        if (newPath !== oldPath && await _pathExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
+        // Undo may restore the response sheet before the folder listing catches up.
+        // 取り消しの直後のやり直しでは、一覧の控えに改名後の名前がまだ残っていることがある。
+        // 控えが「ある」と答えた時だけ最新の一覧で確かめ直し、古い控えだけを理由に断らない。
+        const destinationExists = !isDropboxRename ? _pathExists
+          : body?.type === 'database' ? _freshPathExists
+            : async (p, target) => await _pathExists(p, target) && await _freshPathExists(p, target);
+        if (newPath !== oldPath && await destinationExists(provider, newPath)) throw new Error(`既に存在: ${newName}`);
         const warnings = [];
         let folderProviderId = '';
         if (newPath !== oldPath) {
@@ -7701,9 +8053,13 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           ..._resultWarnings(warnings),
         };
       }
-      const split = _splitNameAndExt(sourceName);
+      const split = _splitNameAndExt(sourceName, body?.type);
       const nextPath = _joinPath(parentPath, newName + split.ext);
-      if (nextPath !== oldPath && await _pathExists(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
+      // Undo can immediately reuse the former name before the folder cache catches up.
+      const checkDestination = !isDropboxRename ? _pathExists
+        : body?.type === 'form-app' ? _freshPathExists
+          : async (p, target) => await _pathExists(p, target) && await _freshPathExists(p, target);
+      if (nextPath !== oldPath && await checkDestination(provider, nextPath)) throw new Error(`既に存在: ${newName + split.ext}`);
       // Forms also store their name inside JSON. Use the same conditional write
       // and rollback as scenarios, preserving the document ID and all other fields.
       let renamedContent = null;
@@ -8229,7 +8585,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       return { destName, destPath };
     }
 
-    const _completedDirectCopyOps = new Map();
+    const _completedDirectCopyOps = _directCopyOperationMemory.completed;
+    const _publishedDirectCopyOps = _directCopyOperationMemory.published;
 
     async function runDirectDropboxCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
       const memKey = `${provider?.getVaultPath?.() || ''}|${operation}|${operationId}`;
@@ -8237,22 +8594,43 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (memoized && JSON.stringify(memoized.payload) === JSON.stringify(payload)) {
         return JSON.parse(JSON.stringify(memoized.response));
       }
-      const { destPath, destName } = await chooseDestination();
-      await window.MeldexFileLockStore?.requireUnlocked?.(provider, destPath, {
-        action: 'copy-destination',
-        includeDescendants: source.kind === 'directory',
-      });
-      const transaction = await _copyPathWithIdentityTransaction(
-        provider,
-        payload.path,
-        destPath,
-        source.kind,
-        { includeFormContent: options.includeFormContent === true },
-      );
+      // 保存済みのコピーの後処理（保護情報の更新・識別番号の登録）だけが失敗した時、同じ操作の
+      // 再試行で2つ目のコピーを作らない。保存済みの控えはメモリだけに置き、通常の複製の通信を増やさない。
+      const pending = _publishedDirectCopyOps.get(memKey);
+      const resuming = !!pending && JSON.stringify(pending.payload) === JSON.stringify(payload);
+      let destPath, destName, transaction;
+      if (resuming) {
+        ({ destPath, destName, transaction } = pending);
+        const current = _providerObjectRevision(await provider.getMetadata(destPath));
+        if (current?.id !== transaction.ownership.id
+            || (source.kind !== 'directory' && current?.rev !== transaction.ownership.rev)) {
+          _publishedDirectCopyOps.delete(memKey);
+          throw Object.assign(new Error('保存済みのコピーが変更されたため、複製を再開できません'), { status: 409 });
+        }
+      } else {
+        ({ destPath, destName } = await chooseDestination());
+        await window.MeldexFileLockStore?.requireUnlocked?.(provider, destPath, {
+          action: 'copy-destination',
+          includeDescendants: source.kind === 'directory',
+        });
+        transaction = await _copyPathWithIdentityTransaction(
+          provider,
+          payload.path,
+          destPath,
+          source.kind,
+          { includeFormContent: options.includeFormContent === true },
+        );
+      }
       const ownership = transaction.ownership;
       const formContent = transaction.form_content || null;
       if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
         throw new Error('Cloud複製先のprovider identityを確認できません');
+      }
+      if (!resuming) {
+        if (_publishedDirectCopyOps.size >= 256) {
+          _publishedDirectCopyOps.delete(_publishedDirectCopyOps.keys().next().value);
+        }
+        _publishedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), destPath, destName, transaction });
       }
       try {
         window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
@@ -8289,6 +8667,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       if (_completedDirectCopyOps.size >= 256) {
         _completedDirectCopyOps.delete(_completedDirectCopyOps.keys().next().value);
       }
+      _publishedDirectCopyOps.delete(memKey);
       _completedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), response: JSON.parse(JSON.stringify(response)) });
       return response;
     }
@@ -8543,6 +8922,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       const sourceName = _basename(sourcePath); const sourceSplit = _splitNameAndExt(sourceName);
       const newName = _validateItemName(String(body?.new_name || (source.kind === 'file' ? sourceSplit.stem : sourceName)).replace(/[\\/]/g, '').replace(/\.\./g, '').trim(), 'new_name');
       const destFolder = _normalizeFolderPath(body?.dest_folder || _dirname(sourcePath));
+      // 別の場所への保存・コピーでも、シートの中へトピック以外を入れない（同じフォルダ内の複製は従来どおり）。
+      if (destFolder !== _normalizeFolderPath(_dirname(sourcePath))) await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
       if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(destFolder, provider)) {
         throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため保存できません: ${destFolder || '/'}`), {
           status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
@@ -8642,6 +9023,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) {
             throw Object.assign(new Error('フォルダ自身の中には複製できません'), { status: 400 });
           }
+          // 別の場所へのコピーでも、シートの中へトピック以外を入れない（同じフォルダ内の複製は従来どおり）。
+          if (destFolder !== _dirname(sourcePath)) await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
           const operationId = String(raw.operation_id || newCopyOpId()).trim();
           const sourceName = _basename(sourcePath);
           const sourceSplit = _splitNameAndExt(sourceName);
@@ -8961,6 +9344,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             ? _rewriteStoredPathsForProvider(provider, oldPath, newPath, false)
             : Promise.resolve(_rewriteStoredPaths(oldPath, newPath, false)))),
           _runPathMutationHooksSafe({ ...event, providerId, operationId }, failures),
+          typeof _resumeBoundAnnotationMove !== 'function' ? null : _runPostMutationStep(failures, 'annotations', () =>
+            _resumeBoundAnnotationMove(provider, { ...event, providerId, providerRev: plan.selected.intent.provider_rev,
+              checkWorkspace: plan.checkWorkspace })),
         ]);
         if (failures.length) {
           throw Object.assign(new Error('移動後の関連データを更新できませんでした'), {
@@ -9179,6 +9565,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         { name: 'stored-paths', run: () => (typeof _rewriteStoredPathsForProvider === 'function'
           ? _rewriteStoredPathsForProvider(provider, sourcePath, destPath, kind === 'directory')
           : Promise.resolve(_rewriteStoredPaths(sourcePath, destPath, kind === 'directory'))) },
+        ...(kind === 'file' && typeof _resumeBoundAnnotationMove === 'function' ? [{
+          name: 'annotations', run: () => _resumeBoundAnnotationMove(provider, {
+            ...mapping, providerId: destinationId, providerRev: selected.intent.provider_rev,
+          }),
+        }] : []),
         { name: 'path-mutation-hooks', run: async () => {
           const warnings = [];
           await _runPathMutationHooksSafe({ action: 'move', ...mapping, providerId: destinationId, operationId }, warnings);
@@ -10058,6 +10449,16 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           && (/\.(?:md|txt)$/i.test(sourcePath) || (!!tailSink && DEFERRED_REFERENCE_FILE.test(sourcePath)))
           && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
         const answersEarly = !!tailSink && !!journalRecord;
+        // Older synchronous providers return no move receipt. Preserve the
+        // source proof before it disappears. Dropbox's fast route exits above.
+        let compatibilityProof = null;
+        if (!sourceFresh && !journalRecord && !physicalAlreadyApplied && source.kind === 'file'
+            && !provider.statPathFresh && provider.refreshMetadata && window.MeldexCloudAnnotationTargetResolver?.hasRecentAsset) {
+          const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, sourcePath);
+          if (_annotationTargetResolver().hasRecentAsset(adapter, sourcePath)) {
+            compatibilityProof = await _annotationTargetResolver().freshProviderIdentity(provider, sourcePath);
+          }
+        }
         signal?.throwIfAborted();
         let effectiveDestPath = destPath;
         let receipt;
@@ -10140,7 +10541,6 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             };
           }
           console.warn('[cloud-move] 後処理を予約できないため、移動の応答前に更新します。', marker.reason);
-          // The annotation update reads its own plan when none was prepared.
           deferAftercare = false;
         }
         const canDeferReferences = !mappings && identityMatches && journalRecord?.intent?.alias_scope
@@ -10154,6 +10554,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           if (typeof alias?.record !== 'function') throw new Error('Cloud移動の旧パス互換台帳を利用できません');
           await alias.record(provider, { ...mapping, providerId: providerId || sourceProviderId });
         });
+        if (compatibilityProof) {
+          await _runPostMutationStep(warnings, 'annotations', () => _resumeBoundAnnotationMove(provider, {
+            ...mapping, providerId: compatibilityProof.id, providerRev: compatibilityProof.rev,
+          }));
+        }
         // The pre-move journal already gives current clients an identity-bound
         // old path. Materialize the separate compatibility record later.
         if (!mappings && !deferAliasPublication) await publishAlias();
@@ -10675,7 +11080,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             const oldPath = direction === 'reverse' ? entry.destination : entry.source;
             const newPath = direction === 'reverse' ? entry.source : entry.destination;
             await _runPostMutationStep(warnings, 'csv-sidecars', () => _relocateCsvSidecars(provider, oldPath, newPath, false, false));
-            await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: false, operationId }, warnings);
+            await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: false, operationId,
+              ...(/^id:[A-Za-z0-9_-]+$/.test(entry.stable_id) && provider._idPathIndex?.get?.(entry.stable_id) === newPath
+                ? { providerId: entry.stable_id } : {}) }, warnings);
           }
           let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
           await _runPostMutationStep(warnings, 'references', async () => {
@@ -10689,7 +11096,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           window.dispatchEvent(new CustomEvent('meldex:batch-paths-renamed', {
             detail: { operationId, direction, entries: (entries || []).map(entry => ({ source: entry.source, destination: entry.destination })) },
           }));
-          return { ok: warnings.length === 0, warnings, relocate };
+          return { ok: warnings.length === 0 && !relocate.failed_count, warnings, relocate };
         },
       };
     }
@@ -10781,7 +11188,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           });
           continue;
         }
-        if (!/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
+        // 新形式（.mfrm など1ファイルにまとめた文書）も、旧形式と同じく複製後の識別番号を登録する。
+        const packageFormat = window.MeldexDocumentPackage?.formatForPath?.(sourceLocator) || null;
+        if (!packageFormat && !/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
           continue;
         }
         const preverified = options.publishedSnapshots?.get?.(item.path) || null;
@@ -10794,7 +11203,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
           if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
           const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
-          text = new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
+          text = packageFormat
+            ? String((await window.MeldexDocumentPackage.decode(sourceLocator, read.bytes, { includeAttachments: false, hydrateImages: false })).content || '')
+            : new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
           // The strict snapshot binds bytes to the downloaded object and checks
           // its current identity. Older providers retain their readback checks.
           meta = verifiedRead ? { id: read.provider_id, rev: read.revision }
@@ -11081,6 +11492,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
             itemCount: p.itemCount,
             csv_sidecar_trash_path: '',
           })));
+          const generation = provider._folderSnapshotGeneration;
           const moveRows = await provider.movePathsBatch(
             batchPlans.map(p => ({ from_path: p.targetPath, to_path: p.destPath })),
             { autorename: false, createParent: false, perEntryAccessErrors: true },
@@ -11094,6 +11506,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
               continue;
             }
             const warnings = [];
+            window.MeldexCloudPathAlias?.rememberBacklinkTrash?.(provider, p.targetPath, row.metadata, generation);
             if (typeof _removeStoredPathEntries === 'function') {
               _removeStoredPathEntries(p.targetPath, p.source.kind === 'directory');
             }

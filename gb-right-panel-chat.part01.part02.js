@@ -1380,7 +1380,7 @@ function _createChatDraftManager(options) {
     if (dirtyKey === key) { dirtyKey = ''; cancelTimers(); }
     return persist(key, '');
   };
-  const restore = () => {
+  const restore = (initial = false) => {
     flush();
     submissionKey = '';
     dirtyKey = '';
@@ -1399,6 +1399,12 @@ function _createChatDraftManager(options) {
       } catch (error) {
         console.warn('チャット下書きを復元できませんでした', error);
       }
+    }
+    // 初回に既に空の個人欄へ空文字を復元する場合だけ、合成 input と
+    // 高さの再計測を省く。下書き・再表示・セッション交代は通常の復元を行う。
+    if (initial === true && !options.team && !dirtyKey && !value && field.value === '') {
+      renderFailure();
+      return false;
     }
     restoring = true;
     field.value = value;
@@ -1535,9 +1541,9 @@ window.GBTeamChatDrafts = _teamDraftManager;
 
 window.GBChatDrafts = _chatDraftManager;
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', () => _chatDraftManager.restore(), { once: true });
+  document.addEventListener('DOMContentLoaded', () => _chatDraftManager.restore(true), { once: true });
 } else {
-  setTimeout(() => _chatDraftManager.restore(), 0);
+  setTimeout(() => _chatDraftManager.restore(true), 0);
 }
 
 let _teamRoomCreationPending = false;
