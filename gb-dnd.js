@@ -41,7 +41,7 @@ const MeldexDnD = (() => {
   let nativeFileDropReady = false;
   let nativeFileExportReady = false;
   let nativeFileDrag = null;
-  const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
+  const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
   const tabCache = new WeakMap();
   // 受け口への伝播前に必要な判定を登録順で実行し、ブラウザからの通知と形式一覧を共有する。

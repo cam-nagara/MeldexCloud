@@ -85644,7 +85644,7 @@ function _confirmUnverifiedFolderVersionOwner(meta) {
   const node = document.createElement('div');
   node.className = 'gb-version-owner-compare';
   const caption = document.createElement('div');
-  caption.textContent = '今のフォルダの内容との違い';
+  caption.textContent = '今の内容との違い（ファイルごと）';
   const list = document.createElement('pre');
   list.className = 'gb-version-owner-compare-lines';
   list.style.cssText = 'max-height:40vh;overflow:auto;white-space:pre-wrap;margin:8px 0 0;';
@@ -85697,7 +85697,12 @@ async function restoreVersion(path, versionName, type) {
     if (type === 'db') {
       const revisionState = await apiFetch('/version/read-db?path=' + encodeURIComponent(path)
         + '&version=' + encodeURIComponent(versionName));
-      await apiPost('/version/restore-db', { path, version: versionName, restore_revision: revisionState?.restore_revision || '', annotation_revision: revisionState?.annotation_revision || '' });
+      if (revisionState?.owner_unverified) {
+        hideLoading(loading);
+        if (!await _confirmUnverifiedFolderVersionOwner(revisionState)) return false;
+      }
+      await apiPost('/version/restore-db', { path, version: versionName, restore_revision: revisionState?.restore_revision || '', annotation_revision: revisionState?.annotation_revision || '',
+        ...(revisionState?.owner_unverified ? { confirm_unverified_owner: true } : {}) });
     } else {
       const revisionState = await apiFetch('/version/read?path=' + encodeURIComponent(path)
         + '&version=' + encodeURIComponent(versionName));
@@ -212918,6 +212923,8 @@ async function openFormApp(path, label, options = {}) {
     };
     const keydown = event => {
       if (!active) return;
+      // メニューが別経路で消された後は、キーを奪わない（次のクリックまで ↑↓・Home・End が効かなくなるのを防ぐ）。
+      if (!active.menu.isConnected) { active.restoreFocus = null; close(); return; }
       if (event.key === 'Escape') { event.preventDefault(); close(); return; }
       // スライダーにフォーカスがある間はブラウザー標準の値変更を優先する。
       // Home/End・上下キーをメニュー項目の移動へ奪うと、キーボードで設定できない。
@@ -241914,6 +241921,9 @@ function _sheetArchiveRenderArchives(archives) {
   const st = _sheetArchiveModalState;
   if (!st) return;
   st.archiveList.innerHTML = '';
+  // 中身を全部戻した後の空のアーカイブ（復元や取り消しで0件になったもの）は並べない。
+  // 並べると、同じ秒に作り直したアーカイブより上に出ることがあり、「復元」を押しても0件で何も戻らない。
+  archives = (archives || []).filter(archive => Number(archive?.count || 0) > 0);
   if (!archives.length) {
     const empty = document.createElement('div');
     empty.className = 'gb-section-desc';
@@ -272424,14 +272434,13 @@ function _folderSetCardDropMark(element, className) {
   }
   if (_folderCardDropMarkState) { _folderCardDropMarkState.set(element, className); return; }
   _folderClearManualDropIndicators();
-  element?.classList.remove('fv-link-drop');
   if (element && className) element.classList.add(className);
 }
 function _folderClearCardDropMark(element) {
   if (_folderCardDropMarkState && (!element || _folderCardDropMarkState.element === element)) _folderCardDropMarkState.clear();
   const classes = element?.classList;
-  if (classes && (classes.contains('fv-link-drop') || classes.contains('fv-manual-before') || classes.contains('fv-manual-after'))) {
-    classes.remove('fv-link-drop', 'fv-manual-before', 'fv-manual-after');
+  if (classes && (classes.contains('fv-manual-before') || classes.contains('fv-manual-after'))) {
+    classes.remove('fv-manual-before', 'fv-manual-after');
   }
 }
 
@@ -273322,9 +273331,73 @@ function _folderCardRect(el, grid, gridRect) {
 }
 // 外しているカードを描画対象へ戻す（スクロールして見せる・名前を変える・フォーカスを置く前に呼ぶ）。
 function _folderRevealCard(el) {
+  if (el?._folderFlowParked) {
+    el._folderFlowParked = false;
+    el.classList.remove('fv-flow-parked');
+    el.style.removeProperty('contain-intrinsic-size');
+  }
   if (!el?._folderParked) return;
   el._folderParked = false;
   el.classList.remove('fv-parked');
+}
+// 高さ揃え・リストで項目が多い時: 見えている範囲と前後1画面分の外のカードは、大きさを保ったまま中身だけ描かない。
+// 位置は流し込みで決まるので要素は外さず、測った大きさをそのカードの大きさとして持たせる（スタイルの fv-flow-parked）。
+// 見えているカードには何も付けない。
+function _folderParkFlowCards(grid) {
+  if (!grid) return;
+  const flow = grid.classList.contains('hflow-layout') || grid.classList.contains('list-layout');
+  const cards = flow || grid._folderFlowParking ? Array.from(grid.querySelectorAll(':scope > .fv-item[data-path]')) : [];
+  const enabled = flow && cards.length > FOLDER_PARK_MIN_ITEMS;
+  if (!enabled && !grid._folderFlowParking) return;
+  grid._folderFlowParking = enabled;
+  const view = grid.clientHeight || 0;
+  // 別の面が全画面になって高さが0の間は、今の状態を保つ。
+  if (enabled && view <= 0) return;
+  // カードの大きさの基準（拡大率・列の設定）が変わったら、持たせた大きさは古い。一度すべて戻して測り直す。
+  const basis = enabled ? [grid.classList.contains('hflow-layout') ? 'hflow' : grid.classList.contains('list-small-layout') ? 'list-small' : 'list',
+    grid.style.getPropertyValue('--fv-card-w'), grid.style.getPropertyValue('--fv-card-h'),
+    grid.style.getPropertyValue('--fv-list-grid-columns'), grid.clientWidth].join('|') : '';
+  if (!enabled || grid._folderFlowBasis !== basis) {
+    grid._folderFlowBasis = basis;
+    for (const el of cards) _folderRevealCard(el);
+    if (!enabled) return;
+  }
+  // 先に全カードの位置を読み、後からまとめて書く（読み書きを交互にして配置計算を繰り返さない）。
+  const base = grid.getBoundingClientRect();
+  const top = -view, bottom = view * 2;
+  let inset = null;
+  const changes = [];
+  for (const el of cards) {
+    const rect = el.getBoundingClientRect();
+    const park = (rect.bottom - base.top < top || rect.top - base.top > bottom)
+      && !el.classList.contains('dragging') && !el.contains(document.activeElement);
+    if (!!el._folderFlowParked === park) continue;
+    if (park && !inset) {
+      const style = getComputedStyle(el);
+      inset = {
+        x: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth),
+        y: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth),
+      };
+    }
+    // 小数点以下の大きさも保つ（丸めると、1行に入るカードの数が変わることがある）
+    changes.push([el, park, park ? Math.max(0, rect.width - inset.x) : 0, park ? Math.max(0, rect.height - inset.y) : 0]);
+  }
+  for (const [el, park, width, height] of changes) {
+    if (!park) { _folderRevealCard(el); continue; }
+    el._folderFlowParked = true;
+    el.style.setProperty('contain-intrinsic-size', width + 'px ' + height + 'px');
+    el.classList.add('fv-flow-parked');
+  }
+  if (!grid._folderFlowParkWatch) {
+    let frame = 0;
+    const schedule = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => { frame = 0; _folderParkFlowCards(grid); });
+    };
+    grid._folderFlowParkWatch = schedule;
+    grid.addEventListener('scroll', schedule, { passive: true });
+    new ResizeObserver(schedule).observe(grid);
+  }
 }
 function _folderParkOffscreenCards(grid, items) {
   if (!grid) return;
@@ -273373,6 +273446,7 @@ function applyFolderZoom() {
   grid.style.setProperty('--fv-card-h', size + 'px');
   if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.relayout(); return; }
   if (_folderIsColumnLayout()) _scheduleWaterfallLayout();
+  else grid._folderFlowParkWatch?.();
 }
 
 function _folderFilterArray(value) {
@@ -274282,7 +274356,6 @@ function _folderCreateItemCard(item, idx, context) {
       if (!osDrop && !manualDrop && !decision) return;
       e.preventDefault();
       e.stopPropagation();
-      el.classList.remove('fv-link-drop');
       _folderClearManualDropIndicators();
       if (typeof MeldexDnD !== 'undefined') MeldexDnD.hideDropIndicator();
       if (osDrop) { await _folderImportOsDrop(e, item); return; }
@@ -274510,6 +274583,7 @@ function _folderResortInPlace() {
     if (fresh) { container.insertBefore(fresh, header); header.remove(); }
   }
   if (!unchanged && _folderIsColumnLayout()) _scheduleWaterfallLayout();
+  else if (!unchanged) container._folderFlowParkWatch?.();
   return null;
 }
 
@@ -274555,6 +274629,10 @@ function _folderObserveGridRows(container) {
     if (!dirtyCards.size) return;
     let sharedInset = null;
     const marginByClass = { 'fv-thumb': null, 'fv-name': null, 'fv-meta': null };
+    // 描画を省いている画面外のカードは、測る間だけまとめて描く。1枚ずつ測ると、そのたびに一覧全体の配置をやり直す
+    // （2,000項目で1回約1秒）。印は測り終えたら外す。
+    const measuring = container.classList.contains('fv-many-items') ? Array.from(dirtyCards).filter(card => card.isConnected) : [];
+    for (const card of measuring) card.classList.add('fv-measuring');
     // Only measure the content. The uniform track may already make the card itself taller.
     for (const card of dirtyCards) {
       if (!card.isConnected || !card.getClientRects().length) {
@@ -274582,6 +274660,7 @@ function _folderObserveGridRows(container) {
       }
       heights.set(card, (contentBottom - bounds.top) / (scale || 1) + (sharedInset || 0));
     }
+    for (const card of measuring) card.classList.remove('fv-measuring');
     dirtyCards.clear();
     let maxHeight = 0;
     for (const height of heights.values()) maxHeight = Math.max(maxHeight, height);
@@ -274819,6 +274898,7 @@ function renderFolderGrid(opts) {
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
     } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
+    _folderParkFlowCards(container);
     if (renameItem && _folderStartRename(renameItem)) {
       container.querySelector('.fv-item input:focus')?.scrollIntoView?.({ block: 'nearest' });
     }
@@ -279955,8 +280035,14 @@ async function handleDisplayedFolderLinkDelete(items, fallbackFolderPath, option
     let moveSynced = false;
     if (mode === 'cut' && options.refreshMoveFolders && executedMoves.length && !failed.length && !mover.uncertain
         && typeof _outlinerTrySyncMoveFolders === 'function') {
+      // 貼り付けで件数が大きなフォルダのしきい値を超えた時は、手元の一覧の描き直しで済ませず、開き直して
+      // 見えている範囲だけ描く描き方へ切り替える（全件のカードを描いたままにしない）。
+      const largeFolder = global.MeldexFolderLarge;
+      const outgrewClassicView = () => !!largeFolder?.threshold && _folderItems.length > largeFolder.threshold()
+        && !global.MeldexRuntimeAdapter?.isBrowserDataMode?.() && !global.MeldexRuntimeAdapter?.isDropboxMode?.();
       const movePanelReflected = onSurface(() => typeof _folderPath !== 'undefined'
         && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
+        && !outgrewClassicView()
         && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
         && !global._archiveBrowseContext && !global.MeldexFolderLarge?.active?.()
         && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled())
@@ -306779,8 +306865,14 @@ const GBPaneBridge = (() => {
   // フォルダパネルが、見えている範囲の外のカードへ付け外しする印（fv-parked）だけの変化か。中身は変わっていない。
   // これで複製し直すと、項目の多いフォルダをスクロールするたびに表示全体（数万要素）を複製することになる。
   function _isOffscreenCardMarkMutation(record) {
-    if (record.type !== 'attributes' || record.attributeName !== 'class') return false;
-    const strip = value => String(value || '').split(/\s+/).filter(name => name && name !== 'fv-parked').sort().join(' ');
+    if (record.type !== 'attributes') return false;
+    if (record.attributeName === 'style') {
+      // 中身を描かないカードへ持たせる大きさ（contain-intrinsic-size）だけの変化
+      const strip = value => String(value || '').replace(/contain-intrinsic-size:[^;]*;?\s*/g, '').trim();
+      return strip(record.oldValue) === strip(record.target.getAttribute('style'));
+    }
+    if (record.attributeName !== 'class') return false;
+    const strip = value => String(value || '').split(/\s+/).filter(name => name && name !== 'fv-parked' && name !== 'fv-flow-parked' && name !== 'fv-measuring').sort().join(' ');
     return strip(record.oldValue) === strip(record.target.getAttribute('class'));
   }
 

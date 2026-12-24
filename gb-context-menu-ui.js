@@ -280,6 +280,8 @@
     };
     const keydown = event => {
       if (!active) return;
+      // メニューが別経路で消された後は、キーを奪わない（次のクリックまで ↑↓・Home・End が効かなくなるのを防ぐ）。
+      if (!active.menu.isConnected) { active.restoreFocus = null; close(); return; }
       if (event.key === 'Escape') { event.preventDefault(); close(); return; }
       // スライダーにフォーカスがある間はブラウザー標準の値変更を優先する。
       // Home/End・上下キーをメニュー項目の移動へ奪うと、キーボードで設定できない。

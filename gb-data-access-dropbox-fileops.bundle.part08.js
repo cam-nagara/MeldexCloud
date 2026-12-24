@@ -1,3 +1,5 @@
+      if (!conflictEntry || conflictEntry.kind !== 'file') throw new Error(`競合コピーが見つかりません: ${conflictPath}`);
+      const originalEntry = await _resolveEntryHandle(provider, originalPath);
       const expectedConflictRevision = String(body?.conflict_revision || '').trim();
       const expectedConflictSha256 = String(body?.conflict_sha256 || '').trim();
       const expectedOriginalRevision = String(body?.original_revision || '').trim();
@@ -896,5 +898,3 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           const directory = foregroundImage
             ? provider.ensureDirectory(targetDir, { beforeCreate: lockScope, priority })
             : Promise.resolve(lockScope).then(() => _directoryHandle(provider, targetDir, true));
-          destinationReady = Promise.all([lockScope, directory]);
-        }

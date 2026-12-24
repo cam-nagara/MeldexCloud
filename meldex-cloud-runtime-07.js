@@ -16000,6 +16000,8 @@
   const TEXT_EXTENSIONS = new Set([
     '.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml',
     '.mel-board', '.mel-sheet', '.mel-scenario',
+    // 標準の形式（ZIP）のノート・ボード・シナリオ。索引には中の本文を使う（読み取り側で中の本文を取り出す）。
+    '.mnot', '.mbrd', '.mscn',
   ]);
   const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.svg', '.tiff', '.tif']);
   // `_`/`.`始まりでなくても常に除外するフォルダ名(小文字)。
@@ -16159,7 +16161,7 @@
     const warnings = [];
     if (kind === 'image') {
       extractedText = basename(path).replace(/[-_]+/g, ' ');
-    } else if (['.json', '.mel-board', '.mel-sheet', '.mel-scenario'].includes(extension(path))) {
+    } else if (['.json', '.mel-board', '.mel-sheet', '.mel-scenario', '.mbrd', '.mscn'].includes(extension(path))) {
       try {
         const parsed = JSON.parse(rawText);
         extractedText = _jsonLines(parsed).join('\n');
@@ -16502,6 +16504,21 @@
   let foregroundWork = 0;
   let publicationGeneration = 0;
   const publicationWaiters = new Set();
+
+  // 索引に使う文字列を読む。標準の形式（ZIP）は中の本文だけを返す（ZIP を文字列として読まない。画像の埋め込みも展開しない）。
+  async function _readIndexSourceText(provider, path) {
+    const codec = global.MeldexDocumentPackage;
+    if (!codec?.formatForPath?.(path)) return { text: await provider.readText(path, { priority: 3 }), tooLarge: false };
+    let bytes;
+    if (typeof provider.readBytesSnapshot === 'function') bytes = (await provider.readBytesSnapshot(path))?.bytes;
+    else if (typeof provider.downloadAsFile === 'function') bytes = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
+    else throw new Error('文書を読み込めません');
+    const document = await codec.decode(path, bytes, { includeAttachments: false, hydrateImages: false });
+    const content = String(document.content ?? '');
+    // 上限は中の本文の大きさで判定する（添付の分で本文なし登録にしない）。
+    const tooLarge = new TextEncoder().encode(content).length > MAX_TEXT_BYTES;
+    return { text: tooLarge ? '' : content, tooLarge };
+  }
 
   function _wakePublicationWaiters() {
     const waiters = [...publicationWaiters];
@@ -16851,8 +16868,14 @@
           await _publicationTurn(provider, generation);
         }
         let text = '';
-        if (contract().kindForPath(file.path) !== 'image' && Number(file.size || 0) <= MAX_TEXT_BYTES) {
-          try { text = await provider.readText(file.path, { priority: 3 }); } catch (error) {
+        const packaged = !!global.MeldexDocumentPackage?.formatForPath?.(file.path);
+        let textTooLarge = !packaged && Number(file.size || 0) > MAX_TEXT_BYTES;
+        if (contract().kindForPath(file.path) !== 'image' && !textTooLarge) {
+          try {
+            const read = await _readIndexSourceText(provider, file.path);
+            text = read.text;
+            textTooLarge = read.tooLarge;
+          } catch (error) {
             warnings.push(`${file.path}: ${error?.message || error}`);
             continue;
           }
@@ -16865,7 +16888,7 @@
           modifiedMs,
           visibility: 'workspace',
         });
-        if (Number(file.size || 0) > MAX_TEXT_BYTES && artifact.kind !== 'image') {
+        if (textTooLarge && artifact.kind !== 'image') {
           artifact.warnings.push('モバイル向け上限を超えるため名前とメタデータだけを索引化しました。PC/NASハブでは全文を処理できます');
         }
         changedArtifacts.push(artifact);

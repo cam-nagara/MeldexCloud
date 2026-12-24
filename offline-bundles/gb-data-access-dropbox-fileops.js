@@ -6022,6 +6022,8 @@ async function _listFolderVersions(provider, folderPath) {
   window.MeldexFolderVersionProviderOps = Object.freeze({
     save: (provider, path, options) => _saveFolderVersion(provider, path, options || {}),
     read: (provider, path, version) => _readFolderVersion(provider, path, version),
+    readForRestore: (provider, path, version) => _readFolderVersion(provider, path, version, true),
+    find: (provider, path, version) => _findFolderVersionRecord(provider, path, version, false),
     restoreRevision: async (provider,path,files) => (await _folderRestoreBaseline(provider,path,files)).token,
   });
   async function _findDropboxConflictedCopies(provider, limit) {

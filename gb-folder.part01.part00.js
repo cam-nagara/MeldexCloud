@@ -2303,14 +2303,13 @@ function _folderSetCardDropMark(element, className) {
   }
   if (_folderCardDropMarkState) { _folderCardDropMarkState.set(element, className); return; }
   _folderClearManualDropIndicators();
-  element?.classList.remove('fv-link-drop');
   if (element && className) element.classList.add(className);
 }
 function _folderClearCardDropMark(element) {
   if (_folderCardDropMarkState && (!element || _folderCardDropMarkState.element === element)) _folderCardDropMarkState.clear();
   const classes = element?.classList;
-  if (classes && (classes.contains('fv-link-drop') || classes.contains('fv-manual-before') || classes.contains('fv-manual-after'))) {
-    classes.remove('fv-link-drop', 'fv-manual-before', 'fv-manual-after');
+  if (classes && (classes.contains('fv-manual-before') || classes.contains('fv-manual-after'))) {
+    classes.remove('fv-manual-before', 'fv-manual-after');
   }
 }
 

@@ -4833,6 +4833,8 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
     };
     const keydown = event => {
       if (!active) return;
+      // メニューが別経路で消された後は、キーを奪わない（次のクリックまで ↑↓・Home・End が効かなくなるのを防ぐ）。
+      if (!active.menu.isConnected) { active.restoreFocus = null; close(); return; }
       if (event.key === 'Escape') { event.preventDefault(); close(); return; }
       // スライダーにフォーカスがある間はブラウザー標準の値変更を優先する。
       // Home/End・上下キーをメニュー項目の移動へ奪うと、キーボードで設定できない。
@@ -12935,7 +12937,7 @@ const MeldexDnD = (() => {
   let nativeFileDropReady = false;
   let nativeFileExportReady = false;
   let nativeFileDrag = null;
-  const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-link-drop|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
+  const feedbackClasses = /^(?:dragging|dragover|drag-over-.+|fv-manual-before|fv-manual-after|gb-tab-drop-before|gb-tab-drop-after|meldex-surface-dragging)$/;
   const rectCache = new WeakMap();
   const tabCache = new WeakMap();
   // 受け口への伝播前に必要な判定を登録順で実行し、ブラウザからの通知と形式一覧を共有する。

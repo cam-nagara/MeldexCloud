@@ -13,6 +13,8 @@
   const TEXT_EXTENSIONS = new Set([
     '.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.yaml', '.yml',
     '.mel-board', '.mel-sheet', '.mel-scenario',
+    // 標準の形式（ZIP）のノート・ボード・シナリオ。索引には中の本文を使う（読み取り側で中の本文を取り出す）。
+    '.mnot', '.mbrd', '.mscn',
   ]);
   const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.avif', '.svg', '.tiff', '.tif']);
   // `_`/`.`始まりでなくても常に除外するフォルダ名(小文字)。
@@ -172,7 +174,7 @@
     const warnings = [];
     if (kind === 'image') {
       extractedText = basename(path).replace(/[-_]+/g, ' ');
-    } else if (['.json', '.mel-board', '.mel-sheet', '.mel-scenario'].includes(extension(path))) {
+    } else if (['.json', '.mel-board', '.mel-sheet', '.mel-scenario', '.mbrd', '.mscn'].includes(extension(path))) {
       try {
         const parsed = JSON.parse(rawText);
         extractedText = _jsonLines(parsed).join('\n');

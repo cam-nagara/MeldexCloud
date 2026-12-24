@@ -1,3 +1,5 @@
+            const detail = error?.code === 'RESTORE_CONFLICT'
+              ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }
               : error?.detail || error?.message || String(error);
             results[r.idx] = { ok: false, status: Number(error?.status) || 500, detail };
           }

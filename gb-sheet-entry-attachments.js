@@ -1999,16 +1999,20 @@
         await window.MeldexFileLockStore?.requireUnlocked?.(provider, path, { action: 'attachment-upload' });
         let bytes = new Uint8Array(await file.arrayBuffer());
         const identity = global.MeldexDocumentIdentity;
-        const text = /\.(md|mel-board|mel-scenario|mel-sheet|mel-form|mel-timer|mel-map)$/i.test(name) ? new TextDecoder().decode(bytes) : null;
+        // 標準の形式（ZIP）は中の本文を読み、文書IDだけ付け替えて同じ形式で書き戻す（添付はそのまま）。
+        const codec = global.MeldexDocumentPackage;
+        const packaged = codec?.formatForPath?.(name) ? await codec.decode(name, bytes, { hydrateImages: false }) : null;
+        const text = packaged ? String(packaged.content ?? '')
+          : /\.(md|mel-board|mel-scenario|mel-sheet|mel-form|mel-timer|mel-map)$/i.test(name) ? new TextDecoder().decode(bytes) : null;
         const header = text?.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-        if (/\.md$/i.test(name) && header && String(frontmatterLite.yamlLite(header[1]).type || '').trim().toLowerCase() === 'chat') throw _httpError(400, 'トピックにチャットは追加できません');
+        if (/\.(?:md|mnot)$/i.test(name) && header && String(frontmatterLite.yamlLite(header[1]).type || '').trim().toLowerCase() === 'chat') throw _httpError(400, 'トピックにチャットは追加できません');
         if (text != null && !identity) throw _httpError(503, '添付ファイルの識別子処理を利用できません');
         const format = text != null ? identity?.formatForPath?.(name, text) : null;
         if (format) {
           const copied = identity.regenerateDocumentId(text, format);
           if (!copied.documentId) throw _httpError(400, '添付ファイルの識別子を作成できません');
-          bytes = new TextEncoder().encode(copied.text);
-        }
+          bytes = packaged ? await codec.encode(name, copied.text, packaged.attachments) : new TextEncoder().encode(copied.text);
+        } else if (packaged) throw _httpError(400, '添付ファイルの識別子を作成できません');
         const kind = /\.mel-board$/i.test(name) ? 'board' : /\.mel-scenario$/i.test(name) ? 'scenario' : /\.(?:mel-form|mfrm)$/i.test(name) ? 'form' : /\.mel-sheet$/i.test(name) ? 'sheet'
           : /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) ? 'image' : /\.pdf$/i.test(name) ? 'pdf' : /\.(mp4|webm|mov|mkv)$/i.test(name) ? 'video' : 'file';
         const item = { id: 'att_' + id, path, name, kind, mode: 'copy', size: bytes.length, created_at: new Date().toISOString() };

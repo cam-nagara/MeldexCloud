@@ -1477,9 +1477,19 @@ class ScriptNoteEditor {
     // 段組みで直前に読んだ実寸を使う。監視コールバックでは毎回実測し、以後の変更も検出する。
     let lastSize = Number.isFinite(measuredSize) && measuredSize > 0 ? Math.round(measuredSize) : readSize();
     this._wrapResizeLastSize = lastSize;
+    const currentWindowSize = () => {
+      const view = isVertical ? scroll.ownerDocument?.defaultView : null;
+      return view ? view.innerWidth + 'x' + view.innerHeight : '';
+    };
+    let lastWindowSize = currentWindowSize();
     const scheduleRender = () => {
       // 境界を動かす間だけ連続する通知をまとめる。最後の通知の実寸で段を確定する。
-      const resizing = isVertical && scroll.ownerDocument.querySelector('.gb-split-handle.active');
+      // ウィンドウの大きさを変えている間も同じ。通知のたびに全行を詰め直すと1回100ms以上かかり、
+      // ウィンドウの枠の動きそのものが引っかかる（300行で1回約130ms。2026-12-24 実測）。
+      const windowSize = currentWindowSize();
+      const windowResizing = lastWindowSize !== windowSize;
+      lastWindowSize = windowSize;
+      const resizing = windowResizing || (isVertical && scroll.ownerDocument.querySelector('.gb-split-handle.active'));
       if (this._wrapResizeTimer != null) {
         if (!isVertical) return;
         clearTimeout(this._wrapResizeTimer);

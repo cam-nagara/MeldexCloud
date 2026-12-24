@@ -683,8 +683,14 @@
     let moveSynced = false;
     if (mode === 'cut' && options.refreshMoveFolders && executedMoves.length && !failed.length && !mover.uncertain
         && typeof _outlinerTrySyncMoveFolders === 'function') {
+      // 貼り付けで件数が大きなフォルダのしきい値を超えた時は、手元の一覧の描き直しで済ませず、開き直して
+      // 見えている範囲だけ描く描き方へ切り替える（全件のカードを描いたままにしない）。
+      const largeFolder = global.MeldexFolderLarge;
+      const outgrewClassicView = () => !!largeFolder?.threshold && _folderItems.length > largeFolder.threshold()
+        && !global.MeldexRuntimeAdapter?.isBrowserDataMode?.() && !global.MeldexRuntimeAdapter?.isDropboxMode?.();
       const movePanelReflected = onSurface(() => typeof _folderPath !== 'undefined'
         && typeof _folderDropPathsEqual === 'function' && _folderDropPathsEqual(_folderPath, destFolder)
+        && !outgrewClassicView()
         && (typeof _folderBrowseIncomplete === 'undefined' || !_folderBrowseIncomplete)
         && !global._archiveBrowseContext && !global.MeldexFolderLarge?.active?.()
         && (typeof isFolderSubfolderContentsEnabled !== 'function' || !isFolderSubfolderContentsEnabled())

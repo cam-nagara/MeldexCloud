@@ -723,8 +723,14 @@ const GBPaneBridge = (() => {
   // フォルダパネルが、見えている範囲の外のカードへ付け外しする印（fv-parked）だけの変化か。中身は変わっていない。
   // これで複製し直すと、項目の多いフォルダをスクロールするたびに表示全体（数万要素）を複製することになる。
   function _isOffscreenCardMarkMutation(record) {
-    if (record.type !== 'attributes' || record.attributeName !== 'class') return false;
-    const strip = value => String(value || '').split(/\s+/).filter(name => name && name !== 'fv-parked').sort().join(' ');
+    if (record.type !== 'attributes') return false;
+    if (record.attributeName === 'style') {
+      // 中身を描かないカードへ持たせる大きさ（contain-intrinsic-size）だけの変化
+      const strip = value => String(value || '').replace(/contain-intrinsic-size:[^;]*;?\s*/g, '').trim();
+      return strip(record.oldValue) === strip(record.target.getAttribute('style'));
+    }
+    if (record.attributeName !== 'class') return false;
+    const strip = value => String(value || '').split(/\s+/).filter(name => name && name !== 'fv-parked' && name !== 'fv-flow-parked' && name !== 'fv-measuring').sort().join(' ');
     return strip(record.oldValue) === strip(record.target.getAttribute('class'));
   }
 

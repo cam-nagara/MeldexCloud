@@ -858,8 +858,17 @@
       let bytes = new Uint8Array(await (await this.downloadAsFile(sourcePath)).arrayBuffer());
       const format = preserveDocumentId ? null : window.MeldexDocumentIdentity?.formatForPath?.(targetPath);
       if (format) {
-        const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(new TextDecoder().decode(bytes), format);
-        if (regenerated?.changed) bytes = new TextEncoder().encode(regenerated.text);
+        const codec = window.MeldexDocumentPackage;
+        if (codec?.formatForPath?.(targetPath)) {
+          // 標準の形式（ZIP）は、中の本文の文書IDだけを付け替え、添付はそのまま同じ形式で書く。
+          // ZIP を文字列として読むと複製が壊れる。
+          const document = await codec.decode(targetPath, bytes, { hydrateImages: false });
+          const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(document.content, format);
+          if (regenerated?.changed) bytes = await codec.encode(targetPath, regenerated.text, document.attachments);
+        } else {
+          const regenerated = window.MeldexDocumentIdentity.regenerateDocumentId(new TextDecoder().decode(bytes), format);
+          if (regenerated?.changed) bytes = new TextEncoder().encode(regenerated.text);
+        }
       }
       await this._uploadBytesUnlocked(targetPath, bytes);
     }

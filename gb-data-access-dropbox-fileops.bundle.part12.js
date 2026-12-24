@@ -1,3 +1,5 @@
+              new_name: movedEntryName(effectiveDestPath, source.kind),
+              file_id: _fnvFileId(effectiveDestPath),
               ...(providerId ? { provider_id: providerId } : {}),
               operation_id: operationId,
               ...(needsTail ? { aftercare_pending: ['background'] } : {}),
@@ -896,5 +898,3 @@
               moveJournal.snapshot(provider, 'cloud-file-move', 512, batchWriteSession), statAll, destNamesPromise,
             ]);
             const allocateBatchConflictDest = async (entryName, isFile) => {
-              if (!destTakenNames) return (await _moveConflictName(provider, destFolder, entryName, isFile)).path;
-              const split = _splitNameAndExt(entryName);

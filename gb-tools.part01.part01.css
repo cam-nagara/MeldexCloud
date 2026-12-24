@@ -1227,10 +1227,6 @@ html.thumb-fit-contain .gb-image-gallery-card img {
 html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important; }
 /* 「隠しファイルを表示」で出した隠し項目（名前が「.」「_」で始まる）は、エクスプローラーと同じく薄く表示する（2026-12-07）。 */
 :is(.tree-node-row, .fv-item)[data-hidden-file="true"] :is(.tree-icon, .tree-label, .fv-thumb, .fv-name) { opacity: 0.55; }
-.fv-item.fv-link-drop {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-selection-bg) 55%, transparent), inset 0 0 0 1px var(--accent);
-}
 .fv-item.fv-manual-before::before,
 .fv-item.fv-manual-after::after {
   content: '';
@@ -1280,12 +1276,16 @@ html.gb-hide-dropbox-sync-marks .gb-dropbox-sync-icon { display: none !important
 }
 /* グリッドモード */
 .grid-layout .fv-item { padding: 3px; text-align: center; width: var(--fv-card-w, 120px); }
+/* 項目の多い高さ揃え・リスト: 見えている範囲の外のカードは、測った大きさ（contain-intrinsic-size）を保ったまま中身を描かない。
+   別のパネルに出す静止した控え（複製）では描く。 */
+.fv-item.fv-flow-parked:not(.gb-legacy-snapshot-host .fv-item) { content-visibility: hidden; }
 /* 項目の多いグリッド: 見えている範囲の外のカードは、中身の描画をブラウザーに省かせる。
    グリッドは全行の高さを揃えてある（--fv-grid-row-height）ので、省いてもカードの位置と全体の高さは変わらない。 */
 :is(#folder-grid, .gb-subpanel-folder-root).grid-layout.fv-many-items > .fv-item {
   content-visibility: auto;
   contain-intrinsic-size: var(--fv-card-w, 120px) var(--fv-grid-row-height, 164px);
 }
+:is(#folder-grid, .gb-subpanel-folder-root).grid-layout.fv-many-items > .fv-item.fv-measuring { content-visibility: visible; }
 .grid-layout .fv-thumb {
   width: 100%; display: flex; align-items: center; justify-content: center;
   overflow: hidden; border-radius: 4px; margin-bottom: 2px; background: var(--fv-panel-bg, var(--content-bg, var(--bg)));

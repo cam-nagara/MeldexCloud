@@ -746,17 +746,11 @@
     if (!storage?.SystemStorageKind?.VERSIONS || typeof resolver?.resolveTypedAdapterForProvider !== 'function') {
       throw new Error('シート履歴の管理領域を利用できません');
     }
-    const kind = storage.SystemStorageKind.VERSIONS;
-    const adapter = await resolver.resolveTypedAdapterForProvider(provider, kind);
-    const records = await adapter.listDocuments(kind);
-    const record = records.find(row => {
-      const payload = row?.payload || {};
-      return payload.object_type === 'folder'
-        && payload.original_relative_path === normalized
-        && payload.version_name === safeVersion
-        && !payload.deleted_at;
-    });
-    let meta = record?.payload;
+    // 版の持ち主はフォルダの版と同じ決め方で引く（識別番号で照合。場所だけで引くと、シートを移動した先で読めず、
+    // 元の場所に出来た別のシートから前のシートの版が読めてしまう）。
+    const found = await window.MeldexFolderVersionProviderOps.find(provider, normalized, safeVersion);
+    let meta = found.record?.payload;
+    const ownerUnverified = !!found.ownerUnverified;
     let legacyVersionDir = '';
     if (!meta) {
       legacyVersionDir = _joinPath(
@@ -799,6 +793,9 @@
     return { format: 'new-format-v1', db_type: dbType, files, timestamp: meta.created_at || meta.created || '',
       annotation_snapshot: meta.annotation_snapshot, current_annotation_snapshot: currentAnnotations,
       restore_revision: meta.annotation_snapshot ? await window.MeldexFolderVersionProviderOps.restoreRevision(provider, normalized, meta.files || []) : '',
+      // 持ち主を確かめられない版は、復元の確認に添える「今の内容との違い」も返す（その版を開いた時だけ読む）
+      ...(ownerUnverified ? { owner_unverified: true,
+        restore_preview: (await window.MeldexFolderVersionProviderOps.readForRestore(provider, normalized, safeVersion)).restore_preview || [] } : {}),
       annotation_revision: currentAnnotations ? 'fnv64:'+_fnvFileId(JSON.stringify(currentAnnotations)) : '' };
   }
 
@@ -988,6 +985,10 @@
 
   const SEARCH_TEXT_EXTS = new Set(['.md', '.json', '.mel-scenario', '.scriptnote.json', '.board.md', '.txt', '.csv']);
 
+  function _isPackagedNotePath(path) {
+    return /\.mnot$/i.test(String(path || '')) && !!window.MeldexDocumentPackage?.formatForPath?.(path);
+  }
+
   function _searchReplaceByteFormat(bytes, path) {
     const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
     const startsWith = signature => signature.every((value, index) => view[index] === value);
@@ -1014,6 +1015,14 @@
       bytes = new Uint8Array(await (await provider.downloadAsFile(path)).arrayBuffer());
     } else {
       throw new Error('安全な形式判定に必要なbyte読込へ対応していません');
+    }
+    if (_isPackagedNotePath(path)) {
+      // 標準の形式のノート（.mnot）は中の本文を検索・置換する。添付は書き戻しの時にそのまま返す。
+      const document = await window.MeldexDocumentPackage.decode(path, bytes, { hydrateImages: false });
+      return {
+        text: String(document.content ?? '').replace(/^\uFEFF/, ''), revision,
+        bytes: bytes.slice(), attachments: document.attachments,
+      };
     }
     const format = _searchReplaceByteFormat(bytes, path);
     if (format !== 'text') throw new Error(`${format}形式は通常の検索置換に対応していません`);
@@ -1160,7 +1169,7 @@
       // 行の目次（派生ファイル）も同じく、検索結果の「ページ」として拾わない。
       if (baseName === SHEET_CLOUD_INDEX_FILE) return;
       const lower = normalized.toLowerCase();
-      if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) return;
+      if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext)) && !_isPackagedNotePath(normalized)) return;
       if (lower.endsWith('.md')) {
         const store = await sheetStoreFor(_dirname(normalized));
         if (store?.rows?.[_sheetStoreFileName(normalized)]) {
@@ -1430,9 +1439,9 @@
     if (lower.endsWith('.mel-form') || lower.endsWith('.mel-board') || lower.endsWith('.mel-sheet') || lower.endsWith('.mel-timer')) {
       await _readVerifiedSearchReplaceText(provider, path);
     }
-    if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext))) throw new Error('この形式は通常の検索置換に対応していません');
+    if (![...SEARCH_TEXT_EXTS].some(ext => lower.endsWith(ext)) && !_isPackagedNotePath(path)) throw new Error('この形式は通常の検索置換に対応していません');
     await _requireUnlocked(provider, path, { action: 'replace' });
-    const { text: content, revision, bytes: originalBytes } = await _readVerifiedSearchReplaceText(provider, path);
+    const { text: content, revision, bytes: originalBytes, attachments: packagedAttachments } = await _readVerifiedSearchReplaceText(provider, path);
     if (!revision || typeof provider?.uploadBytesConditional !== 'function') {
       const error = new Error('厳密な競合検出に対応していないため検索置換を中止しました');
       error.status = 503;
@@ -1460,7 +1469,9 @@
     } else {
       next = _replaceStringValue(content, pattern, String(body?.replace ?? ''), state);
     }
-    const nextBytes = new TextEncoder().encode(next);
+    const nextBytes = packagedAttachments
+      ? (state.count > 0 ? await window.MeldexDocumentPackage.encode(path, next, packagedAttachments) : originalBytes)
+      : new TextEncoder().encode(next);
     if (state.count > 0) {
       _rejectProductionReservedLegacyPropertyObject(_dirname(path), _parseFrontmatter(next).frontmatter?.properties);
     }

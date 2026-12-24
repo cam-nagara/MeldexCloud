@@ -1,3 +1,5 @@
+      // Warm source parent listings when >=2 items come from the same parent folder.
+      if (typeof provider.listEntries === 'function' && provider._metaCache instanceof Map) {
         const missingSourceParents = new Map();
         for (const item of items) {
           const src = _normalizeFolderPath(item?.path || '');
@@ -896,5 +898,3 @@
             return {
               ok: true,
               new_path: effectiveDestPath,
-              new_name: movedEntryName(effectiveDestPath, source.kind),
-              file_id: _fnvFileId(effectiveDestPath),

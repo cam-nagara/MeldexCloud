@@ -1,3 +1,5 @@
+              if (!destTakenNames) return (await _moveConflictName(provider, destFolder, entryName, isFile)).path;
+              const split = _splitNameAndExt(entryName);
               const baseName = isFile ? split.stem : entryName;
               const ext = isFile ? split.ext : '';
               let candidateName = isFile ? (baseName + ext) : baseName;
@@ -896,5 +898,3 @@
             const value = await restoreOutlinerItem(provider, r.item);
             results[r.idx] = { ok: true, value, skipped: !!value.skipped };
           } catch (error) {
-            const detail = error?.code === 'RESTORE_CONFLICT'
-              ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }

@@ -106,6 +106,9 @@ function _sheetArchiveRenderArchives(archives) {
   const st = _sheetArchiveModalState;
   if (!st) return;
   st.archiveList.innerHTML = '';
+  // 中身を全部戻した後の空のアーカイブ（復元や取り消しで0件になったもの）は並べない。
+  // 並べると、同じ秒に作り直したアーカイブより上に出ることがあり、「復元」を押しても0件で何も戻らない。
+  archives = (archives || []).filter(archive => Number(archive?.count || 0) > 0);
   if (!archives.length) {
     const empty = document.createElement('div');
     empty.className = 'gb-section-desc';

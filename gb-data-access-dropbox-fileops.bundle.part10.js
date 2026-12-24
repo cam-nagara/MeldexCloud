@@ -1,3 +1,5 @@
+        let updatedContent = original;
+        if (needsPageHeadingCheck) {
           const heading = displayName || newName;
           // デスクトップ版（meldex_api_outliner の re.sub(r"^# .+", count=1)）と同じく、
           // ファイル先頭が見出しの時だけ書き換える。以前は m フラグで本文中の最初の
@@ -896,5 +898,3 @@
         takenByDestFolder.set(key, set);
         return set;
       };
-      // Warm source parent listings when >=2 items come from the same parent folder.
-      if (typeof provider.listEntries === 'function' && provider._metaCache instanceof Map) {

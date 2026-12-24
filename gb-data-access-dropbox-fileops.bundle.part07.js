@@ -626,6 +626,8 @@ async function _listFolderVersions(provider, folderPath) {
   window.MeldexFolderVersionProviderOps = Object.freeze({
     save: (provider, path, options) => _saveFolderVersion(provider, path, options || {}),
     read: (provider, path, version) => _readFolderVersion(provider, path, version),
+    readForRestore: (provider, path, version) => _readFolderVersion(provider, path, version, true),
+    find: (provider, path, version) => _findFolderVersionRecord(provider, path, version, false),
     restoreRevision: async (provider,path,files) => (await _folderRestoreBaseline(provider,path,files)).token,
   });
   async function _findDropboxConflictedCopies(provider, limit) {
@@ -896,5 +898,3 @@ async function _listFolderVersions(provider, folderPath) {
         throw new Error('制作管理の列定義へ競合コピーを適用できません');
       }
       const conflictEntry = await _resolveEntryHandle(provider, conflictPath);
-      if (!conflictEntry || conflictEntry.kind !== 'file') throw new Error(`競合コピーが見つかりません: ${conflictPath}`);
-      const originalEntry = await _resolveEntryHandle(provider, originalPath);

@@ -735,7 +735,7 @@ function _confirmUnverifiedFolderVersionOwner(meta) {
   const node = document.createElement('div');
   node.className = 'gb-version-owner-compare';
   const caption = document.createElement('div');
-  caption.textContent = '今のフォルダの内容との違い';
+  caption.textContent = '今の内容との違い（ファイルごと）';
   const list = document.createElement('pre');
   list.className = 'gb-version-owner-compare-lines';
   list.style.cssText = 'max-height:40vh;overflow:auto;white-space:pre-wrap;margin:8px 0 0;';
@@ -788,7 +788,12 @@ async function restoreVersion(path, versionName, type) {
     if (type === 'db') {
       const revisionState = await apiFetch('/version/read-db?path=' + encodeURIComponent(path)
         + '&version=' + encodeURIComponent(versionName));
-      await apiPost('/version/restore-db', { path, version: versionName, restore_revision: revisionState?.restore_revision || '', annotation_revision: revisionState?.annotation_revision || '' });
+      if (revisionState?.owner_unverified) {
+        hideLoading(loading);
+        if (!await _confirmUnverifiedFolderVersionOwner(revisionState)) return false;
+      }
+      await apiPost('/version/restore-db', { path, version: versionName, restore_revision: revisionState?.restore_revision || '', annotation_revision: revisionState?.annotation_revision || '',
+        ...(revisionState?.owner_unverified ? { confirm_unverified_owner: true } : {}) });
     } else {
       const revisionState = await apiFetch('/version/read?path=' + encodeURIComponent(path)
         + '&version=' + encodeURIComponent(versionName));

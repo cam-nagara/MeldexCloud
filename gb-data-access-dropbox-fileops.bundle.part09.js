@@ -1,3 +1,5 @@
+          destinationReady = Promise.all([lockScope, directory]);
+        }
         // Wait for the name reservation even on preflight error so finally can release it.
         const [nameResult, pendingResult, destinationResult] = await Promise.allSettled([
           _uniqueUploadName(provider, targetDir, fileName, reservations, { createOnly: strictDropboxCreate, priority }),
@@ -896,5 +898,3 @@
       if (needsPageHeadingCheck || needsDisplayTitleWrite) {
         if (!titleSnapshot) titleSnapshot = await _readFileSnapshot(provider, oldPath, source, { includeIdentity: true });
         const original = cachedTitleSourceText ?? await readTitleBody(titleSnapshot.bytes);
-        let updatedContent = original;
-        if (needsPageHeadingCheck) {
