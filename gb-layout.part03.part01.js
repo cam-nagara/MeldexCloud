@@ -408,6 +408,15 @@
     });
     return snap;
   }
+  // 並びの切り替え（スマホ向け⇔PC向け）の直前に呼ぶ。切り替えの印を付けた後でスクロール位置を読むと、
+  // 作り直す直前の画面をまるごと配置し直すことになる（300行のシナリオで約350ms。2026-12-24 実測）。
+  // 同じ処理の中の描画だけがこの控えを使い、次の処理からは従来どおりその場で読む。
+  let _heldScrollSnapshot = null;
+  function holdScrollSnapshotForModeSwitch() {
+    if (_heldScrollSnapshot || !_layoutEl) return;
+    _heldScrollSnapshot = _saveAllScrollPositions();
+    setTimeout(() => { _heldScrollSnapshot = null; }, 0);
+  }
   function _restoreAllScrollPositions(snap) {
     if (snap && snap.scroll instanceof Map && typeof _restoreViewportSnapshot === 'function') {
       _restoreViewportSnapshot(snap);
@@ -438,7 +447,9 @@
         && GBDockPopup.isOpen() && typeof GBDockPopup.close === 'function') {
       GBDockPopup.close();
     }
-    const scrollSnap = _saveAllScrollPositions();
+    const scrollSnap = _heldScrollSnapshot || _saveAllScrollPositions();
+    // この描画で今の並び（スマホ向け／PC向け）に合わせ終わる。大きさの変更の通知で同じ並びをもう一度組み直さない。
+    _wasMobileLayout = _isMobileLayout();
     if (_preRender) _preRender();
     // 全ペインkeep-alive（ビューワー残課題修正計画 2026-08-04「1」）。_renderPreservingActivePane()
     // が既にアクティブペインのcontentElを取り外し済みの場合はGBPaneKeepAlive.detachAll内で

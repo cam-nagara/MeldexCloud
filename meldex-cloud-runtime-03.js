@@ -29,7 +29,7 @@
     'gb-theme-manager.js': { file: 'gb-theme-manager.bundle.js', hash: 'c155d919ffa5', parts: { 'gb-theme-manager.bundle.part01.js': '9c027d3aed81', 'gb-theme-manager.bundle.part02.js': '61d54831e439', 'gb-theme-manager.bundle.part03.js': '6179dc2d75d8', 'gb-theme-manager.bundle.part04.js': 'b3dc0388db97' } },
     'gb-outliner.js': { file: 'gb-outliner.bundle.js', hash: '9db4fc5c4479', parts: { 'gb-outliner.bundle.part01.js': 'd5a1b800ae6f', 'gb-outliner.bundle.part02.js': '43fc117388b2', 'gb-outliner.bundle.part03.js': 'c16b22a48a9e', 'gb-outliner.bundle.part04.js': 'ef58e2dff7a4', 'gb-outliner.bundle.part05.js': '415e4e12c664', 'gb-outliner.bundle.part06.js': '2f85718c2b4d', 'gb-outliner.bundle.part07.js': '49091ca7bacd', 'gb-outliner.bundle.part08.js': '4a65cdafda3f', 'gb-outliner.bundle.part09.js': '0c0b768f2d8a', 'gb-outliner.bundle.part10.js': '6be42e2519c5' } },
     'gb-data-access-dropbox-fileops.js': { file: 'gb-data-access-dropbox-fileops.bundle.js', hash: '5f99cd4fab71', parts: { 'gb-data-access-dropbox-fileops.bundle.part01.js': 'b9b094d362e9', 'gb-data-access-dropbox-fileops.bundle.part02.js': '61223d451c30', 'gb-data-access-dropbox-fileops.bundle.part03.js': '09d37c010e35', 'gb-data-access-dropbox-fileops.bundle.part04.js': '7ad9be8b3bf6', 'gb-data-access-dropbox-fileops.bundle.part05.js': '784dc4043463', 'gb-data-access-dropbox-fileops.bundle.part06.js': '1f6aa0e50ce3', 'gb-data-access-dropbox-fileops.bundle.part07.js': '912a738bb8fe', 'gb-data-access-dropbox-fileops.bundle.part08.js': 'afa13f341be7', 'gb-data-access-dropbox-fileops.bundle.part09.js': 'a98c0946ab21', 'gb-data-access-dropbox-fileops.bundle.part10.js': '47fab8d802f7', 'gb-data-access-dropbox-fileops.bundle.part11.js': '657648718029', 'gb-data-access-dropbox-fileops.bundle.part12.js': '5fbfa59db61e', 'gb-data-access-dropbox-fileops.bundle.part13.js': '0a9e7ea43d6a', 'gb-data-access-dropbox-fileops.bundle.part14.js': '2ba06f8b69e0' } },
-    'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: 'b4ebc42b9f61', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': 'c3f38eb9d1b5', 'gb-cloud-mobile-editbar.bundle.part02.js': '980b062b37e9', 'gb-cloud-mobile-editbar.bundle.part03.js': '4e17784638a4' } },
+    'gb-cloud-mobile-editbar.js': { file: 'gb-cloud-mobile-editbar.bundle.js', hash: '915ba8e0bba9', parts: { 'gb-cloud-mobile-editbar.bundle.part01.js': 'c3f38eb9d1b5', 'gb-cloud-mobile-editbar.bundle.part02.js': '980b062b37e9', 'gb-cloud-mobile-editbar.bundle.part03.js': 'c05469084491' } },
   };
 
   function _resolveChunkUrl(currentScript, chunkName) {
@@ -1197,7 +1197,7 @@
 /* === gb-cloud-asset-loader.js === */
 ;
 (function(){
-const groups={"icons": ["meldex-cloud-feature-icons-01.js?v=92ffe74af959a5cd"], "scenario": ["meldex-cloud-feature-scenario-01.js?v=3e284a8ee5fde1c5", "meldex-cloud-scenario.css?v=41380215a7f7ce5e"], "capture": ["meldex-cloud-feature-capture-01.js?v=ec657d96b990c537"]}, pending=new Map();
+const groups={"icons": ["meldex-cloud-feature-icons-01.js?v=92ffe74af959a5cd"], "scenario": ["meldex-cloud-feature-scenario-01.js?v=612536deabc2b26c", "meldex-cloud-scenario.css?v=41380215a7f7ce5e"], "capture": ["meldex-cloud-feature-capture-01.js?v=ec657d96b990c537"]}, pending=new Map();
 window.MeldexCloudAssets={load(name){
  if(!groups[name])return Promise.resolve();
  if(pending.has(name))return pending.get(name);

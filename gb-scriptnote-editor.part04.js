@@ -752,12 +752,16 @@
     model.refreshRubyNodes({ doc: this.doc, host: root });
     const presentation = model.ensureDocument(this.doc);
     const isVertical = this.doc?.editor?.viewMode === 'vertical';
-    const spans = root.querySelectorAll('.sn2-text [data-ruby], .sn2-custom-text [data-ruby]');
+    // 長い縦書きでは、画面から遠い段はブラウザが配置を省いている。そこのルビを測ると全文の配置を強制するので、
+    // 近い段だけを配置し、遠い段は表示域に近づいた時に同じ計算で配置する。
+    const longTiers = !!(root.classList?.contains('sn2-long-tiers') || root.querySelector?.('.sn2-long-tiers') || root.closest?.('.sn2-long-tiers'));
+    const near = el => !longTiers || el.checkVisibility({contentVisibilityAuto: true});
+    const spans = [...root.querySelectorAll('.sn2-text [data-ruby], .sn2-custom-text [data-ruby]')].filter(near);
     if (!spans.length) { this._adjustTcyAlignment(root); return; }
     const z = typeof _getZoom === 'function' ? _getZoom() : 1;
     // 最初の字形測定より前に末尾文字の計測要素も置き、同じ配置計算で測る。
     const suffixCells = [...root.querySelectorAll('.sn2-text[data-after]:not(:empty)')]
-      .filter(cell => cell.querySelector('[data-ruby]'));
+      .filter(cell => cell.querySelector('[data-ruby]') && near(cell));
     const suffixProbes = this._prepareAfterTextRubyBoundaries(suffixCells);
     try {
       this._adjustTcyAlignment(root);

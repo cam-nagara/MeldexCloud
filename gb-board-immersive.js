@@ -333,7 +333,9 @@
 
   function updateGuide(instance) {
     if (!instance.guide) return;
-    instance.guide.hidden = hasPersistentContent(instance);
+    // 定期確認（0.35秒ごと）のたびに同じ値を書くと、画面の書き換えとして他の監視処理を起こし続ける。変わる時だけ書く。
+    const hide = hasPersistentContent(instance);
+    if (instance.guide.hidden !== hide) instance.guide.hidden = hide;
   }
 
   function activate(instance) {

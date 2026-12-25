@@ -2164,6 +2164,24 @@
     if (el && el.textContent !== text) el.textContent = text;
   }
 
+  // 並びの種類の印を body に付ける。body の印を変えると文書全体のスタイルを計算し直すので、
+  // 並びを切り替える時は画面の作り直しより前に呼び、作り直しの計算と1回にまとめる（2026-12-24 実測: 300行のシナリオで1回約300ms）。
+  function _syncBodyLayoutMode(sidebarOpen = _isSidebarOpen()) {
+    const layoutMode = _computeLayoutMode();
+    if (document.body) {
+      if (document.body.dataset.mnLayout !== layoutMode) document.body.dataset.mnLayout = layoutMode;
+      if (layoutMode === 'fold') {
+        const foldSplit = sidebarOpen
+          ? 'left-tree'
+          : (_rightOpen ? 'right-drawer' : (_activePanel === 'subpanel' ? 'right-subpanel' : 'none'));
+        if (document.body.dataset.mnFoldSplit !== foldSplit) document.body.dataset.mnFoldSplit = foldSplit;
+      } else if ('mnFoldSplit' in document.body.dataset) {
+        delete document.body.dataset.mnFoldSplit;
+      }
+    }
+    return layoutMode;
+  }
+
   function _syncAll() {
     const header = document.getElementById('mn-top-header');
     const nav = document.getElementById('mn-bottom-nav');
@@ -2218,18 +2236,7 @@
       (annBar && !annBar.hidden && getComputedStyle(annBar).display !== 'none')
       || (desktopAnnBar && desktopAnnBar.classList.contains('visible') && getComputedStyle(desktopAnnBar).display !== 'none')
     );
-    const layoutMode = _computeLayoutMode();
-    if (document.body) {
-      if (document.body.dataset.mnLayout !== layoutMode) document.body.dataset.mnLayout = layoutMode;
-      if (layoutMode === 'fold') {
-        const foldSplit = sidebarOpen
-          ? 'left-tree'
-          : (_rightOpen ? 'right-drawer' : (_activePanel === 'subpanel' ? 'right-subpanel' : 'none'));
-        if (document.body.dataset.mnFoldSplit !== foldSplit) document.body.dataset.mnFoldSplit = foldSplit;
-      } else if ('mnFoldSplit' in document.body.dataset) {
-        delete document.body.dataset.mnFoldSplit;
-      }
-    }
+    const layoutMode = _syncBodyLayoutMode(sidebarOpen);
     const rpChatEl = document.getElementById('rp-chat');
     if (rpChatEl && rpChatEl.closest('#mn-right-drawer')) {
       rpChatEl.style.setProperty('flex-direction', 'column', 'important');
@@ -2905,6 +2912,12 @@
     }
   }
 
+  // 同じ値なら書かない。class を書くと値が同じでも「変化」として監視に届き、同期→書き込み→同期が
+  // 約0.12秒ごとに止まらず繰り返されていた（スマホ向けの並びで、操作していない間も。2026-12-24 実測）。
+  function _setClassIfChanged(el, name, on) {
+    if (el.classList.contains(name) !== !!on) el.classList.toggle(name, !!on);
+  }
+
   function _updateToolbarScrollArrows(tb) {
     if (!tb) return;
     const leftBtn = tb.querySelector(':scope > .mn-tb-scroll-btn.left');
@@ -2912,8 +2925,8 @@
     if (!leftBtn || !rightBtn) return;
     const maxScroll = Math.max(0, tb.scrollWidth - tb.clientWidth);
     const hasOverflow = maxScroll > 6;
-    leftBtn.classList.toggle('visible', hasOverflow && tb.scrollLeft > 4);
-    rightBtn.classList.toggle('visible', hasOverflow && tb.scrollLeft < maxScroll - 4);
+    _setClassIfChanged(leftBtn, 'visible', hasOverflow && tb.scrollLeft > 4);
+    _setClassIfChanged(rightBtn, 'visible', hasOverflow && tb.scrollLeft < maxScroll - 4);
   }
 
   let _tbScrollSerial = 0;
@@ -3012,14 +3025,14 @@
     if (!upBtn || !downBtn) return;
     // Never show vertical arrows on horizontal bottom nav (portrait / fold)
     if (rail.id === 'mn-bottom-nav' && document.body?.dataset?.mnLayout !== 'landscape') {
-      upBtn.classList.remove('visible');
-      downBtn.classList.remove('visible');
+      _setClassIfChanged(upBtn, 'visible', false);
+      _setClassIfChanged(downBtn, 'visible', false);
       return;
     }
     const maxScroll = Math.max(0, rail.scrollHeight - rail.clientHeight);
     const hasOverflow = maxScroll > 6;
-    upBtn.classList.toggle('visible', hasOverflow && rail.scrollTop > 4);
-    downBtn.classList.toggle('visible', hasOverflow && rail.scrollTop < maxScroll - 4);
+    _setClassIfChanged(upBtn, 'visible', hasOverflow && rail.scrollTop > 4);
+    _setClassIfChanged(downBtn, 'visible', hasOverflow && rail.scrollTop < maxScroll - 4);
   }
 
   function _enhanceVerticalScrollRail(rail) {
@@ -3103,8 +3116,8 @@
     const allAppTbs = document.querySelectorAll('#app-toolbar');
     if (!isPivotVisible) {
       allAppTbs.forEach((tb) => {
-        tb.dataset.sheetToolbar = '0';
-        tb.classList.remove('visible');
+        if (tb.dataset.sheetToolbar !== '0') tb.dataset.sheetToolbar = '0';
+        _setClassIfChanged(tb, 'visible', false);
       });
       return;
     }
@@ -3116,8 +3129,8 @@
     if (!appTb) return;
     if (!appTb.contains(tbDb)) appTb.appendChild(tbDb);
     if (appTb.parentNode !== paneContent) paneContent.insertBefore(appTb, paneContent.firstChild);
-    appTb.dataset.sheetToolbar = '1';
-    appTb.classList.add('visible');
+    if (appTb.dataset.sheetToolbar !== '1') appTb.dataset.sheetToolbar = '1';
+    _setClassIfChanged(appTb, 'visible', true);
     if (tbDb.style.display === 'none' || !tbDb.style.display) {
       tbDb.style.display = 'flex';
     }
@@ -3153,6 +3166,7 @@
     if (active) {
       document.body.dataset.mobileNotionUi = '1';
       document.body.dataset.mnShowToolbar = '1';
+      _syncBodyLayoutMode();
       if (window.innerWidth > 768 && typeof GBLayout !== 'undefined' && typeof GBLayout.render === 'function' && document.querySelector('#gb-layout-root > .gb-split')) {
         try { GBLayout.render(); } catch {}
       }

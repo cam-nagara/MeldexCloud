@@ -492,28 +492,46 @@ function createValueElement(val, entityPath, propName, thumbSize, options = {}) 
   row.style.position = 'relative';
   _setupCellValueDrag(row, val, entityPath, propName);
 
-  // ホバー時の「...」メニューボタン
-  const moreBtn = document.createElement('button');
-  moreBtn.type = 'button';
-  moreBtn.className = 'cell-value-more';
-  moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);font-size:11px;background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('chevronDown', 12);
-  moreBtn.title = 'メニュー';
-  moreBtn.setAttribute('aria-label', '候補値のメニュー');
-  moreBtn.dataset.e2eId = _dbCellInteractiveE2eId(
-    'value-more',
-    entityPath,
-    propName,
-    val?.candidate_index ?? val?.value,
-  );
-  moreBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    row._openCandidateMenu(e);
-  });
+  // ホバー時の「...」メニューボタン。
+  // シートの表（options.lazyMore）では、隠れている間は作らない（1行に列の数だけあり、3万行のシートで
+  // 離れた位置へ移る時に作る要素の3分の1を占めていた）。載せた時・キーで選んだ時・中へフォーカスが入った時に、
+  // 同じ位置へ同じ中身のものを作る。表の外（トピックの項目・フォームなど）は今までどおり先に作る。
+  const buildMore = () => {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'cell-value-more';
+    moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);font-size:11px;background:var(--bg3);border:0;border-radius:3px;z-index:2;';
+    moreBtn.innerHTML = lucide('chevronDown', 12);
+    moreBtn.title = 'メニュー';
+    moreBtn.setAttribute('aria-label', '候補値のメニュー');
+    moreBtn.dataset.e2eId = _dbCellInteractiveE2eId(
+      'value-more',
+      entityPath,
+      propName,
+      val?.candidate_index ?? val?.value,
+    );
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      row._openCandidateMenu(e);
+    });
+    return moreBtn;
+  };
+  let moreBtn = null;
   row._openCandidateMenu = (event) => _showValueContextMenu(event, val, entityPath, propName);
-  row.appendChild(moreBtn);
-  row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
-  row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  if (options.lazyMore === true) {
+    row._dbEnsureMore = () => {
+      if (!moreBtn) {
+        moreBtn = buildMore();
+        row.insertBefore(moreBtn, row.firstChild);
+      }
+      return moreBtn;
+    };
+  } else {
+    moreBtn = buildMore();
+    row.appendChild(moreBtn);
+    row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
+    row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  }
 
   // 候補数や絞り込みモードにかかわらず、シートのON/OFFに従う。
   if (getStatusEnabled(dbPath)) {

@@ -1876,7 +1876,11 @@
       if (!stat && await this._reloadSourceRootLocation(relativePath)) {
         stat = await this.statPath(relativePath);
       }
-      if (!stat || stat.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${relativePath}`);
+      // 保存先が「その場所に何も無い」と答えた時だけ、本体版と同じ「見つからない」(404)として伝える。
+      // 状態コードが無いと Cloud では 501（処理できない）になり、まだ作っていないフォルダ（初回のチャット履歴など）を
+      // 開くたびにエラーが出ていた。通信・権限の失敗は statPath が元の失敗のまま投げるので、ここへは来ない。
+      if (!stat) throw Object.assign(new Error(`フォルダが見つかりません: ${relativePath}`), { status: 404 });
+      if (stat.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${relativePath}`);
       return stat;
     }
 

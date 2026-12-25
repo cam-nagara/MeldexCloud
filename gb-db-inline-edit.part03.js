@@ -1116,6 +1116,7 @@ function _dbKeepActiveCellAcrossVirtualRender(table, heldFocus) {
       }
       activeCell = cell;
       cell.classList.add('active-cell');
+      if (typeof _dbEnsureCellValueMoresIn === 'function') _dbEnsureCellValueMoresIn(cell);
       cell.dataset.dbActiveSeq = String(seq > 0 ? seq : ++dbActiveCellSeq);
       cell.tabIndex = 0;
       _scheduleDbCellBulkBarUpdate(table);
@@ -1182,6 +1183,8 @@ function setActiveCell(td, options = {}) {
   if (td) {
     _dbRestoreCellAddButtonsIfIdle(td);
     td.classList.add('active-cell');
+    // 選んだセルでは「…」が見える決まりなので、まだ作っていなければここで作る（そのセルの分だけ）。
+    if (typeof _dbEnsureCellValueMoresIn === 'function') _dbEnsureCellValueMoresIn(td);
     // 描き直しで入れ替わった同じセルへ選択を戻す時は、元の選択の通し番号を引き継ぐ。
     // 新しい番号にすると、保存の完了待ちの移動（Tab・Enter）が「利用者が別のセルを選んだ」と見なして止まる。
     const preservedSeq = Number(options.preserveSeq || reselectedSeq || 0);

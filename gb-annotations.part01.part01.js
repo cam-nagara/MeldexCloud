@@ -127,6 +127,14 @@ function _removeDetachedViewLockIcons() {
 function _disableAnnFloatingViewLockButton(reason) {
   const btn = document.getElementById('ann-view-lock-btn');
   if (!btn) return;
+  const title = reason || 'このビューは表示ロック対象外です';
+  // 定期確認（750ms ごと）のたびに同じ無効表示を作り直さない。対象外のビューを開いている間、
+  // 何もしていなくてもボタンの中身を書き直し続けていた。
+  if (btn.dataset.viewLockState === 'unsupported' && btn.disabled && btn.title === title
+      && !btn._viewLockClickHandler && typeof btn._viewLockUnsubscribe !== 'function'
+      && btn.classList.contains('vl-lock-icon-disabled') && !btn.classList.contains('vl-lock-icon-locked')
+      && btn.getAttribute('aria-disabled') === 'true' && btn.firstElementChild
+      && !btn.style.color && !btn.style.opacity && !_annViewLockBoundKey) return;
   if (btn._viewLockClickHandler) {
     btn.removeEventListener('click', btn._viewLockClickHandler);
     btn._viewLockClickHandler = null;
@@ -135,10 +143,19 @@ function _disableAnnFloatingViewLockButton(reason) {
     try { btn._viewLockUnsubscribe(); } catch (_) {}
     btn._viewLockUnsubscribe = null;
   }
+  // すでに同じ「対象外」の表示なら書き直さない。同じ値でも class を書くと変化として監視に届き、
+  // スマホ向けの並びの同期がこのボタンの書き直しを呼び、それがまた同期を呼ぶ繰り返しになっていた（2026-12-24 実測）。
+  if (btn.disabled && btn.dataset.viewLockState === 'unsupported' && btn.dataset.viewLockBound === '' && btn.title === title
+      && btn.getAttribute('aria-label') === title && btn.getAttribute('aria-pressed') === 'false'
+      && btn.getAttribute('aria-disabled') === 'true' && btn.classList.contains('vl-lock-icon-disabled')
+      && !btn.classList.contains('vl-lock-icon-locked') && !btn.style.color && !btn.style.opacity && btn.firstElementChild) {
+    _annViewLockBoundKey = '';
+    return;
+  }
   btn.disabled = true;
   btn.dataset.viewLockBound = '';
   btn.dataset.viewLockState = 'unsupported';
-  btn.title = reason || 'このビューは表示ロック対象外です';
+  btn.title = title;
   btn.setAttribute('aria-label', btn.title);
   btn.setAttribute('aria-pressed', 'false');
   btn.setAttribute('aria-disabled', 'true');

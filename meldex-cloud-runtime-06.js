@@ -19017,6 +19017,15 @@ const GBLayout = (() => {
     });
     return snap;
   }
+  // 並びの切り替え（スマホ向け⇔PC向け）の直前に呼ぶ。切り替えの印を付けた後でスクロール位置を読むと、
+  // 作り直す直前の画面をまるごと配置し直すことになる（300行のシナリオで約350ms。2026-12-24 実測）。
+  // 同じ処理の中の描画だけがこの控えを使い、次の処理からは従来どおりその場で読む。
+  let _heldScrollSnapshot = null;
+  function holdScrollSnapshotForModeSwitch() {
+    if (_heldScrollSnapshot || !_layoutEl) return;
+    _heldScrollSnapshot = _saveAllScrollPositions();
+    setTimeout(() => { _heldScrollSnapshot = null; }, 0);
+  }
   function _restoreAllScrollPositions(snap) {
     if (snap && snap.scroll instanceof Map && typeof _restoreViewportSnapshot === 'function') {
       _restoreViewportSnapshot(snap);
@@ -19047,7 +19056,9 @@ const GBLayout = (() => {
         && GBDockPopup.isOpen() && typeof GBDockPopup.close === 'function') {
       GBDockPopup.close();
     }
-    const scrollSnap = _saveAllScrollPositions();
+    const scrollSnap = _heldScrollSnapshot || _saveAllScrollPositions();
+    // この描画で今の並び（スマホ向け／PC向け）に合わせ終わる。大きさの変更の通知で同じ並びをもう一度組み直さない。
+    _wasMobileLayout = _isMobileLayout();
     if (_preRender) _preRender();
     // 全ペインkeep-alive（ビューワー残課題修正計画 2026-08-04「1」）。_renderPreservingActivePane()
     // が既にアクティブペインのcontentElを取り外し済みの場合はGBPaneKeepAlive.detachAll内で
@@ -20085,6 +20096,7 @@ const GBLayout = (() => {
     resetLayout,
     saveLayout,
     exportLayout,
+    holdScrollSnapshotForModeSwitch,
     captureLayoutSnapshot,
     restoreLayoutSnapshot,
     pushLayoutHistory,
@@ -58842,7 +58854,9 @@ function bdPlanHistoryRender(s) {
     return { old, next, items, removed, changed };
   };
   const cards = planList(bd.nodes, s.nodes), lines = planList(bd.connections, s.connections);
-  if (!cards || !lines || cards.changed.size + lines.changed.size > 6) return null;
+  // 差分で描くのは、変わるトピックが少ない時だけ。線は1本ずつ描き直せるので、線の多いトピックを
+  // 1枚戻す（消す）だけで全体を描き直さないよう、線の本数は別に数える。
+  if (!cards || !lines || cards.changed.size > 6 || lines.changed.size > 24) return null;
   // 自動スタイルの階層は変えない。親変更・子を持つカードの増減や内包の編集は全描画。
   if (bd.nodes.some(n => n.collapsed) || s.nodes.some(n => n.collapsed)) return null;
   const nested = n => n?.container || n?.contained;
@@ -58851,6 +58865,19 @@ function bdPlanHistoryRender(s) {
   // 1枚の独立トピックを枠に入れる／戻す場合。枠の中のDOMは親が生成する。
   // 多段の内包や既存のツリーの組み替えは全描画のままにする。
   const reparented = new Set(), containers = new Set();
+  // 枠の中だけで完結する変更（中のトピックの文字・位置・増減、枠そのものの移動）は、
+  // 枠を1つ描き直せば中のDOMも作り直される。枠の出入りや枠同士の組み替えは上の経路か全描画のまま。
+  const framed = new Set(), frameRoots = new Set();
+  const frameRootOf = id => {
+    let node = cards.next.get(id) || cards.old.get(id), guard = 0;
+    while (node?.contained && node.parent && guard++ < 64) node = cards.next.get(node.parent) || cards.old.get(node.parent);
+    return node && !node.contained ? node.id : null;
+  };
+  const frameRootOk = id => {
+    const before = cards.old.get(id), after = cards.next.get(id);
+    return !!before && !!after && !before.contained && !after.contained && !!before.container && !!after.container
+      && !reparented.has(id) && !containers.has(id);
+  };
   const leaf = id => !bd.nodes.some(n => n.parent === id) && !s.nodes.some(n => n.parent === id);
   for (const id of cards.changed) {
     const old = cards.old.get(id), next = cards.next.get(id);
@@ -58872,11 +58899,29 @@ function bdPlanHistoryRender(s) {
   for (const id of cards.changed) {
     const old = cards.old.get(id), next = cards.next.get(id);
     if (reparented.has(id) || containers.has(id)) continue;
-    if (touchesContainer(id)) return null;
+    if (touchesContainer(id)) {
+      const rootId = frameRootOf(id);
+      if (reparented.size || containers.size || !frameRootOk(rootId)) return null;
+      if (old && next && (old.parent !== next.parent || !!old.contained !== !!next.contained
+          || !!old.container !== !!next.container)) return null;
+      if ((!old || !next) && (rootId === id
+          || bd.nodes.some(n => n.parent === id) || s.nodes.some(n => n.parent === id))) return null;
+      frameRoots.add(rootId);
+      if (rootId !== id) {
+        framed.add(id);
+        parents.add(rootId);
+        continue;
+      }
+    }
     if (!old || !next) {
       if (bd.nodes.some(n => n.parent === id) || s.nodes.some(n => n.parent === id)) return null;
       const parent = (old || next).parent;
-      if (parent) parents.add(parent);
+      if (parent && touchesContainer(parent)) {
+        const rootId = frameRootOf(parent);
+        if (reparented.size || containers.size || !frameRootOk(rootId)) return null;
+        frameRoots.add(rootId);
+        parents.add(rootId);
+      } else if (parent) parents.add(parent);
       continue;
     }
     if (old.parent !== next.parent) return null;
@@ -58891,7 +58936,11 @@ function bdPlanHistoryRender(s) {
     if (JSON.stringify({ ...old, x: next.x, y: next.y }) === JSON.stringify(next)) moved.set(id, next);
     else if (JSON.stringify({ ...old, text: next.text, _rw: next._rw, _rh: next._rh }) !== JSON.stringify(next)) return null;
   }
-  const unsupported = id => touchesContainer(id) && !reparented.has(id) && !containers.has(id);
+  const inFrame = id => frameRoots.size > 0 && frameRoots.has(frameRootOf(id));
+  // 変わらない枠・枠の中のトピックは、線の端や選択の対象になっても描き直す必要がない（線と選択の表示は
+  // 今あるDOMを測って描く）。差分で扱えないのは、枠に関わるトピック自体が上のどの経路にも乗らずに変わる時だけ。
+  const unsupported = id => cards.changed.has(id) && touchesContainer(id)
+    && !reparented.has(id) && !containers.has(id) && !inFrame(id);
   for (const id of parents) if (!cards.old.has(id) || !cards.next.has(id) || unsupported(id)) return null;
   for (const id of [...current.selectedNodeIds, ...s.selectedNodeIds,
     ..._bdDirtyState.dirtyNodeIds, ..._bdDirtyState.dirtyMovedNodeIds]) if (unsupported(id)) return null;
@@ -58915,14 +58964,15 @@ function bdPlanHistoryRender(s) {
     // IDがある端は、古い座標が残っていても参照切れを見逃さない。
     if (c.from ? !cards.next.has(c.from) : !bdConnectionHasEndpoint(c, 'from')) return null;
     if (c.to ? !cards.next.has(c.to) : !bdConnectionHasEndpoint(c, 'to')) return null;
-    if (cards.changed.has(c.from) || cards.changed.has(c.to) || parents.has(c.from) || parents.has(c.to)) connIds.add(c.id);
+    if (cards.changed.has(c.from) || cards.changed.has(c.to) || parents.has(c.from) || parents.has(c.to)
+        || (c.from && inFrame(c.from)) || (c.to && inFrame(c.to))) connIds.add(c.id);
   }
   for (const id of connIds) {
     for (const c of [lines.old.get(id), lines.next.get(id)]) {
       if (c && (unsupported(c.from) || unsupported(c.to))) return null;
     }
   }
-  return { cards, lines, parents, reparented, moved, connIds, previousEndpointPairs, selected: current.selectedNodeIds, pan: pan ? current.camera : null };
+  return { cards, lines, parents, reparented, framed, moved, connIds, previousEndpointPairs, selected: current.selectedNodeIds, pan: pan ? current.camera : null };
 }
 
 // 追加・移動の直後に取り消したカードを、予約済みの描画が再度探して全描画へ戻らないようにする。
@@ -58950,6 +59000,8 @@ function bdRenderHistoryChanges(plan) {
   const replaced = new Set(parents);
   for (const id of cards.changed) {
     if (!cards.next.has(id) || (plan.reparented.has(id) && cards.next.get(id).contained)) continue;
+    // 枠の中のトピックは、枠（parents に入っている）を描き直す時に一緒に作り直される。
+    if (plan.framed?.has(id)) continue;
     if (moved.has(id)) {
       if (!bdUpdateNodePosition(cards.old.get(id))) return false;
     } else replaced.add(id);
@@ -79563,7 +79615,9 @@ function _sn2StopSep() {
 
   function updateGuide(instance) {
     if (!instance.guide) return;
-    instance.guide.hidden = hasPersistentContent(instance);
+    // 定期確認（0.35秒ごと）のたびに同じ値を書くと、画面の書き換えとして他の監視処理を起こし続ける。変わる時だけ書く。
+    const hide = hasPersistentContent(instance);
+    if (instance.guide.hidden !== hide) instance.guide.hidden = hide;
   }
 
   function activate(instance) {
@@ -83450,6 +83504,18 @@ class ScriptNoteComponent extends ToolComponent {
       this._syncTabStateFromScenario();
       this._syncEditorToggleButtons();
 
+      // 本文はここまでで画面に入っている。詳細欄・注釈のボタン・履歴への登録は本文の表示に要らないので、
+      // 本文を先に描かせてから行う（開く操作から内容が見えるまでを短くする。2026-12-24）。
+      // 描画が来ない時（ウィンドウが隠れている等）は待たずに進む。
+      const loadedEditor = this._editor, loadedDoc = loadedEditor.doc, dirtyAtPaint = loadedEditor._dirty;
+      if (!options.silent && typeof requestAnimationFrame === 'function'
+          && host.ownerDocument.visibilityState === 'visible') {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 120);
+          requestAnimationFrame(() => setTimeout(() => { clearTimeout(timer); resolve(); }, 0));
+        });
+        if (isStaleLoad() || this._editor !== loadedEditor || loadedEditor.doc !== loadedDoc) return false;
+      }
       // 読込開始時に手前だった面も、完了時には別のノートに替わり得る。
       // サブパネル内の操作先はレイアウトの activePane だけでは判別できない。
       const owner = window.GBEditorHost?.get?.();
@@ -83477,8 +83543,11 @@ class ScriptNoteComponent extends ToolComponent {
       // 含めないと未編集でも「編集」が履歴へ割り込み、ファイル複製の取り消しが
       // 元のシナリオまで保存し直してしまう。
       // 行ごとに分けた控えで置く（全文の文字列で置くと、最初の操作までの取り消しだけ全文の作り直しになる）。
-      this._editor._lastPushedSnap = typeof this._editor._takeHistorySnapshot === 'function'
-        ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
+      // 本文を先に描かせた間に利用者が編集を始めていたら、その編集を基準に含めない（取り消せなくなる）。
+      if (this._editor._dirty === dirtyAtPaint) {
+        this._editor._lastPushedSnap = typeof this._editor._takeHistorySnapshot === 'function'
+          ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
+      }
       // アノテートフローティング UI を再評価（targetPath を新ファイルに合わせ、ボタン表示を更新）
       // showView 経由ではコンポーネントタイプは早期 return するため、ここで明示的に呼ぶ
       if (foreground && typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.mountFloatingAnnotationUi === 'function') {
@@ -91848,6 +91917,7 @@ ${spEsc(actionText)}</pre>
     connectionRow.appendChild(disconnect);
     card.append(title, line1, line2, connectionRow);
     card.appendChild(_buildReferenceMovePolicyRow(card));
+    _appendDocumentIntegrityRow(card);
     _appendWorkspaceJoinSection(card, container);
     window.MeldexOfflineShell?.renderSettings?.(card);
 
@@ -91901,6 +91971,10 @@ ${spEsc(actionText)}</pre>
     });
     row.appendChild(connect);
     card.append(title, line1, line2, row);
+    // このカードには写せる共通ヘルプが無いので、点検の行のヘルプをここで作って渡す。
+    const integrityHelp = document.createElement('span');
+    integrityHelp.innerHTML = _cloudLinkHelp(DOCUMENT_INTEGRITY_HELP);
+    _appendDocumentIntegrityRow(card, integrityHelp.querySelector?.('.gb-field-help') || null);
     window.MeldexOfflineShell?.renderSettings?.(card);
     container.replaceChildren(card);
   }
@@ -92410,6 +92484,7 @@ ${spEsc(actionText)}</pre>
     }
     card.appendChild(row);
     if (status.connected) _appendReferenceMaintenanceRow(card);
+    _appendDocumentIntegrityRow(card);
   }
 
   function _desktopIdWarning(status) {
@@ -92642,6 +92717,249 @@ ${spEsc(actionText)}</pre>
     const text = e?.name === 'AbortError' ? '途中で中止しました' : prefix + _errorText(e);
     _setReferenceMaintenanceLine(line, text);
     if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+  }
+
+  /* ==============================
+     新しい保存形式の文書の点検（本体・Cloud版・端末内保存で共通の行）
+     一覧を出すだけで、何も書き換えない。本体は裏の処理、ブラウザは索引の実行部の点検を使う。
+     ============================== */
+
+  const DOCUMENT_INTEGRITY_HELP = '新しい保存形式のノート・ボードなどのうち、開けないものと、文書の識別番号が重複しているものを探して一覧にします。確認するだけで、ファイルは書き換えません。版・ごみ箱の中は見ません。Cloud版では対象のファイルを1件ずつ読むため、件数が多いと時間がかかります。';
+  const DOCUMENT_INTEGRITY_SHOWN = 50;
+  let _documentIntegrityLast = null;
+
+  const DOCUMENT_REWRAP_HELP = '文字のまま保存された文書を、本文はそのままで、開ける形に直します。直す前に、元のファイルの写しを保存先の「_Meldex修復前の写し」フォルダへ残します。';
+  const DOCUMENT_COPY_NOTE = '元のファイルの写しを残してから書き換えます。よろしいですか？';
+
+  // 修復は本体だけ（ブラウザ側は点検だけ）。
+  function _documentRewrapAvailable() {
+    return !_isCloudMode() && !_isBrowserMode();
+  }
+
+  function _documentRewrapTargets(result) {
+    return (result?.unreadable || []).filter((item) => item.cause === 'plain_text').map((item) => item.path);
+  }
+
+  function _rewrapAction(paths, label, identity) {
+    return {
+      label, identity, help: DOCUMENT_REWRAP_HELP, url: '/document-integrity/rewrap', body: { paths },
+      running: '文書を開ける形に直しています',
+      confirm: paths.length === 1
+        ? `「${paths[0]}」を開ける形に直します。${DOCUMENT_COPY_NOTE}`
+        : `文字のまま保存された文書${paths.length}件を開ける形に直します。${DOCUMENT_COPY_NOTE}`,
+    };
+  }
+
+  // 複製・別名保存で壊れた写し: 元の文書があればその複製で置き換える。無ければ本文の文字だけで作り直す。
+  // 添付が失われる操作と、写しの側の変更が失われる操作は、確認にそのことを出す。まとめての実行は用意しない。
+  function _recoverActions(item) {
+    const info = item.recover || {};
+    if (!info.extractable) return [];
+    const lost = Number(info.attachments) || 0;
+    const lostNote = lost ? `添付${lost}件は取り戻せません。` : '';
+    const textOnly = (label) => ({
+      label, identity: 'settings-document-integrity-recover-text', url: '/document-integrity/recover',
+      body: { path: item.path, mode: 'text', ...(info.original ? { original: info.original } : {}) },
+      running: '壊れた写しを直しています',
+      confirm: `「${item.path}」を、残っている本文の文字だけで作り直します。${lostNote}${DOCUMENT_COPY_NOTE}`,
+    });
+    if (!info.original) return [textOnly('本文だけ取り出す')];
+    const replace = {
+      label: '元の複製で置き換える', identity: 'settings-document-integrity-recover-original', url: '/document-integrity/recover',
+      body: { path: item.path, mode: 'original', original: info.original, ...(info.same_body ? {} : { accept_difference: true }) },
+      running: '壊れた写しを直しています',
+      confirm: `「${item.path}」を、元の文書「${info.original}」の複製で置き換えます（新しい番号を付けます）。`
+        + (info.same_body ? '' : '写しの側で変えた本文は、置き換えた文書には残りません。') + DOCUMENT_COPY_NOTE,
+    };
+    return info.same_body ? [replace] : [replace, textOnly('写しの本文を残す')];
+  }
+
+  // 番号の重複: 残す1件を利用者が選ぶ。作成の順を示す確かな記録が文書に無いので、既定は選ばない。
+  function _renumberActions(group) {
+    const paths = group.paths || [];
+    return paths.map((keep) => {
+      const others = paths.filter((path) => path !== keep);
+      return {
+        label: `「${keep}」の番号を残す`, identity: 'settings-document-integrity-renumber-keep', url: '/document-integrity/renumber',
+        body: { keep, paths: others }, running: '文書に新しい番号を付けています', duplicateId: group.document_id,
+        confirm: `「${keep}」の番号を残し、ほかの${others.length}件（${others.join('、')}）へ新しい番号を付けます。`
+          + `番号で指している参照は「${keep}」を指し続けます。${DOCUMENT_COPY_NOTE}`,
+      };
+    });
+  }
+
+  function _documentIntegrityRows(result) {
+    const rows = [];
+    for (const item of result?.unreadable || []) {
+      const info = item.recover || {};
+      const changed = item.cause === 'text_roundtrip' && info.original && !info.same_body ? '（複製の後で本文が変わっています）' : '';
+      rows.push({
+        kind: 'unreadable', text: `${item.path} — ${item.cause_label || '読み取れません'}${changed}`,
+        actions: item.cause === 'plain_text' ? [_rewrapAction([item.path], '開ける形に直す', 'settings-document-integrity-rewrap-one')]
+          : (item.cause === 'text_roundtrip' ? _recoverActions(item) : []),
+      });
+    }
+    for (const group of result?.duplicates || []) {
+      rows.push({ kind: 'duplicate', text: `番号が同じ: ${(group.paths || []).join(' ／ ')}`, actions: _renumberActions(group) });
+    }
+    return rows;
+  }
+
+  function _afterDocumentRepair(last, action, result) {
+    const done = new Set((result.repaired || []).map((item) => item.path));
+    const failed = (result.skipped || []).map((item) => `${item.path}: ${item.message}`);
+    const unreadable = (last.unreadable || []).filter((item) => !done.has(item.path));
+    // 番号の付け替え: 選んだ組の、付け替えられなかった文書だけを残す（1件になれば重複ではない）
+    const duplicates = (last.duplicates || []).map((group) => (group.document_id === action.duplicateId
+      ? { ...group, paths: (group.paths || []).filter((path) => !done.has(path)) } : group)).filter((group) => (group.paths || []).length > 1);
+    return {
+      ...last, unreadable, duplicates,
+      counts: { ...(last.counts || {}), unreadable: unreadable.length + Math.max(0, (Number(last.counts?.unreadable) || 0) - (last.unreadable || []).length),
+        duplicate_groups: duplicates.length + Math.max(0, (Number(last.counts?.duplicate_groups) || 0) - (last.duplicates || []).length) },
+      summary: String(result.summary || '') + (failed.length ? `。${failed.slice(0, 3).join('／')}` : ''),
+    };
+  }
+
+  async function _runDocumentRepair(action, line, list, buttons) {
+    const proceed = typeof cfConfirm === 'function' ? await cfConfirm(action.confirm, { okLabel: '直す' }) : await _confirmYesNo(action.confirm);
+    if (!proceed) return;
+    _setButtonsDisabled(buttons, true);
+    try {
+      const runner = typeof runBackgroundJob === 'function' ? runBackgroundJob : window.runBackgroundJob;
+      if (typeof runner !== 'function') throw new Error('この画面では裏の処理を使えません');
+      const result = await runner(action.url, action.body, { operationLabel: action.running, operationKind: 'document-integrity' }) || {};
+      if (result.ok === false) throw new Error(result.error || result.summary || '実行できませんでした');
+      _documentIntegrityLast = _afterDocumentRepair(_documentIntegrityLast || {}, action, result);
+      _renderDocumentIntegrityResult(line, list, _documentIntegrityLast);
+      if (typeof showStatus === 'function') showStatus(String(result.summary || ''), !(result.repaired || []).length);
+    } catch (e) {
+      const text = e?.name === 'AbortError' ? '途中で中止しました' : '文書を直せませんでした: ' + _errorText(e);
+      line.textContent = text;
+      if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+      _setButtonsDisabled(buttons, false);
+    }
+  }
+
+  function _renderDocumentIntegrityResult(line, list, result) {
+    const text = String(result?.summary || '');
+    line.textContent = text;
+    line.hidden = !text;
+    const rows = _documentIntegrityRows(result);
+    const total = (Number(result?.counts?.unreadable) || 0) + (Number(result?.counts?.duplicate_groups) || 0);
+    const canRepair = _documentRewrapAvailable();
+    const repairButtons = [];
+    const repairButton = (action) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gb-btn gb-btn-sm';
+      btn.textContent = action.label;
+      if (action.help) btn.title = action.help;
+      btn.dataset.e2eId = action.identity;
+      btn.addEventListener('click', () => _runDocumentRepair(action, line, list, repairButtons));
+      repairButtons.push(btn);
+      return btn;
+    };
+    const items = rows.slice(0, DOCUMENT_INTEGRITY_SHOWN).map((row) => {
+      const item = document.createElement('li');
+      item.dataset.kind = row.kind;
+      if (canRepair && row.actions.length) {
+        const label = document.createElement('span');
+        label.textContent = row.text + ' ';
+        item.append(label, ...row.actions.map(repairButton));
+      } else {
+        item.textContent = row.text;
+      }
+      return item;
+    });
+    const targets = canRepair ? _documentRewrapTargets(result) : [];
+    if (targets.length > 1) {
+      const all = document.createElement('li');
+      all.dataset.kind = 'rewrap-all';
+      all.appendChild(repairButton(_rewrapAction(targets, `文字のまま保存された${targets.length}件をまとめて直す`, 'settings-document-integrity-rewrap-all')));
+      items.unshift(all);
+    }
+    if (total > items.length - (targets.length > 1 ? 1 : 0)) {
+      const more = document.createElement('li');
+      more.dataset.kind = 'more';
+      more.textContent = `ほか${total - items.length + (targets.length > 1 ? 1 : 0)}件`;
+      items.push(more);
+    }
+    list.textContent = '';
+    items.forEach((item) => list.appendChild(item));
+    list.hidden = !items.length;
+  }
+
+  function _appendDocumentIntegrityRow(card, ownHelp = null) {
+    const row = document.createElement('div');
+    row.className = 'gb-field-row mscl-connection-actions';
+    row.dataset.e2eId = 'settings-document-integrity';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gb-btn gb-btn-sm';
+    btn.textContent = '文書を点検';
+    btn.dataset.e2eId = 'settings-document-integrity-check';
+    row.appendChild(btn);
+    const help = ownHelp || _cloneCardHelp(card, DOCUMENT_INTEGRITY_HELP, 'settings-document-integrity-help');
+    if (help) {
+      help.dataset.e2eId = 'settings-document-integrity-help';
+      row.appendChild(help);
+    }
+    const line = document.createElement('div');
+    line.className = 'gb-section-desc';
+    line.dataset.e2eId = 'settings-document-integrity-result';
+    line.setAttribute('role', 'status');
+    const list = document.createElement('ul');
+    list.className = 'gb-section-desc mscl-integrity-list';
+    list.dataset.e2eId = 'settings-document-integrity-list';
+    _renderDocumentIntegrityResult(line, list, _documentIntegrityLast);
+    btn.addEventListener('click', () => {
+      // ブラウザの点検の実行中は、同じボタンが「中止」になる（本体は処理パネルから中止する）。
+      if (btn.__msclAbort) return btn.__msclAbort.abort();
+      return _checkDocumentIntegrity(btn, line, list);
+    });
+    card.append(row, line, list);
+  }
+
+  async function _runDocumentIntegrityCheck(btn, line) {
+    if (_isCloudMode() || _isBrowserMode()) {
+      const check = window.MeldexPortableKnowledge?.checkDocumentIntegrity;
+      if (typeof check !== 'function') throw new Error('この画面では文書の点検を使えません');
+      const abort = new AbortController();
+      btn.__msclAbort = abort;
+      btn.disabled = false;
+      btn.textContent = '中止';
+      try {
+        return await check({
+          signal: abort.signal,
+          onProgress: ({ processed, total }) => { line.hidden = false; line.textContent = `確認中… ${processed} / ${total}`; },
+        });
+      } finally {
+        btn.__msclAbort = null;
+        btn.textContent = '文書を点検';
+      }
+    }
+    const runner = typeof runBackgroundJob === 'function' ? runBackgroundJob : window.runBackgroundJob;
+    if (typeof runner !== 'function') throw new Error('この画面では裏の処理を使えません');
+    return runner('/document-integrity/check', {}, { operationLabel: '文書を点検しています', operationKind: 'document-integrity' });
+  }
+
+  async function _checkDocumentIntegrity(btn, line, list) {
+    btn.disabled = true;
+    line.hidden = false;
+    line.textContent = '確認中…';
+    try {
+      const result = await _runDocumentIntegrityCheck(btn, line) || {};
+      if (result.ok === false) throw new Error(result.error || result.summary || '実行できませんでした');
+      _documentIntegrityLast = result;
+      _renderDocumentIntegrityResult(line, list, result);
+      if (typeof showStatus === 'function') showStatus(String(result.summary || ''));
+    } catch (e) {
+      const text = e?.name === 'AbortError' ? '途中で中止しました' : '文書を点検できませんでした: ' + _errorText(e);
+      line.textContent = text;
+      if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function _setButtonsDisabled(buttons, disabled) {
@@ -111296,7 +111614,12 @@ async function resetLayoutToDefault() {
 
   async function reloadCurrentOpenFile(event) {
     const editor = window.GBEditorHost?.get();
-    if (editor?.reload) return editor.reload();
+    if (editor?.reload) {
+      // 保存待ちの入力を先に保存してから読み直す。保存の前に読み直すと、画面は古い内容に戻るのに
+      // 保存だけは後から成功し、続けて入力すると保存済みの文字が古い画面の内容で上書きされて消えていた。
+      if (typeof editor.flush === 'function') { try { await editor.flush(); } catch {} }
+      return editor.reload();
+    }
     const current = _currentTarget(event);
     if (!event || !DB_VIEW_TYPES.has(current.tab?.type)) return _reloadCurrentOpenFile(event, current);
     const key = _tabPath(current.tab);
@@ -122808,11 +123131,49 @@ const MeldexAutoLink = (() => {
       }));
     } catch {}
     if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
-    MeldexDisplayLayers.scheduleIdle(() => {
+    _scheduleOpenFileReload();
+  }
+
+  // 辞書が変わったら、開いているファイルを読み直して自動リンクを当て直す。ただし入力中・変換中は待つ。
+  // 読み直しは画面をファイルの内容で置き換えるため、入力の途中で走ると、打ったばかりの文字と変換中の文字が
+  // 画面から消え、焦点も外れていた（辞書は、別の操作の3秒後の読み直しや本体の作り直しで、入力中にも変わる）。
+  // 入力を終えた後も、未保存の変更を先に保存してから読み直す。保存できない時（競合など）は読み直さない。
+  const OPEN_FILE_RELOAD_RETRY_MS = 900;
+  let _openFileReloadTimer = null;
+  let _composing = false;
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('compositionstart', () => { _composing = true; }, true);
+    document.addEventListener('compositionend', () => { _composing = false; }, true);
+  }
+  function _isUserEditing() {
+    if (_composing) return true;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!active) return false;
+    return !!active.isContentEditable || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT';
+  }
+  function _retryOpenFileReloadLater() {
+    if (_openFileReloadTimer) return;
+    _openFileReloadTimer = setTimeout(() => { _openFileReloadTimer = null; _runOpenFileReload(); }, OPEN_FILE_RELOAD_RETRY_MS);
+  }
+  function _runOpenFileReload() {
+    if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
+    if (_isUserEditing()) { _retryOpenFileReloadLater(); return; }
+    const reload = () => {
       try {
         if (typeof reloadCurrentOpenFile === 'function') reloadCurrentOpenFile();
       } catch {}
-    }, 1000);
+    };
+    const editor = typeof window !== 'undefined' ? window.GBEditorHost?.get?.() : null;
+    if (typeof editor?.flush !== 'function') { reload(); return; }
+    Promise.resolve().then(() => editor.flush()).then(saved => {
+      if (saved === false) return;  // 未保存の変更を保存できない（競合など）。画面を置き換えない。
+      if (_isUserEditing()) { _retryOpenFileReloadLater(); return; }
+      reload();
+    }).catch(() => {});
+  }
+  function _scheduleOpenFileReload() {
+    if (_openFileReloadTimer) return;  // 待っている読み直しが1つあれば足りる
+    MeldexDisplayLayers.scheduleIdle(_runOpenFileReload, 1000);
   }
 
   function _normalizeDictEntries(entries) {
@@ -122838,7 +123199,28 @@ const MeldexAutoLink = (() => {
     return signature;
   }
 
-  async function loadDict(workFolder) {
+  // 本体は大きな保存先で辞書の古い写しをすぐ返し、裏で作り直す（応答の refreshing）。作り直した辞書を
+  // 少し後で取りに行く。続けて3回まで（作り直しが長引いても読み直しを止める）。
+  const STALE_FOLLOW_UP_MS = 1500;
+  const STALE_FOLLOW_UP_MAX = 3;
+  let _staleFollowUps = 0;
+  let _staleTimer = null;
+  function _scheduleStaleFollowUp(workFolder, seq) {
+    if (_staleFollowUps >= STALE_FOLLOW_UP_MAX) return;
+    _staleFollowUps += 1;
+    _staleTimer = setTimeout(async () => {
+      _staleTimer = null;
+      if (seq !== _dictLoadSeq) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      await loadDict(workFolder, { staleFollowUp: true });
+    }, STALE_FOLLOW_UP_MS);
+  }
+
+  async function loadDict(workFolder, options) {
+    if (!options?.staleFollowUp) {
+      _staleFollowUps = 0;
+      if (_staleTimer) { clearTimeout(_staleTimer); _staleTimer = null; }
+    }
     const seq = ++_dictLoadSeq;
     const scope = _normalizeDictScope(workFolder);
     if (_isCloudLinkDictUnavailable()) {
@@ -122870,6 +123252,7 @@ const MeldexAutoLink = (() => {
         _dictScope = scope;
         _linkDict = next;
         if (changed) _notifyDictChanged(scope);
+        if (data?.refreshing === true) _scheduleStaleFollowUp(workFolder, seq);
       }
     } catch {
       // 一時的な取得失敗では既存辞書を保持する。同じ作業範囲の再読込失敗なら空にしない。
@@ -144089,6 +144472,14 @@ function _removeDetachedViewLockIcons() {
 function _disableAnnFloatingViewLockButton(reason) {
   const btn = document.getElementById('ann-view-lock-btn');
   if (!btn) return;
+  const title = reason || 'このビューは表示ロック対象外です';
+  // 定期確認（750ms ごと）のたびに同じ無効表示を作り直さない。対象外のビューを開いている間、
+  // 何もしていなくてもボタンの中身を書き直し続けていた。
+  if (btn.dataset.viewLockState === 'unsupported' && btn.disabled && btn.title === title
+      && !btn._viewLockClickHandler && typeof btn._viewLockUnsubscribe !== 'function'
+      && btn.classList.contains('vl-lock-icon-disabled') && !btn.classList.contains('vl-lock-icon-locked')
+      && btn.getAttribute('aria-disabled') === 'true' && btn.firstElementChild
+      && !btn.style.color && !btn.style.opacity && !_annViewLockBoundKey) return;
   if (btn._viewLockClickHandler) {
     btn.removeEventListener('click', btn._viewLockClickHandler);
     btn._viewLockClickHandler = null;
@@ -144097,10 +144488,19 @@ function _disableAnnFloatingViewLockButton(reason) {
     try { btn._viewLockUnsubscribe(); } catch (_) {}
     btn._viewLockUnsubscribe = null;
   }
+  // すでに同じ「対象外」の表示なら書き直さない。同じ値でも class を書くと変化として監視に届き、
+  // スマホ向けの並びの同期がこのボタンの書き直しを呼び、それがまた同期を呼ぶ繰り返しになっていた（2026-12-24 実測）。
+  if (btn.disabled && btn.dataset.viewLockState === 'unsupported' && btn.dataset.viewLockBound === '' && btn.title === title
+      && btn.getAttribute('aria-label') === title && btn.getAttribute('aria-pressed') === 'false'
+      && btn.getAttribute('aria-disabled') === 'true' && btn.classList.contains('vl-lock-icon-disabled')
+      && !btn.classList.contains('vl-lock-icon-locked') && !btn.style.color && !btn.style.opacity && btn.firstElementChild) {
+    _annViewLockBoundKey = '';
+    return;
+  }
   btn.disabled = true;
   btn.dataset.viewLockBound = '';
   btn.dataset.viewLockState = 'unsupported';
-  btn.title = reason || 'このビューは表示ロック対象外です';
+  btn.title = title;
   btn.setAttribute('aria-label', btn.title);
   btn.setAttribute('aria-pressed', 'false');
   btn.setAttribute('aria-disabled', 'true');
@@ -172398,7 +172798,8 @@ function hideBoardNoteTab() {
   function _updateViewportVars(detail) {
     const state = detail || _viewportState || {};
     const vv = window.visualViewport || null;
-    const bottom = vv
+    // 通知と一緒に届いた値（同じ式で、並びの印を付ける前に読んだもの）があればそれを使う。
+    const bottom = detail && typeof detail.visualBottomGap === 'number' ? detail.visualBottomGap : vv
       ? Math.max(0, Math.round((window.innerHeight || state.innerHeight || vv.height) - vv.height - (vv.offsetTop || 0)))
       : 0;
     const value = `${bottom}px`;
@@ -195089,6 +195490,7 @@ function _dbKeepActiveCellAcrossVirtualRender(table, heldFocus) {
       }
       activeCell = cell;
       cell.classList.add('active-cell');
+      if (typeof _dbEnsureCellValueMoresIn === 'function') _dbEnsureCellValueMoresIn(cell);
       cell.dataset.dbActiveSeq = String(seq > 0 ? seq : ++dbActiveCellSeq);
       cell.tabIndex = 0;
       _scheduleDbCellBulkBarUpdate(table);
@@ -195155,6 +195557,8 @@ function setActiveCell(td, options = {}) {
   if (td) {
     _dbRestoreCellAddButtonsIfIdle(td);
     td.classList.add('active-cell');
+    // 選んだセルでは「…」が見える決まりなので、まだ作っていなければここで作る（そのセルの分だけ）。
+    if (typeof _dbEnsureCellValueMoresIn === 'function') _dbEnsureCellValueMoresIn(td);
     // 描き直しで入れ替わった同じセルへ選択を戻す時は、元の選択の通し番号を引き継ぐ。
     // 新しい番号にすると、保存の完了待ちの移動（Tab・Enter）が「利用者が別のセルを選んだ」と見なして止まる。
     const preservedSeq = Number(options.preserveSeq || reselectedSeq || 0);
@@ -196667,8 +197071,47 @@ document.addEventListener('contextmenu', event => {
   event.stopPropagation();
 }, true);
 
+// 値の行（.cell-value）の「…」ボタンを返す。シートの表では隠れている間は作っていないので、無ければここで作る。
+function _dbEnsureCellValueMore(row) {
+  if (!row) return null;
+  if (typeof row._dbEnsureMore === 'function') return row._dbEnsureMore();
+  return row.querySelector?.(':scope > .cell-value-more') || null;
+}
+
+// セルの中の値の行すべてに「…」ボタンを用意する（キーでセルを選んだ時。そのセルの分だけ）。
+function _dbEnsureCellValueMoresIn(cell) {
+  cell?.querySelectorAll?.('.cell-value').forEach(row => { if (typeof row._dbEnsureMore === 'function') row._dbEnsureMore(); });
+}
+
+// シートの表の「…」を、載せた時・中へフォーカスが入った時に作る受け口（文書に1つ。行ごとには付けない）。
+// 表示の切り替えは、先に作る時（行ごとの mouseenter / mouseleave）と同じ。
+function _dbLazyCellValueMoreEvent(event) {
+  const target = event.target;
+  if (!target || target.nodeType !== 1) return;
+  // 行の先頭の部品の絵も、行に載せた時・行の中へフォーカスが入った時に入れる（gb-db-table.part02.js）。
+  if (event.type === 'mouseenter' && target.tagName === 'TR') { if (typeof target._dbFillRowIcons === 'function') target._dbFillRowIcons(); return; }
+  if (event.type === 'focusin') {
+    const tableRow = target.closest('tr');
+    if (typeof tableRow?._dbFillRowIcons === 'function') tableRow._dbFillRowIcons();
+    const row = target.closest('.cell-value');
+    if (row && typeof row._dbEnsureMore === 'function') row._dbEnsureMore();
+    return;
+  }
+  if (typeof target._dbEnsureMore !== 'function') return;
+  if (event.type === 'mouseenter') target._dbEnsureMore().style.display = '';
+  else {
+    const more = target.querySelector(':scope > .cell-value-more');
+    if (more) more.style.display = 'none';
+  }
+}
+if (!window.__dbLazyCellValueMoreBound) {
+  window.__dbLazyCellValueMoreBound = true;
+  for (const type of ['mouseenter', 'mouseleave', 'focusin']) document.addEventListener(type, _dbLazyCellValueMoreEvent, true);
+}
+
 function _dbOpenCandidateMenu(row) {
-  const more = row?.querySelector?.(':scope > .cell-value-more');
+  const more = typeof _dbEnsureCellValueMore === 'function'
+    ? _dbEnsureCellValueMore(row) : row?.querySelector?.(':scope > .cell-value-more');
   if (!more) return false;
   more.style.display = '';
   const rect = more.getBoundingClientRect();
@@ -198168,28 +198611,46 @@ function createValueElement(val, entityPath, propName, thumbSize, options = {}) 
   row.style.position = 'relative';
   _setupCellValueDrag(row, val, entityPath, propName);
 
-  // ホバー時の「...」メニューボタン
-  const moreBtn = document.createElement('button');
-  moreBtn.type = 'button';
-  moreBtn.className = 'cell-value-more';
-  moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);font-size:11px;background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('chevronDown', 12);
-  moreBtn.title = 'メニュー';
-  moreBtn.setAttribute('aria-label', '候補値のメニュー');
-  moreBtn.dataset.e2eId = _dbCellInteractiveE2eId(
-    'value-more',
-    entityPath,
-    propName,
-    val?.candidate_index ?? val?.value,
-  );
-  moreBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    row._openCandidateMenu(e);
-  });
+  // ホバー時の「...」メニューボタン。
+  // シートの表（options.lazyMore）では、隠れている間は作らない（1行に列の数だけあり、3万行のシートで
+  // 離れた位置へ移る時に作る要素の3分の1を占めていた）。載せた時・キーで選んだ時・中へフォーカスが入った時に、
+  // 同じ位置へ同じ中身のものを作る。表の外（トピックの項目・フォームなど）は今までどおり先に作る。
+  const buildMore = () => {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'cell-value-more';
+    moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);font-size:11px;background:var(--bg3);border:0;border-radius:3px;z-index:2;';
+    moreBtn.innerHTML = lucide('chevronDown', 12);
+    moreBtn.title = 'メニュー';
+    moreBtn.setAttribute('aria-label', '候補値のメニュー');
+    moreBtn.dataset.e2eId = _dbCellInteractiveE2eId(
+      'value-more',
+      entityPath,
+      propName,
+      val?.candidate_index ?? val?.value,
+    );
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      row._openCandidateMenu(e);
+    });
+    return moreBtn;
+  };
+  let moreBtn = null;
   row._openCandidateMenu = (event) => _showValueContextMenu(event, val, entityPath, propName);
-  row.appendChild(moreBtn);
-  row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
-  row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  if (options.lazyMore === true) {
+    row._dbEnsureMore = () => {
+      if (!moreBtn) {
+        moreBtn = buildMore();
+        row.insertBefore(moreBtn, row.firstChild);
+      }
+      return moreBtn;
+    };
+  } else {
+    moreBtn = buildMore();
+    row.appendChild(moreBtn);
+    row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
+    row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  }
 
   // 候補数や絞り込みモードにかかわらず、シートのON/OFFに従う。
   if (getStatusEnabled(dbPath)) {
@@ -200070,16 +200531,37 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
 
   // 共通「...」ホバーボタン（全型に削除等のコンテキストメニュー）
   row.style.position = 'relative';
-  const moreBtn = document.createElement('button');
-  moreBtn.type = 'button';
-  moreBtn.className = 'cell-value-more';
-  moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('chevronDown', 12);
-  moreBtn.title = 'メニュー';
-  moreBtn.setAttribute('aria-label', '候補値のメニュー');
-  moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
-    + '-' + String(val?.candidate_index ?? 0);
+  // シートの表（options.lazyMore）では、隠れている間は「…」を作らない（理由は gb-db-cell-ui.js の createValueElement を参照）。
+  // 表の外（トピックの項目・フォームなど）は今までどおり先に作る。
+  const buildMore = () => {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'cell-value-more';
+    moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);background:var(--bg3);border:0;border-radius:3px;z-index:2;';
+    moreBtn.innerHTML = lucide('chevronDown', 12);
+    moreBtn.title = 'メニュー';
+    moreBtn.setAttribute('aria-label', '候補値のメニュー');
+    moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
+      + '-' + String(val?.candidate_index ?? 0);
+    moreBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      row._openCandidateMenu(e);
+    });
+    return moreBtn;
+  };
+  let moreBtn = null;
+  // 後から作る時も、置く位置は先に作る時と同じ（状況の印があればその直後、無ければ行の先頭）。
+  const ensureMore = () => {
+    if (!moreBtn) {
+      moreBtn = buildMore();
+      const dot = row.querySelector(':scope > .status-dot');
+      row.insertBefore(moreBtn, dot ? dot.nextSibling : row.firstChild);
+    }
+    return moreBtn;
+  };
   row._openCandidateMenu = (e) => {
+    if (!moreBtn) ensureMore();
     const ownerForm = row.closest('.gb-form-app');
     const imageReturnFocus = () => {
       // Touch menus hide the hover button. A save can also replace the row.
@@ -200111,14 +200593,15 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       onManageImage: imageManager,
     } : {}) });
   };
-  moreBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    row._openCandidateMenu(e);
-  });
-  row.appendChild(moreBtn);
-  row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
-  row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  if (options.lazyMore === true) {
+    // 載せた時・選んだ時・中へフォーカスが入った時に、表の側の受け口（_dbLazyCellValueMoreEvent）が作る。
+    row._dbEnsureMore = ensureMore;
+  } else {
+    moreBtn = buildMore();
+    row.appendChild(moreBtn);
+    row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
+    row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  }
 
   const v = typeof _cellUiValueToString === 'function'
     ? _cellUiValueToString(val.value)
@@ -200348,7 +200831,11 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
             // 保存できたら、同じ値で残っていた未保存の記録を消す（数値の入力欄と同じ。M-014 不具合45）。
             window.MeldexSheetCellRecovery?.clear({ entryPath: entityPath, property: propName,
               candidateIndex: val.candidate_index, value: nv });
-            _dbUndoValue(propName + ': ' + oldDate + ' → ' + nv, val, oldDate, nv);
+            // フォームの回答で変えた日付は、文字やチェックと同じくフォームの履歴へ入れる（シート側の履歴へ入り、
+            // フォーム上の取り消しで戻せなかった。M-014 フォーム網羅で発見）。
+            _dbUndoValue(propName + ': ' + oldDate + ' → ' + nv, val, oldDate, nv, undefined, undefined, { dbPath, ctx: valueCtx,
+              historyScope: typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope,
+              onHistoryChanged: options.onHistoryChanged, valueProperty: propName });
             // Step 3: 部分更新化 (ソート対象列等のフォールバックは _tryRefreshPivotCellLocal 内で判定)
             if (ownsEditor()) _refreshAfterCellEdit(span, entityPath, propName);
           } catch (e) {
@@ -215625,6 +216112,25 @@ function _handleTbodyDragend(e) {
 
 // HTML5 DnDに依存せず、指・ペンで行メニューから並べ替える。
 // 保存、グループ、マニュアル順の制約は既存のdrag/drop処理を共用する。
+// 行の先頭の部品が、載せなくても見える画面か（スマホ・狭い幅。CSS の決まりと同じ条件）。
+let _dbRowIconsMedia = null;
+function _dbRowIconsAlwaysShown() {
+  if (!_dbRowIconsMedia && window.matchMedia) {
+    _dbRowIconsMedia = window.matchMedia('(pointer: coarse), (max-width: 640px)');
+    // 開いたまま幅が狭くなった時は、いま出ている行（数十行）にだけ絵を入れる。
+    _dbRowIconsMedia.addEventListener?.('change', event => {
+      if (!event.matches) return;
+      document.querySelectorAll('#pivot-table tbody tr, .pivot-table tbody tr').forEach(_dbFillRowIconsOf);
+    });
+  }
+  return !!_dbRowIconsMedia?.matches;
+}
+
+// 行の先頭の部品の絵を入れる（まだなら）。
+function _dbFillRowIconsOf(row) {
+  if (typeof row?._dbFillRowIcons === 'function') row._dbFillRowIcons();
+}
+
 function _dbBindTouchRowMenuDrag(menu) {
   let gesture = null;
   let suppressClickUntil = 0;
@@ -216340,7 +216846,7 @@ function _dbRenderAlignedRelationCell(rowRecord, relationProp, groups, slotCount
   const valueRow = document.createElement('div');
   valueRow.className = 'cell-value db-rollup-aligned-value-row';
   valueRow.style.cssText = 'display:flex;flex-direction:column;align-items:stretch;gap:1px;width:100%;';
-  const originalMore = [...cellValues.querySelectorAll(':scope > .cell-value > .cell-value-more')][0] || null;
+  const originalMore = _dbEnsureCellValueMore(cellValues.querySelector(':scope > .cell-value'));
   let proxyMore = null;
   if (originalMore) {
     valueRow._openCandidateMenu = event => originalMore.closest('.cell-value')?._openCandidateMenu?.(event);
@@ -216350,7 +216856,7 @@ function _dbRenderAlignedRelationCell(rowRecord, relationProp, groups, slotCount
     proxyMore.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const target = [...cellValues.querySelectorAll(':scope > .cell-value > .cell-value-more')][0];
+      const target = _dbEnsureCellValueMore(cellValues.querySelector(':scope > .cell-value'));
       target?.dispatchEvent(new MouseEvent('click', {
         bubbles: true, cancelable: true, view: window,
         clientX: event.clientX, clientY: event.clientY,
@@ -216618,13 +217124,13 @@ function renderEntityCell(entityName, propName, ctx, options) {
   else if (ptc && ptc.type === 'multi-source-relation') {
     const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true }));
   }
   // チャット型
   else if (ptc && ptc.type === 'chat') {
     const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true }));
   }
   // 画像型: 空セルでも D&D 用のプレースホルダを表示
   else if (ptc && ptc.type === 'image') {
@@ -216632,7 +217138,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
     const val = values.length > 0
       ? values[0]
       : { value: '', status: '採用', file: ep, property: propName, candidate_index: null };
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, imagePreviewCount: cellImageThumbCount }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true, imagePreviewCount: cellImageThumbCount }));
   }
   // チェックボックス型: 未設定セルも false として直接切り替え可能にする
   else if (ptc && ptc.type === 'checkbox') {
@@ -216641,7 +217147,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       ? values[0]
       : { value: 'false', status: '採用', file: ep, property: propName, candidate_index: null };
     colorValues = values.length > 0 ? values : [val];
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true }));
   }
   // 数式型: 数式が未入力のうちは空欄にする。
   else if (ptc && ptc.type === 'formula' && !ptc.formula) {
@@ -216680,8 +217186,8 @@ function renderEntityCell(entityName, propName, ctx, options) {
     }
     values.forEach(val => {
       container.appendChild(
-        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter })
-            : createValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter })
+        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true })
+            : createValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter, lazyMore: true })
       );
     });
 
@@ -216775,7 +217281,6 @@ function renderEntityRow(entityName, ctx, options) {
   dragHandle.dataset.e2eId = _dbE2eId(ctx, 'row-drag', entityName);
   dragHandle.setAttribute('role', 'button');
   dragHandle.setAttribute('aria-label', `トピックのメニュー: ${entityName}`);
-  dragHandle.innerHTML = lucide('gripVertical', 12);
   // クリック（ドラッグなし）で行メニューを行の直下へ開く。ドラッグ後は click が発生しない。
   dragHandle.addEventListener('click', (e) => {
     e.preventDefault();
@@ -216827,7 +217332,6 @@ function renderEntityRow(entityName, ctx, options) {
   openBtn.className = 'entity-row-open-btn';
   openBtn.title = '既定パネルで開く';
   openBtn.draggable = false;
-  openBtn.innerHTML = lucide('externalLink', 14);
   openBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   openBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   openBtn.addEventListener('dragstart', (e) => {
@@ -216862,7 +217366,6 @@ function renderEntityRow(entityName, ctx, options) {
     moreBtn.title = 'タップでメニュー / ドラッグで行を並べ替え';
     moreBtn.setAttribute('aria-description', moreBtn.title);
   }
-  moreBtn.innerHTML = lucide('list', 12);
   moreBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   moreBtn.addEventListener('dragstart', (e) => {
@@ -216875,6 +217378,16 @@ function renderEntityRow(entityName, ctx, options) {
     e.stopPropagation();
     if (typeof showDbCardContextMenu === 'function') showDbCardContextMenu(e, dbPath, entityName, undefined, { rowBatch: true });
   });
+  // 行の先頭の3つの部品（つまみ・開く・メニュー）の絵は、行に載せるか中へフォーカスが入るまで見えない
+  // （CSS で透明）。大きさは CSS で決まっていて絵が無くても変わらないので、絵（1行あたり約20要素）は
+  // 見える時に入れる（_dbFillRowIconsOf）。スマホ・狭い幅では常に見えるので、はじめから入れる。
+  tr._dbFillRowIcons = () => {
+    tr._dbFillRowIcons = null;
+    dragHandle.innerHTML = lucide('gripVertical', 12);
+    openBtn.innerHTML = lucide('externalLink', 14);
+    moreBtn.innerHTML = lucide('list', 12);
+  };
+  if (_dbRowIconsAlwaysShown()) tr._dbFillRowIcons();
   // 行の右端に出る操作ボタンが添付を覆わないよう、添付は名前の前に並べる。
   for (const attachment of Array.isArray(entityData?._entry_attachments) ? entityData._entry_attachments : []) {
     if (!attachment?.id || !attachment.path) continue;
@@ -238257,7 +238770,8 @@ async function _rollupTargetDisplayStrings(entityData, targetProp, targetPtc, ta
 async function _rollupBuildValuesResult(refs, targetData, targetDbPath, relationProp, targetProp, filterMode) {
   const names = refs.map(ref => ref.name);
   const targetNames = _rollupResolveEntityNames(names, targetData);
-  const targetPropTypes = getPropertyTypes(targetDbPath);
+  // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
+  const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
   const groups = [];
 
@@ -238281,6 +238795,24 @@ async function _rollupBuildValuesResult(refs, targetData, targetDbPath, relation
     });
   }
   return _rollupValuesResult(relationProp, targetDbPath, groups);
+}
+
+// 参照先シートの列の設定を返す。開いているシート（手元に集める列の設定がある）はそれを使い、通信しない。
+// 開いていない参照先は、手元の控えが編集した列だけで計算列と分からないため、保存先の設定を読む
+// （リレーションと同じ控えを使う。読めない時は手元の控えで続ける）。
+const _rollupTargetTypeLoads = new WeakMap();
+async function _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp) {
+  const local = _rollupTargetPropertyTypes(targetDbPath, targetData) || {};
+  if (!targetProp || Object.prototype.hasOwnProperty.call(local, targetProp) || typeof _getDbMetadataCached !== 'function') return local;
+  // 読み込んだ参照先のデータ1つにつき1回だけ読む（セルごとに設定を読み直さない・写しを作り直さない）。
+  const key = targetData && typeof targetData === 'object' ? targetData : null;
+  let load = key ? _rollupTargetTypeLoads.get(key) : null;
+  if (!load) {
+    load = Promise.resolve(_getDbMetadataCached(targetDbPath)).then(meta => meta?.property_types || null, () => null);
+    if (key) _rollupTargetTypeLoads.set(key, load);
+  }
+  const loaded = await load;
+  return loaded && Object.keys(loaded).length ? loaded : local;
 }
 
 /* --- ロールアップ計算 --- */
@@ -238336,7 +238868,8 @@ async function calcRollupValue(entityName, entitiesMap, rollupConfig, propTypes,
 
   if (subNames.length === 0) return '-';
 
-  const targetPropTypes = getPropertyTypes(targetDbPath);
+  // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
+  const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
 
   return calcAggregation(targetProp, subMap, subNames, aggregation, targetPtc, targetPropTypes, filterMode);
@@ -238374,7 +238907,8 @@ async function calcRollupColumn(entitiesMap, entityNames, rollupConfig, propType
     return results;
   }
 
-  const targetPropTypes = getPropertyTypes(targetDbPath);
+  // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
+  const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
 
   for (const en of entityNames) {
@@ -273333,12 +273867,80 @@ function _folderCardRect(el, grid, gridRect) {
 function _folderRevealCard(el) {
   if (el?._folderFlowParked) {
     el._folderFlowParked = false;
+    el._folderFlowProvisional = false;
     el.classList.remove('fv-flow-parked');
     el.style.removeProperty('contain-intrinsic-size');
   }
   if (!el?._folderParked) return;
   el._folderParked = false;
   el.classList.remove('fv-parked');
+}
+function _folderFlowBasisOf(grid) {
+  return [grid.classList.contains('hflow-layout') ? 'hflow' : grid.classList.contains('list-small-layout') ? 'list-small' : 'list',
+    grid.style.getPropertyValue('--fv-card-w'), grid.style.getPropertyValue('--fv-card-h'),
+    grid.style.getPropertyValue('--fv-list-grid-columns'), grid.clientWidth].join('|');
+}
+// リストで項目が多い時: 後からまとめて入れるカードを、入れる前から「中身を描かない」状態にしておく。
+// 入れた直後に全カードの中身の配置を計算すると、2,000項目で1回0.7秒以上止まる。
+// 大きさは、先に出ている行がすべて同じ大きさの時だけ、その大きさを仮に持たせる（揃っていなければ何もしない）。
+// 仮の大きさは _folderVerifyFlowCards が少しずつ実際に測って確かめ、違っていれば実際の大きさへ直す。
+function _folderStampStagedFlowCards(grid, staged) {
+  if (!grid?.classList.contains('list-layout') || !(grid.clientHeight > 0)) return;
+  const shown = Array.from(grid.querySelectorAll(':scope > .fv-item[data-path]'));
+  const fresh = Array.from(staged.children).filter(el => el.classList?.contains('fv-item') && el.dataset.path);
+  if (shown.length < 2 || shown.length + fresh.length <= FOLDER_PARK_MIN_ITEMS) return;
+  const first = shown[0].getBoundingClientRect();
+  if (!(first.width > 0 && first.height > 0)) return;
+  for (const el of shown) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width !== first.width || rect.height !== first.height) return;
+  }
+  const style = getComputedStyle(shown[0]);
+  const width = Math.max(0, first.width - (parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth)));
+  const height = Math.max(0, first.height - (parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)));
+  const size = width + 'px ' + height + 'px';
+  for (const el of fresh) {
+    el._folderFlowParked = true;
+    el._folderFlowProvisional = true;
+    el.style.setProperty('contain-intrinsic-size', size);
+    el.classList.add('fv-flow-parked');
+  }
+  grid._folderFlowParking = true;
+  grid._folderFlowBasis = _folderFlowBasisOf(grid);
+  grid._folderFlowProvisionalQueue = fresh;
+}
+// 仮の大きさを持たせたカードを、少しずつ実際に描いて測り、実際の大きさを持たせ直す。ドラッグ中は休む。
+function _folderVerifyFlowCards(grid) {
+  if (!grid || grid._folderFlowVerifyTimer || !grid._folderFlowProvisionalQueue?.length) return;
+  grid._folderFlowVerifyTimer = setTimeout(() => {
+    grid._folderFlowVerifyTimer = 0;
+    const queue = grid._folderFlowProvisionalQueue;
+    if (!queue?.length) return;
+    if (!grid.isConnected || !grid._folderFlowParking) { grid._folderFlowProvisionalQueue = null; return; }
+    if (_folderDragInProgress || !(grid.clientHeight > 0)) { _folderVerifyFlowCards(grid); return; }
+    const batch = [];
+    while (queue.length && batch.length < 16) {
+      const el = queue.pop();
+      if (el._folderFlowProvisional && el._folderFlowParked && el.parentElement === grid) batch.push(el);
+    }
+    for (const el of batch) el.classList.remove('fv-flow-parked');
+    const rects = batch.map(el => el.getBoundingClientRect());
+    let inset = null;
+    batch.forEach((el, index) => {
+      if (!inset) {
+        const style = getComputedStyle(el);
+        inset = {
+          x: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth),
+          y: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth),
+        };
+      }
+      el._folderFlowProvisional = false;
+      el.style.setProperty('contain-intrinsic-size', Math.max(0, rects[index].width - inset.x) + 'px ' + Math.max(0, rects[index].height - inset.y) + 'px');
+      el.classList.add('fv-flow-parked');
+    });
+    if (queue.length) _folderVerifyFlowCards(grid);
+    else grid._folderFlowParkWatch?.();
+  }, 40);
 }
 // 高さ揃え・リストで項目が多い時: 見えている範囲と前後1画面分の外のカードは、大きさを保ったまま中身だけ描かない。
 // 位置は流し込みで決まるので要素は外さず、測った大きさをそのカードの大きさとして持たせる（スタイルの fv-flow-parked）。
@@ -273354,11 +273956,10 @@ function _folderParkFlowCards(grid) {
   // 別の面が全画面になって高さが0の間は、今の状態を保つ。
   if (enabled && view <= 0) return;
   // カードの大きさの基準（拡大率・列の設定）が変わったら、持たせた大きさは古い。一度すべて戻して測り直す。
-  const basis = enabled ? [grid.classList.contains('hflow-layout') ? 'hflow' : grid.classList.contains('list-small-layout') ? 'list-small' : 'list',
-    grid.style.getPropertyValue('--fv-card-w'), grid.style.getPropertyValue('--fv-card-h'),
-    grid.style.getPropertyValue('--fv-list-grid-columns'), grid.clientWidth].join('|') : '';
+  const basis = enabled ? _folderFlowBasisOf(grid) : '';
   if (!enabled || grid._folderFlowBasis !== basis) {
     grid._folderFlowBasis = basis;
+    grid._folderFlowProvisionalQueue = null;
     for (const el of cards) _folderRevealCard(el);
     if (!enabled) return;
   }
@@ -273398,6 +273999,7 @@ function _folderParkFlowCards(grid) {
     grid.addEventListener('scroll', schedule, { passive: true });
     new ResizeObserver(schedule).observe(grid);
   }
+  _folderVerifyFlowCards(grid);
 }
 function _folderParkOffscreenCards(grid, items) {
   if (!grid) return;
@@ -274735,11 +275337,13 @@ function renderFolderGrid(opts) {
     _folderPreviewObserver.unobserve(thumb);
     _folderPreviewObserved.delete(thumb);
   }
-  container._folderGridRowsCleanup?.();
-  container._folderGridRowsCleanup = null;
   // 位置を保つ描き直しは、見えていた所までのカードを最初のひとまとまりで置き、同じ描画の中で位置を戻す。
   let keepScroll = resetScrollTop ? null : (renderOpts.restoreScroll || _folderScrollPosition(container));
   container.innerHTML = '';
+  // グリッドの片付け（画面外の描画を省く指定を外す）は、古いカードを消した後に行う。
+  // 先に外すと、消す直前の2,000枚をすべて描く配置計算が1回走る（約0.4秒）。
+  container._folderGridRowsCleanup?.();
+  container._folderGridRowsCleanup = null;
   if (resetScrollTop) container.scrollTop = 0;
   const layoutClass = FOLDER_LAYOUT_CLASSES[_folderLayout] || 'grid-layout';
   // レイアウトモードclassをまるごと差し替える（containerが#folder-gridの場合は
@@ -274946,6 +275550,7 @@ function renderFolderGrid(opts) {
       return;
     }
     if (stagedCards) {
+      _folderStampStagedFlowCards(container, stagedCards);
       container.appendChild(stagedCards);
       for (const thumb of stagedPreviews) _folderObservePreview(thumb);
       stagedPreviews.length = 0;
@@ -306945,7 +307550,7 @@ const GBPaneBridge = (() => {
       const tab = _findTabById(binding.tabId);
       if (tab && viewEl && _needsLegacySnapshot(binding.containerId, binding.tabId)) {
         _captureLegacySnapshotForTab(tab, binding.viewName, viewEl);
-      } else {
+      } else if (!_liveScrollHeldForModeSwitch) {
         _captureLiveScrollState(binding.containerId, viewEl);
       }
       if (binding.observer) binding.observer.disconnect();
@@ -306955,6 +307560,20 @@ const GBPaneBridge = (() => {
 
   // 単独のチャット／ツリー／フォルダは複製を作らないが、退避で内側のスクロールを失う。
   // 非表示にする前の実値を採取し、同じDOMを再表示する時にだけ戻す。
+  // 並びの切り替え（スマホ向け⇔PC向け）の直前に、表示中のツリー・フォルダ・チャットのスクロール位置を控える。
+  // 切り替えの印を付けた後で読むと、作り直す直前の画面をまるごと配置し直すことになる（約190ms。2026-12-24 実測）。
+  // 同じ処理の中の作り直しは、ここで控えた値をそのまま使う。
+  let _liveScrollHeldForModeSwitch = false;
+  function _holdLiveScrollStatesForModeSwitch() {
+    if (_liveScrollHeldForModeSwitch) return;
+    for (const binding of _legacyLiveBindings.values()) {
+      const viewEl = document.getElementById(binding.containerId);
+      if (viewEl && !_needsLegacySnapshot(binding.containerId, binding.tabId)) _captureLiveScrollState(binding.containerId, viewEl);
+    }
+    _liveScrollHeldForModeSwitch = true;
+    setTimeout(() => { _liveScrollHeldForModeSwitch = false; }, 0);
+  }
+
   function _captureLiveScrollState(containerId, viewEl) {
     const binding = _legacyLiveBindings.get(containerId);
     if (!['chat', 'outliner', 'folder'].includes(binding?.viewName) || !viewEl?.getClientRects().length) return;
@@ -311078,6 +311697,7 @@ const GBPaneBridge = (() => {
     isRightSidebarRestrictedTool: _isRightSidebarRestrictedTool,
     guardRightSidebarTool: _guardRightSidebarTool,
     // レイアウト初回マウントの完了を待つ。後続の他面操作と初回読込を混同しない。
+    holdLiveScrollStatesForModeSwitch: _holdLiveScrollStatesForModeSwitch,
     async whenSettled() {
       while (_legacyLoadJobs.size) await Promise.all([..._legacyLoadJobs.values()].map(job => job.promise));
     },

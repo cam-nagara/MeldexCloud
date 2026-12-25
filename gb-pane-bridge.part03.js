@@ -849,6 +849,7 @@
     isRightSidebarRestrictedTool: _isRightSidebarRestrictedTool,
     guardRightSidebarTool: _guardRightSidebarTool,
     // レイアウト初回マウントの完了を待つ。後続の他面操作と初回読込を混同しない。
+    holdLiveScrollStatesForModeSwitch: _holdLiveScrollStatesForModeSwitch,
     async whenSettled() {
       while (_legacyLoadJobs.size) await Promise.all([..._legacyLoadJobs.values()].map(job => job.promise));
     },

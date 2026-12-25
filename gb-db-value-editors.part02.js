@@ -383,16 +383,37 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
 
   // 共通「...」ホバーボタン（全型に削除等のコンテキストメニュー）
   row.style.position = 'relative';
-  const moreBtn = document.createElement('button');
-  moreBtn.type = 'button';
-  moreBtn.className = 'cell-value-more';
-  moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);background:var(--bg3);border:0;border-radius:3px;z-index:2;';
-  moreBtn.innerHTML = lucide('chevronDown', 12);
-  moreBtn.title = 'メニュー';
-  moreBtn.setAttribute('aria-label', '候補値のメニュー');
-  moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
-    + '-' + String(val?.candidate_index ?? 0);
+  // シートの表（options.lazyMore）では、隠れている間は「…」を作らない（理由は gb-db-cell-ui.js の createValueElement を参照）。
+  // 表の外（トピックの項目・フォームなど）は今までどおり先に作る。
+  const buildMore = () => {
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'cell-value-more';
+    moreBtn.style.cssText = 'position:absolute;right:2px;top:50%;transform:translateY(-50%);display:none;cursor:pointer;padding:0 2px;color:var(--fg2);background:var(--bg3);border:0;border-radius:3px;z-index:2;';
+    moreBtn.innerHTML = lucide('chevronDown', 12);
+    moreBtn.title = 'メニュー';
+    moreBtn.setAttribute('aria-label', '候補値のメニュー');
+    moreBtn.dataset.e2eId = _typedCellControlE2eId('value-more', entityPath, propName)
+      + '-' + String(val?.candidate_index ?? 0);
+    moreBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      row._openCandidateMenu(e);
+    });
+    return moreBtn;
+  };
+  let moreBtn = null;
+  // 後から作る時も、置く位置は先に作る時と同じ（状況の印があればその直後、無ければ行の先頭）。
+  const ensureMore = () => {
+    if (!moreBtn) {
+      moreBtn = buildMore();
+      const dot = row.querySelector(':scope > .status-dot');
+      row.insertBefore(moreBtn, dot ? dot.nextSibling : row.firstChild);
+    }
+    return moreBtn;
+  };
   row._openCandidateMenu = (e) => {
+    if (!moreBtn) ensureMore();
     const ownerForm = row.closest('.gb-form-app');
     const imageReturnFocus = () => {
       // Touch menus hide the hover button. A save can also replace the row.
@@ -424,14 +445,15 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
       onManageImage: imageManager,
     } : {}) });
   };
-  moreBtn.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    row._openCandidateMenu(e);
-  });
-  row.appendChild(moreBtn);
-  row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
-  row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  if (options.lazyMore === true) {
+    // 載せた時・選んだ時・中へフォーカスが入った時に、表の側の受け口（_dbLazyCellValueMoreEvent）が作る。
+    row._dbEnsureMore = ensureMore;
+  } else {
+    moreBtn = buildMore();
+    row.appendChild(moreBtn);
+    row.addEventListener('mouseenter', () => { moreBtn.style.display = ''; });
+    row.addEventListener('mouseleave', () => { moreBtn.style.display = 'none'; });
+  }
 
   const v = typeof _cellUiValueToString === 'function'
     ? _cellUiValueToString(val.value)
@@ -661,7 +683,11 @@ function createTypedValueElement(val, entityPath, propName, thumbSize, propTypeC
             // 保存できたら、同じ値で残っていた未保存の記録を消す（数値の入力欄と同じ。M-014 不具合45）。
             window.MeldexSheetCellRecovery?.clear({ entryPath: entityPath, property: propName,
               candidateIndex: val.candidate_index, value: nv });
-            _dbUndoValue(propName + ': ' + oldDate + ' → ' + nv, val, oldDate, nv);
+            // フォームの回答で変えた日付は、文字やチェックと同じくフォームの履歴へ入れる（シート側の履歴へ入り、
+            // フォーム上の取り消しで戻せなかった。M-014 フォーム網羅で発見）。
+            _dbUndoValue(propName + ': ' + oldDate + ' → ' + nv, val, oldDate, nv, undefined, undefined, { dbPath, ctx: valueCtx,
+              historyScope: typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope,
+              onHistoryChanged: options.onHistoryChanged, valueProperty: propName });
             // Step 3: 部分更新化 (ソート対象列等のフォールバックは _tryRefreshPivotCellLocal 内で判定)
             if (ownsEditor()) _refreshAfterCellEdit(span, entityPath, propName);
           } catch (e) {

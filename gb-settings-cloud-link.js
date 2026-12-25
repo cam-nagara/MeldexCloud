@@ -134,6 +134,7 @@
     connectionRow.appendChild(disconnect);
     card.append(title, line1, line2, connectionRow);
     card.appendChild(_buildReferenceMovePolicyRow(card));
+    _appendDocumentIntegrityRow(card);
     _appendWorkspaceJoinSection(card, container);
     window.MeldexOfflineShell?.renderSettings?.(card);
 
@@ -187,6 +188,10 @@
     });
     row.appendChild(connect);
     card.append(title, line1, line2, row);
+    // このカードには写せる共通ヘルプが無いので、点検の行のヘルプをここで作って渡す。
+    const integrityHelp = document.createElement('span');
+    integrityHelp.innerHTML = _cloudLinkHelp(DOCUMENT_INTEGRITY_HELP);
+    _appendDocumentIntegrityRow(card, integrityHelp.querySelector?.('.gb-field-help') || null);
     window.MeldexOfflineShell?.renderSettings?.(card);
     container.replaceChildren(card);
   }
@@ -696,6 +701,7 @@
     }
     card.appendChild(row);
     if (status.connected) _appendReferenceMaintenanceRow(card);
+    _appendDocumentIntegrityRow(card);
   }
 
   function _desktopIdWarning(status) {
@@ -928,6 +934,249 @@
     const text = e?.name === 'AbortError' ? '途中で中止しました' : prefix + _errorText(e);
     _setReferenceMaintenanceLine(line, text);
     if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+  }
+
+  /* ==============================
+     新しい保存形式の文書の点検（本体・Cloud版・端末内保存で共通の行）
+     一覧を出すだけで、何も書き換えない。本体は裏の処理、ブラウザは索引の実行部の点検を使う。
+     ============================== */
+
+  const DOCUMENT_INTEGRITY_HELP = '新しい保存形式のノート・ボードなどのうち、開けないものと、文書の識別番号が重複しているものを探して一覧にします。確認するだけで、ファイルは書き換えません。版・ごみ箱の中は見ません。Cloud版では対象のファイルを1件ずつ読むため、件数が多いと時間がかかります。';
+  const DOCUMENT_INTEGRITY_SHOWN = 50;
+  let _documentIntegrityLast = null;
+
+  const DOCUMENT_REWRAP_HELP = '文字のまま保存された文書を、本文はそのままで、開ける形に直します。直す前に、元のファイルの写しを保存先の「_Meldex修復前の写し」フォルダへ残します。';
+  const DOCUMENT_COPY_NOTE = '元のファイルの写しを残してから書き換えます。よろしいですか？';
+
+  // 修復は本体だけ（ブラウザ側は点検だけ）。
+  function _documentRewrapAvailable() {
+    return !_isCloudMode() && !_isBrowserMode();
+  }
+
+  function _documentRewrapTargets(result) {
+    return (result?.unreadable || []).filter((item) => item.cause === 'plain_text').map((item) => item.path);
+  }
+
+  function _rewrapAction(paths, label, identity) {
+    return {
+      label, identity, help: DOCUMENT_REWRAP_HELP, url: '/document-integrity/rewrap', body: { paths },
+      running: '文書を開ける形に直しています',
+      confirm: paths.length === 1
+        ? `「${paths[0]}」を開ける形に直します。${DOCUMENT_COPY_NOTE}`
+        : `文字のまま保存された文書${paths.length}件を開ける形に直します。${DOCUMENT_COPY_NOTE}`,
+    };
+  }
+
+  // 複製・別名保存で壊れた写し: 元の文書があればその複製で置き換える。無ければ本文の文字だけで作り直す。
+  // 添付が失われる操作と、写しの側の変更が失われる操作は、確認にそのことを出す。まとめての実行は用意しない。
+  function _recoverActions(item) {
+    const info = item.recover || {};
+    if (!info.extractable) return [];
+    const lost = Number(info.attachments) || 0;
+    const lostNote = lost ? `添付${lost}件は取り戻せません。` : '';
+    const textOnly = (label) => ({
+      label, identity: 'settings-document-integrity-recover-text', url: '/document-integrity/recover',
+      body: { path: item.path, mode: 'text', ...(info.original ? { original: info.original } : {}) },
+      running: '壊れた写しを直しています',
+      confirm: `「${item.path}」を、残っている本文の文字だけで作り直します。${lostNote}${DOCUMENT_COPY_NOTE}`,
+    });
+    if (!info.original) return [textOnly('本文だけ取り出す')];
+    const replace = {
+      label: '元の複製で置き換える', identity: 'settings-document-integrity-recover-original', url: '/document-integrity/recover',
+      body: { path: item.path, mode: 'original', original: info.original, ...(info.same_body ? {} : { accept_difference: true }) },
+      running: '壊れた写しを直しています',
+      confirm: `「${item.path}」を、元の文書「${info.original}」の複製で置き換えます（新しい番号を付けます）。`
+        + (info.same_body ? '' : '写しの側で変えた本文は、置き換えた文書には残りません。') + DOCUMENT_COPY_NOTE,
+    };
+    return info.same_body ? [replace] : [replace, textOnly('写しの本文を残す')];
+  }
+
+  // 番号の重複: 残す1件を利用者が選ぶ。作成の順を示す確かな記録が文書に無いので、既定は選ばない。
+  function _renumberActions(group) {
+    const paths = group.paths || [];
+    return paths.map((keep) => {
+      const others = paths.filter((path) => path !== keep);
+      return {
+        label: `「${keep}」の番号を残す`, identity: 'settings-document-integrity-renumber-keep', url: '/document-integrity/renumber',
+        body: { keep, paths: others }, running: '文書に新しい番号を付けています', duplicateId: group.document_id,
+        confirm: `「${keep}」の番号を残し、ほかの${others.length}件（${others.join('、')}）へ新しい番号を付けます。`
+          + `番号で指している参照は「${keep}」を指し続けます。${DOCUMENT_COPY_NOTE}`,
+      };
+    });
+  }
+
+  function _documentIntegrityRows(result) {
+    const rows = [];
+    for (const item of result?.unreadable || []) {
+      const info = item.recover || {};
+      const changed = item.cause === 'text_roundtrip' && info.original && !info.same_body ? '（複製の後で本文が変わっています）' : '';
+      rows.push({
+        kind: 'unreadable', text: `${item.path} — ${item.cause_label || '読み取れません'}${changed}`,
+        actions: item.cause === 'plain_text' ? [_rewrapAction([item.path], '開ける形に直す', 'settings-document-integrity-rewrap-one')]
+          : (item.cause === 'text_roundtrip' ? _recoverActions(item) : []),
+      });
+    }
+    for (const group of result?.duplicates || []) {
+      rows.push({ kind: 'duplicate', text: `番号が同じ: ${(group.paths || []).join(' ／ ')}`, actions: _renumberActions(group) });
+    }
+    return rows;
+  }
+
+  function _afterDocumentRepair(last, action, result) {
+    const done = new Set((result.repaired || []).map((item) => item.path));
+    const failed = (result.skipped || []).map((item) => `${item.path}: ${item.message}`);
+    const unreadable = (last.unreadable || []).filter((item) => !done.has(item.path));
+    // 番号の付け替え: 選んだ組の、付け替えられなかった文書だけを残す（1件になれば重複ではない）
+    const duplicates = (last.duplicates || []).map((group) => (group.document_id === action.duplicateId
+      ? { ...group, paths: (group.paths || []).filter((path) => !done.has(path)) } : group)).filter((group) => (group.paths || []).length > 1);
+    return {
+      ...last, unreadable, duplicates,
+      counts: { ...(last.counts || {}), unreadable: unreadable.length + Math.max(0, (Number(last.counts?.unreadable) || 0) - (last.unreadable || []).length),
+        duplicate_groups: duplicates.length + Math.max(0, (Number(last.counts?.duplicate_groups) || 0) - (last.duplicates || []).length) },
+      summary: String(result.summary || '') + (failed.length ? `。${failed.slice(0, 3).join('／')}` : ''),
+    };
+  }
+
+  async function _runDocumentRepair(action, line, list, buttons) {
+    const proceed = typeof cfConfirm === 'function' ? await cfConfirm(action.confirm, { okLabel: '直す' }) : await _confirmYesNo(action.confirm);
+    if (!proceed) return;
+    _setButtonsDisabled(buttons, true);
+    try {
+      const runner = typeof runBackgroundJob === 'function' ? runBackgroundJob : window.runBackgroundJob;
+      if (typeof runner !== 'function') throw new Error('この画面では裏の処理を使えません');
+      const result = await runner(action.url, action.body, { operationLabel: action.running, operationKind: 'document-integrity' }) || {};
+      if (result.ok === false) throw new Error(result.error || result.summary || '実行できませんでした');
+      _documentIntegrityLast = _afterDocumentRepair(_documentIntegrityLast || {}, action, result);
+      _renderDocumentIntegrityResult(line, list, _documentIntegrityLast);
+      if (typeof showStatus === 'function') showStatus(String(result.summary || ''), !(result.repaired || []).length);
+    } catch (e) {
+      const text = e?.name === 'AbortError' ? '途中で中止しました' : '文書を直せませんでした: ' + _errorText(e);
+      line.textContent = text;
+      if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+      _setButtonsDisabled(buttons, false);
+    }
+  }
+
+  function _renderDocumentIntegrityResult(line, list, result) {
+    const text = String(result?.summary || '');
+    line.textContent = text;
+    line.hidden = !text;
+    const rows = _documentIntegrityRows(result);
+    const total = (Number(result?.counts?.unreadable) || 0) + (Number(result?.counts?.duplicate_groups) || 0);
+    const canRepair = _documentRewrapAvailable();
+    const repairButtons = [];
+    const repairButton = (action) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'gb-btn gb-btn-sm';
+      btn.textContent = action.label;
+      if (action.help) btn.title = action.help;
+      btn.dataset.e2eId = action.identity;
+      btn.addEventListener('click', () => _runDocumentRepair(action, line, list, repairButtons));
+      repairButtons.push(btn);
+      return btn;
+    };
+    const items = rows.slice(0, DOCUMENT_INTEGRITY_SHOWN).map((row) => {
+      const item = document.createElement('li');
+      item.dataset.kind = row.kind;
+      if (canRepair && row.actions.length) {
+        const label = document.createElement('span');
+        label.textContent = row.text + ' ';
+        item.append(label, ...row.actions.map(repairButton));
+      } else {
+        item.textContent = row.text;
+      }
+      return item;
+    });
+    const targets = canRepair ? _documentRewrapTargets(result) : [];
+    if (targets.length > 1) {
+      const all = document.createElement('li');
+      all.dataset.kind = 'rewrap-all';
+      all.appendChild(repairButton(_rewrapAction(targets, `文字のまま保存された${targets.length}件をまとめて直す`, 'settings-document-integrity-rewrap-all')));
+      items.unshift(all);
+    }
+    if (total > items.length - (targets.length > 1 ? 1 : 0)) {
+      const more = document.createElement('li');
+      more.dataset.kind = 'more';
+      more.textContent = `ほか${total - items.length + (targets.length > 1 ? 1 : 0)}件`;
+      items.push(more);
+    }
+    list.textContent = '';
+    items.forEach((item) => list.appendChild(item));
+    list.hidden = !items.length;
+  }
+
+  function _appendDocumentIntegrityRow(card, ownHelp = null) {
+    const row = document.createElement('div');
+    row.className = 'gb-field-row mscl-connection-actions';
+    row.dataset.e2eId = 'settings-document-integrity';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'gb-btn gb-btn-sm';
+    btn.textContent = '文書を点検';
+    btn.dataset.e2eId = 'settings-document-integrity-check';
+    row.appendChild(btn);
+    const help = ownHelp || _cloneCardHelp(card, DOCUMENT_INTEGRITY_HELP, 'settings-document-integrity-help');
+    if (help) {
+      help.dataset.e2eId = 'settings-document-integrity-help';
+      row.appendChild(help);
+    }
+    const line = document.createElement('div');
+    line.className = 'gb-section-desc';
+    line.dataset.e2eId = 'settings-document-integrity-result';
+    line.setAttribute('role', 'status');
+    const list = document.createElement('ul');
+    list.className = 'gb-section-desc mscl-integrity-list';
+    list.dataset.e2eId = 'settings-document-integrity-list';
+    _renderDocumentIntegrityResult(line, list, _documentIntegrityLast);
+    btn.addEventListener('click', () => {
+      // ブラウザの点検の実行中は、同じボタンが「中止」になる（本体は処理パネルから中止する）。
+      if (btn.__msclAbort) return btn.__msclAbort.abort();
+      return _checkDocumentIntegrity(btn, line, list);
+    });
+    card.append(row, line, list);
+  }
+
+  async function _runDocumentIntegrityCheck(btn, line) {
+    if (_isCloudMode() || _isBrowserMode()) {
+      const check = window.MeldexPortableKnowledge?.checkDocumentIntegrity;
+      if (typeof check !== 'function') throw new Error('この画面では文書の点検を使えません');
+      const abort = new AbortController();
+      btn.__msclAbort = abort;
+      btn.disabled = false;
+      btn.textContent = '中止';
+      try {
+        return await check({
+          signal: abort.signal,
+          onProgress: ({ processed, total }) => { line.hidden = false; line.textContent = `確認中… ${processed} / ${total}`; },
+        });
+      } finally {
+        btn.__msclAbort = null;
+        btn.textContent = '文書を点検';
+      }
+    }
+    const runner = typeof runBackgroundJob === 'function' ? runBackgroundJob : window.runBackgroundJob;
+    if (typeof runner !== 'function') throw new Error('この画面では裏の処理を使えません');
+    return runner('/document-integrity/check', {}, { operationLabel: '文書を点検しています', operationKind: 'document-integrity' });
+  }
+
+  async function _checkDocumentIntegrity(btn, line, list) {
+    btn.disabled = true;
+    line.hidden = false;
+    line.textContent = '確認中…';
+    try {
+      const result = await _runDocumentIntegrityCheck(btn, line) || {};
+      if (result.ok === false) throw new Error(result.error || result.summary || '実行できませんでした');
+      _documentIntegrityLast = result;
+      _renderDocumentIntegrityResult(line, list, result);
+      if (typeof showStatus === 'function') showStatus(String(result.summary || ''));
+    } catch (e) {
+      const text = e?.name === 'AbortError' ? '途中で中止しました' : '文書を点検できませんでした: ' + _errorText(e);
+      line.textContent = text;
+      if (typeof showStatus === 'function') showStatus(text, e?.name !== 'AbortError');
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   function _setButtonsDisabled(buttons, disabled) {

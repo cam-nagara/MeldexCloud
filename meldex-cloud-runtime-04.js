@@ -7595,7 +7595,11 @@
       if (!stat && await this._reloadSourceRootLocation(relativePath)) {
         stat = await this.statPath(relativePath);
       }
-      if (!stat || stat.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${relativePath}`);
+      // 保存先が「その場所に何も無い」と答えた時だけ、本体版と同じ「見つからない」(404)として伝える。
+      // 状態コードが無いと Cloud では 501（処理できない）になり、まだ作っていないフォルダ（初回のチャット履歴など）を
+      // 開くたびにエラーが出ていた。通信・権限の失敗は statPath が元の失敗のまま投げるので、ここへは来ない。
+      if (!stat) throw Object.assign(new Error(`フォルダが見つかりません: ${relativePath}`), { status: 404 });
+      if (stat.kind !== 'directory') throw new Error(`フォルダが見つかりません: ${relativePath}`);
       return stat;
     }
 
@@ -70379,6 +70383,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     return !!active?.matches?.('input, textarea, [contenteditable="true"]');
   }
 
+  let _switchingViewportMode = false;
+  let _layoutRenderCount = 0;
+
   function _setDatasetFlag(name, enabled) {
     if (!document.body) return;
     if (enabled) {
@@ -70872,6 +70879,8 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
   }
 
   function _syncPaneSafeTopBars() {
+    // 並びの切り替えの途中では測らない。作り直す前の画面をまるごと配置し直すことになる。切り替えの最後に1回そろえる。
+    if (_switchingViewportMode) return;
     const tabBars = Array.from(document.querySelectorAll('#gb-layout-root .gb-pane-tabs'));
     const mobile = shouldUseSidebarDrawer();
     // PCでは上端補正を外すだけ。タブ追加直後に visualViewport を読むと
@@ -71241,6 +71250,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     _layoutHookInstalled = true;
     const originalRender = GBLayout.render;
     GBLayout.render = function () {
+      _layoutRenderCount++;
       const result = originalRender.apply(this, arguments);
       _ensurePaneTreeBackButtons();
       if (!_sanitizingLayout) setTimeout(sanitizeLayoutForMobile, 0);
@@ -71289,6 +71299,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const keyboardGap = visualViewport
       ? Math.max(0, Math.round(innerHeight - visibleHeight - offsetTop))
       : 0;
+    // 編集バーの下端の位置（キーボードぶん）。並びの印を付ける前に読んでおき、通知と一緒に渡す。
+    // 印を付けた後で読むと、その場で文書全体のスタイルを計算し直すことになる。
+    const visualBottomGap = visualViewport
+      ? Math.max(0, Math.round((window.innerHeight || innerHeight || visualViewport.height) - visualViewport.height - (visualViewport.offsetTop || 0)))
+      : 0;
     document.documentElement.style.setProperty('--cloud-visual-vh', `${visibleHeight}px`);
     document.documentElement.style.setProperty('--cloud-visual-offset-top', `${offsetTop}px`);
 
@@ -71297,11 +71312,28 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const mobile = (dropboxMode || localMobileMode) && _isMobileViewport() && !_isSingleWindow();
     const browserLocalMode = !!window.MeldexRuntimeAdapter?.isBrowserMode?.();
     const editingUiEnabled = isMobileEditingUiEnabled();
+    // スマホ向け⇔PC向けの並びが切り替わる回だけ、画面の作り直しと配置の読み取りを1回ずつにまとめる。
+    // 以前は切り替えのたびに作り直しが2〜3回、画面全体の配置が3〜4回走り、ウィンドウの枠の動きが約1秒止まっていた
+    // （300行のシナリオ。2026-12-24 実測）。
+    const switching = (document.body.dataset.cloudMobile === '1') !== mobile && typeof GBLayout !== 'undefined' && !!GBLayout.root;
+    const rendersBefore = _layoutRenderCount;
+    let collapsedForSwitch = null;
+    if (switching) {
+      GBLayout.holdScrollSnapshotForModeSwitch?.();
+      if (typeof GBPaneBridge !== 'undefined') GBPaneBridge.holdLiveScrollStatesForModeSwitch?.();
+      _switchingViewportMode = true;
+    }
+    try {
     _setDatasetFlag('cloudMobile', mobile);
     _setDatasetFlag('cloudMobileEditingUi', editingUiEnabled);
     _setDatasetFlag('mobileUi', mobile);
     _setDatasetFlag('mobileUiLocal', mobile && (localMobileMode || browserLocalMode));
     _setDatasetFlag('mobileEditingUi', editingUiEnabled);
+    if (switching && mobile && !_sanitizingLayout) {
+      // フォルダツリーの列は、この後の作り直しより前にたたんでおく（たたんだ後でもう一度作り直さない）。
+      const result = _collapseOutlinerColumns();
+      if (result.changed && !result.nextActivePaneId) collapsedForSwitch = result;
+    }
     _ensurePaneTreeBackButtons();
     const keyboardOpen = mobile && (
       visualViewport
@@ -71317,6 +71349,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       offsetTop,
       innerHeight,
       keyboardGap,
+      visualBottomGap,
       singleWindow: _isSingleWindow(),
       dropboxMode,
       browserLocalMode,
@@ -71324,10 +71357,18 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     };
     window.MeldexCloudMobileState = detail;
     document.dispatchEvent(new CustomEvent('meldex-cloud-mobile-viewport', { detail }));
-    if (mobile) _scheduleLayoutSanitize();
-    else {
+    if (mobile) {
+      if (collapsedForSwitch && _layoutRenderCount === rendersBefore) GBLayout.render?.();
+      _scheduleLayoutSanitize();
+    } else {
       closeSidebarDrawer({ reason: 'viewport-disabled' });
       _restoreMobileCollapsedColumns();
+    }
+    } finally {
+      if (switching) {
+        _switchingViewportMode = false;
+        _syncPaneSafeTopBars();
+      }
     }
   }
 

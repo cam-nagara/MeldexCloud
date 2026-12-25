@@ -333,11 +333,49 @@ const MeldexAutoLink = (() => {
       }));
     } catch {}
     if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
-    MeldexDisplayLayers.scheduleIdle(() => {
+    _scheduleOpenFileReload();
+  }
+
+  // 辞書が変わったら、開いているファイルを読み直して自動リンクを当て直す。ただし入力中・変換中は待つ。
+  // 読み直しは画面をファイルの内容で置き換えるため、入力の途中で走ると、打ったばかりの文字と変換中の文字が
+  // 画面から消え、焦点も外れていた（辞書は、別の操作の3秒後の読み直しや本体の作り直しで、入力中にも変わる）。
+  // 入力を終えた後も、未保存の変更を先に保存してから読み直す。保存できない時（競合など）は読み直さない。
+  const OPEN_FILE_RELOAD_RETRY_MS = 900;
+  let _openFileReloadTimer = null;
+  let _composing = false;
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('compositionstart', () => { _composing = true; }, true);
+    document.addEventListener('compositionend', () => { _composing = false; }, true);
+  }
+  function _isUserEditing() {
+    if (_composing) return true;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!active) return false;
+    return !!active.isContentEditable || active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT';
+  }
+  function _retryOpenFileReloadLater() {
+    if (_openFileReloadTimer) return;
+    _openFileReloadTimer = setTimeout(() => { _openFileReloadTimer = null; _runOpenFileReload(); }, OPEN_FILE_RELOAD_RETRY_MS);
+  }
+  function _runOpenFileReload() {
+    if (!MeldexDisplayLayers.isEnabled('autoLinks') && !MeldexDisplayLayers.isEnabled('autoRuby')) return;
+    if (_isUserEditing()) { _retryOpenFileReloadLater(); return; }
+    const reload = () => {
       try {
         if (typeof reloadCurrentOpenFile === 'function') reloadCurrentOpenFile();
       } catch {}
-    }, 1000);
+    };
+    const editor = typeof window !== 'undefined' ? window.GBEditorHost?.get?.() : null;
+    if (typeof editor?.flush !== 'function') { reload(); return; }
+    Promise.resolve().then(() => editor.flush()).then(saved => {
+      if (saved === false) return;  // 未保存の変更を保存できない（競合など）。画面を置き換えない。
+      if (_isUserEditing()) { _retryOpenFileReloadLater(); return; }
+      reload();
+    }).catch(() => {});
+  }
+  function _scheduleOpenFileReload() {
+    if (_openFileReloadTimer) return;  // 待っている読み直しが1つあれば足りる
+    MeldexDisplayLayers.scheduleIdle(_runOpenFileReload, 1000);
   }
 
   function _normalizeDictEntries(entries) {
@@ -363,7 +401,28 @@ const MeldexAutoLink = (() => {
     return signature;
   }
 
-  async function loadDict(workFolder) {
+  // 本体は大きな保存先で辞書の古い写しをすぐ返し、裏で作り直す（応答の refreshing）。作り直した辞書を
+  // 少し後で取りに行く。続けて3回まで（作り直しが長引いても読み直しを止める）。
+  const STALE_FOLLOW_UP_MS = 1500;
+  const STALE_FOLLOW_UP_MAX = 3;
+  let _staleFollowUps = 0;
+  let _staleTimer = null;
+  function _scheduleStaleFollowUp(workFolder, seq) {
+    if (_staleFollowUps >= STALE_FOLLOW_UP_MAX) return;
+    _staleFollowUps += 1;
+    _staleTimer = setTimeout(async () => {
+      _staleTimer = null;
+      if (seq !== _dictLoadSeq) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      await loadDict(workFolder, { staleFollowUp: true });
+    }, STALE_FOLLOW_UP_MS);
+  }
+
+  async function loadDict(workFolder, options) {
+    if (!options?.staleFollowUp) {
+      _staleFollowUps = 0;
+      if (_staleTimer) { clearTimeout(_staleTimer); _staleTimer = null; }
+    }
     const seq = ++_dictLoadSeq;
     const scope = _normalizeDictScope(workFolder);
     if (_isCloudLinkDictUnavailable()) {
@@ -395,6 +454,7 @@ const MeldexAutoLink = (() => {
         _dictScope = scope;
         _linkDict = next;
         if (changed) _notifyDictChanged(scope);
+        if (data?.refreshing === true) _scheduleStaleFollowUp(workFolder, seq);
       }
     } catch {
       // 一時的な取得失敗では既存辞書を保持する。同じ作業範囲の再読込失敗なら空にしない。

@@ -1100,8 +1100,47 @@ document.addEventListener('contextmenu', event => {
   event.stopPropagation();
 }, true);
 
+// 値の行（.cell-value）の「…」ボタンを返す。シートの表では隠れている間は作っていないので、無ければここで作る。
+function _dbEnsureCellValueMore(row) {
+  if (!row) return null;
+  if (typeof row._dbEnsureMore === 'function') return row._dbEnsureMore();
+  return row.querySelector?.(':scope > .cell-value-more') || null;
+}
+
+// セルの中の値の行すべてに「…」ボタンを用意する（キーでセルを選んだ時。そのセルの分だけ）。
+function _dbEnsureCellValueMoresIn(cell) {
+  cell?.querySelectorAll?.('.cell-value').forEach(row => { if (typeof row._dbEnsureMore === 'function') row._dbEnsureMore(); });
+}
+
+// シートの表の「…」を、載せた時・中へフォーカスが入った時に作る受け口（文書に1つ。行ごとには付けない）。
+// 表示の切り替えは、先に作る時（行ごとの mouseenter / mouseleave）と同じ。
+function _dbLazyCellValueMoreEvent(event) {
+  const target = event.target;
+  if (!target || target.nodeType !== 1) return;
+  // 行の先頭の部品の絵も、行に載せた時・行の中へフォーカスが入った時に入れる（gb-db-table.part02.js）。
+  if (event.type === 'mouseenter' && target.tagName === 'TR') { if (typeof target._dbFillRowIcons === 'function') target._dbFillRowIcons(); return; }
+  if (event.type === 'focusin') {
+    const tableRow = target.closest('tr');
+    if (typeof tableRow?._dbFillRowIcons === 'function') tableRow._dbFillRowIcons();
+    const row = target.closest('.cell-value');
+    if (row && typeof row._dbEnsureMore === 'function') row._dbEnsureMore();
+    return;
+  }
+  if (typeof target._dbEnsureMore !== 'function') return;
+  if (event.type === 'mouseenter') target._dbEnsureMore().style.display = '';
+  else {
+    const more = target.querySelector(':scope > .cell-value-more');
+    if (more) more.style.display = 'none';
+  }
+}
+if (!window.__dbLazyCellValueMoreBound) {
+  window.__dbLazyCellValueMoreBound = true;
+  for (const type of ['mouseenter', 'mouseleave', 'focusin']) document.addEventListener(type, _dbLazyCellValueMoreEvent, true);
+}
+
 function _dbOpenCandidateMenu(row) {
-  const more = row?.querySelector?.(':scope > .cell-value-more');
+  const more = typeof _dbEnsureCellValueMore === 'function'
+    ? _dbEnsureCellValueMore(row) : row?.querySelector?.(':scope > .cell-value-more');
   if (!more) return false;
   more.style.display = '';
   const rect = more.getBoundingClientRect();

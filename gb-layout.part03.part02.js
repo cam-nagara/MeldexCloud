@@ -255,6 +255,7 @@
     resetLayout,
     saveLayout,
     exportLayout,
+    holdScrollSnapshotForModeSwitch,
     captureLayoutSnapshot,
     restoreLayoutSnapshot,
     pushLayoutHistory,

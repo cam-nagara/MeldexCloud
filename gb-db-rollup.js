@@ -198,7 +198,8 @@ async function _rollupTargetDisplayStrings(entityData, targetProp, targetPtc, ta
 async function _rollupBuildValuesResult(refs, targetData, targetDbPath, relationProp, targetProp, filterMode) {
   const names = refs.map(ref => ref.name);
   const targetNames = _rollupResolveEntityNames(names, targetData);
-  const targetPropTypes = getPropertyTypes(targetDbPath);
+  // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
+  const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
   const groups = [];
 
@@ -222,6 +223,24 @@ async function _rollupBuildValuesResult(refs, targetData, targetDbPath, relation
     });
   }
   return _rollupValuesResult(relationProp, targetDbPath, groups);
+}
+
+// 参照先シートの列の設定を返す。開いているシート（手元に集める列の設定がある）はそれを使い、通信しない。
+// 開いていない参照先は、手元の控えが編集した列だけで計算列と分からないため、保存先の設定を読む
+// （リレーションと同じ控えを使う。読めない時は手元の控えで続ける）。
+const _rollupTargetTypeLoads = new WeakMap();
+async function _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp) {
+  const local = _rollupTargetPropertyTypes(targetDbPath, targetData) || {};
+  if (!targetProp || Object.prototype.hasOwnProperty.call(local, targetProp) || typeof _getDbMetadataCached !== 'function') return local;
+  // 読み込んだ参照先のデータ1つにつき1回だけ読む（セルごとに設定を読み直さない・写しを作り直さない）。
+  const key = targetData && typeof targetData === 'object' ? targetData : null;
+  let load = key ? _rollupTargetTypeLoads.get(key) : null;
+  if (!load) {
+    load = Promise.resolve(_getDbMetadataCached(targetDbPath)).then(meta => meta?.property_types || null, () => null);
+    if (key) _rollupTargetTypeLoads.set(key, load);
+  }
+  const loaded = await load;
+  return loaded && Object.keys(loaded).length ? loaded : local;
 }
 
 /* --- ロールアップ計算 --- */
@@ -277,7 +296,8 @@ async function calcRollupValue(entityName, entitiesMap, rollupConfig, propTypes,
 
   if (subNames.length === 0) return '-';
 
-  const targetPropTypes = getPropertyTypes(targetDbPath);
+  // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
+  const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
 
   return calcAggregation(targetProp, subMap, subNames, aggregation, targetPtc, targetPropTypes, filterMode);
@@ -315,7 +335,8 @@ async function calcRollupColumn(entitiesMap, entityNames, rollupConfig, propType
     return results;
   }
 
-  const targetPropTypes = getPropertyTypes(targetDbPath);
+  // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
+  const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
 
   for (const en of entityNames) {

@@ -215,7 +215,12 @@
 
   async function reloadCurrentOpenFile(event) {
     const editor = window.GBEditorHost?.get();
-    if (editor?.reload) return editor.reload();
+    if (editor?.reload) {
+      // 保存待ちの入力を先に保存してから読み直す。保存の前に読み直すと、画面は古い内容に戻るのに
+      // 保存だけは後から成功し、続けて入力すると保存済みの文字が古い画面の内容で上書きされて消えていた。
+      if (typeof editor.flush === 'function') { try { await editor.flush(); } catch {} }
+      return editor.reload();
+    }
     const current = _currentTarget(event);
     if (!event || !DB_VIEW_TYPES.has(current.tab?.type)) return _reloadCurrentOpenFile(event, current);
     const key = _tabPath(current.tab);

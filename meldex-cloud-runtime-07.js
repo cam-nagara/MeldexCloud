@@ -16704,7 +16704,7 @@
     return slash >= 0 ? rest.slice(slash + 1) : '';
   }
 
-  async function _listFiles(provider) {
+  async function _listFiles(provider, accept = path => contract().isSupported(path)) {
     const files = [];
     const directories = await _scanRootDirectories(provider);
     const warnings = [];
@@ -16730,7 +16730,7 @@
         }
         for (const row of rows) {
           const path = contract().normalizePath(row.path || '');
-          if (!path || seen.has(path) || skipped(path) || !contract().isSupported(path)) continue;
+          if (!path || seen.has(path) || skipped(path) || !accept(path)) continue;
           seen.add(path);
           files.push({ kind: 'file', name: path.split('/').pop(), path, size: row.size, modified: row.modified || '' });
           if (files.length % 200 === 0) await _yield();
@@ -16750,7 +16750,7 @@
         const path = contract().normalizePath(entry.path || (directory ? `${directory}/${entry.name}` : entry.name));
         if (!path || contract().shouldSkipPath(_pathForExclusionCheck(path))) continue;
         if (entry.kind === 'directory') directories.push(path);
-        else if (contract().isSupported(path)) files.push({ ...entry, path });
+        else if (accept(path)) files.push({ ...entry, path });
         if ((files.length + directories.length) % 40 === 0) await _yield();
         if (files.length >= MAX_FILES) break;
       }
@@ -16760,6 +16760,100 @@
       warnings.push(`索引対象が${MAX_FILES}件を超えたため、残りは次回以降に処理します`);
     }
     return { files, complete, warnings };
+  }
+
+  /* ---- 新しい保存形式の文書の点検（一覧を出すだけ。何も書き換えない）。本体側は meldex_document_integrity.py ---- */
+  const INTEGRITY_CAUSE_LABELS = Object.freeze({
+    plain_text: '文字のまま保存されています',
+    text_roundtrip: '複製・別名保存で壊れた写しです',
+    empty: '中身が空です',
+    damaged: '読み取れません',
+  });
+  const INTEGRITY_LIST_LIMIT = 500;
+
+  function classifyUnreadableDocument(bytes) {
+    if (!bytes || !bytes.length) return 'empty';
+    try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return 'damaged'; }
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+      // 文字として読み書きされた ZIP には、読めなかった所の置き換えの印（EF BF BD）が残る
+      for (let i = 0; i + 2 < bytes.length; i += 1) {
+        if (bytes[i] === 0xef && bytes[i + 1] === 0xbf && bytes[i + 2] === 0xbd) return 'text_roundtrip';
+      }
+      return 'damaged';
+    }
+    return bytes.includes(0) ? 'damaged' : 'plain_text';
+  }
+
+  function buildDocumentIntegrityResult(unreadable, ids, scanned, skipped, cancelled, complete = true) {
+    const byPath = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+    unreadable.sort((a, b) => byPath(a.path, b.path));
+    const duplicates = [...ids.entries()].filter(([, paths]) => paths.length > 1)
+      .map(([documentId, paths]) => ({ document_id: documentId, paths: paths.sort(byPath) }))
+      .sort((a, b) => byPath(a.document_id, b.document_id));
+    const byCause = {};
+    for (const cause of Object.keys(INTEGRITY_CAUSE_LABELS)) byCause[cause] = unreadable.filter(item => item.cause === cause).length;
+    for (const item of unreadable) item.cause_label = INTEGRITY_CAUSE_LABELS[item.cause];
+    const duplicateFiles = duplicates.reduce((sum, group) => sum + group.paths.length, 0);
+    let summary = `開けない文書${unreadable.length}件・番号が重複した文書${duplicateFiles}件（${duplicates.length}組）。${scanned}件を確認`;
+    if (cancelled) summary = '途中で中止しました';
+    else if (!unreadable.length && !duplicates.length) summary = `問題は見つかりませんでした（${scanned}件を確認）`;
+    if (!cancelled && skipped) summary += `。読めなかった文書${skipped}件`;
+    if (!cancelled && !complete) summary += '。一部のフォルダは確認できませんでした';
+    return {
+      ok: true,
+      check_only: true,
+      cancelled: !!cancelled,
+      complete: !!complete,
+      counts: {
+        scanned, skipped, unreadable: unreadable.length, by_cause: byCause,
+        duplicate_groups: duplicates.length, duplicate_files: duplicateFiles,
+      },
+      unreadable: unreadable.slice(0, INTEGRITY_LIST_LIMIT),
+      duplicates: duplicates.slice(0, INTEGRITY_LIST_LIMIT),
+      truncated: unreadable.length > INTEGRITY_LIST_LIMIT || duplicates.length > INTEGRITY_LIST_LIMIT,
+      summary,
+    };
+  }
+
+  async function checkDocumentIntegrity({ provider = null, onProgress = null, signal = null } = {}) {
+    const codec = global.MeldexDocumentPackage;
+    const identity = global.MeldexDocumentIdentity;
+    const target = provider || await _provider();
+    if (!target || !codec?.formatForPath || !identity?.readDocumentId) throw new Error('この画面では文書の点検を使えません');
+    const listing = await _listFiles(target, path => !!codec.formatForPath(path));
+    const unreadable = [];
+    const ids = new Map();
+    let scanned = 0;
+    let skipped = 0;
+    let cancelled = false;
+    for (const file of listing.files) {
+      if (signal?.aborted) { cancelled = true; break; }
+      let bytes = null;
+      try {
+        // 端末内保存には readBytesSnapshot が無い。読むだけなので、鍵を取らない downloadAsFile を使う。
+        if (typeof target.readBytesSnapshot === 'function') {
+          const snapshot = await target.readBytesSnapshot(file.path, { priority: 3 });
+          bytes = snapshot?.bytes instanceof Uint8Array ? snapshot.bytes : new Uint8Array(snapshot?.bytes || []);
+        } else {
+          bytes = new Uint8Array(await (await target.downloadAsFile(file.path)).arrayBuffer());
+        }
+      } catch { skipped += 1; continue; }
+      scanned += 1;
+      try {
+        const document = await codec.decode(file.path, bytes, { includeAttachments: false, hydrateImages: false });
+        let documentId = '';
+        try { documentId = String(identity.readDocumentId(String(document.content ?? ''), codec.formatForPath(file.path)[0]) || ''); } catch {}
+        if (documentId) ids.set(documentId, [...(ids.get(documentId) || []), file.path]);
+      } catch (error) {
+        if (/上限|大きすぎ/.test(String(error?.message || ''))) { scanned -= 1; skipped += 1; }
+        else unreadable.push({ path: file.path, cause: classifyUnreadableDocument(bytes), size: bytes.length });
+      }
+      if (scanned % 10 === 0) {
+        try { onProgress?.({ processed: scanned + skipped, total: listing.files.length }); } catch {}
+        await _yield();
+      }
+    }
+    return buildDocumentIntegrityResult(unreadable, ids, scanned, skipped, cancelled, listing.complete);
   }
 
   function _recordForArtifact(artifact, artifactDocId, eventMs = Date.now()) {
@@ -17197,6 +17291,8 @@
   }, SYNC_INTERVAL_MS);
 
   global.MeldexPortableKnowledge = Object.freeze({
+    checkDocumentIntegrity,
+    classifyUnreadableDocument,
     beginForegroundWork,
     isAvailable,
     initialize,
@@ -20237,6 +20333,24 @@
     if (el && el.textContent !== text) el.textContent = text;
   }
 
+  // 並びの種類の印を body に付ける。body の印を変えると文書全体のスタイルを計算し直すので、
+  // 並びを切り替える時は画面の作り直しより前に呼び、作り直しの計算と1回にまとめる（2026-12-24 実測: 300行のシナリオで1回約300ms）。
+  function _syncBodyLayoutMode(sidebarOpen = _isSidebarOpen()) {
+    const layoutMode = _computeLayoutMode();
+    if (document.body) {
+      if (document.body.dataset.mnLayout !== layoutMode) document.body.dataset.mnLayout = layoutMode;
+      if (layoutMode === 'fold') {
+        const foldSplit = sidebarOpen
+          ? 'left-tree'
+          : (_rightOpen ? 'right-drawer' : (_activePanel === 'subpanel' ? 'right-subpanel' : 'none'));
+        if (document.body.dataset.mnFoldSplit !== foldSplit) document.body.dataset.mnFoldSplit = foldSplit;
+      } else if ('mnFoldSplit' in document.body.dataset) {
+        delete document.body.dataset.mnFoldSplit;
+      }
+    }
+    return layoutMode;
+  }
+
   function _syncAll() {
     const header = document.getElementById('mn-top-header');
     const nav = document.getElementById('mn-bottom-nav');
@@ -20291,18 +20405,7 @@
       (annBar && !annBar.hidden && getComputedStyle(annBar).display !== 'none')
       || (desktopAnnBar && desktopAnnBar.classList.contains('visible') && getComputedStyle(desktopAnnBar).display !== 'none')
     );
-    const layoutMode = _computeLayoutMode();
-    if (document.body) {
-      if (document.body.dataset.mnLayout !== layoutMode) document.body.dataset.mnLayout = layoutMode;
-      if (layoutMode === 'fold') {
-        const foldSplit = sidebarOpen
-          ? 'left-tree'
-          : (_rightOpen ? 'right-drawer' : (_activePanel === 'subpanel' ? 'right-subpanel' : 'none'));
-        if (document.body.dataset.mnFoldSplit !== foldSplit) document.body.dataset.mnFoldSplit = foldSplit;
-      } else if ('mnFoldSplit' in document.body.dataset) {
-        delete document.body.dataset.mnFoldSplit;
-      }
-    }
+    const layoutMode = _syncBodyLayoutMode(sidebarOpen);
     const rpChatEl = document.getElementById('rp-chat');
     if (rpChatEl && rpChatEl.closest('#mn-right-drawer')) {
       rpChatEl.style.setProperty('flex-direction', 'column', 'important');
@@ -20978,6 +21081,12 @@
     }
   }
 
+  // 同じ値なら書かない。class を書くと値が同じでも「変化」として監視に届き、同期→書き込み→同期が
+  // 約0.12秒ごとに止まらず繰り返されていた（スマホ向けの並びで、操作していない間も。2026-12-24 実測）。
+  function _setClassIfChanged(el, name, on) {
+    if (el.classList.contains(name) !== !!on) el.classList.toggle(name, !!on);
+  }
+
   function _updateToolbarScrollArrows(tb) {
     if (!tb) return;
     const leftBtn = tb.querySelector(':scope > .mn-tb-scroll-btn.left');
@@ -20985,8 +21094,8 @@
     if (!leftBtn || !rightBtn) return;
     const maxScroll = Math.max(0, tb.scrollWidth - tb.clientWidth);
     const hasOverflow = maxScroll > 6;
-    leftBtn.classList.toggle('visible', hasOverflow && tb.scrollLeft > 4);
-    rightBtn.classList.toggle('visible', hasOverflow && tb.scrollLeft < maxScroll - 4);
+    _setClassIfChanged(leftBtn, 'visible', hasOverflow && tb.scrollLeft > 4);
+    _setClassIfChanged(rightBtn, 'visible', hasOverflow && tb.scrollLeft < maxScroll - 4);
   }
 
   let _tbScrollSerial = 0;
@@ -21085,14 +21194,14 @@
     if (!upBtn || !downBtn) return;
     // Never show vertical arrows on horizontal bottom nav (portrait / fold)
     if (rail.id === 'mn-bottom-nav' && document.body?.dataset?.mnLayout !== 'landscape') {
-      upBtn.classList.remove('visible');
-      downBtn.classList.remove('visible');
+      _setClassIfChanged(upBtn, 'visible', false);
+      _setClassIfChanged(downBtn, 'visible', false);
       return;
     }
     const maxScroll = Math.max(0, rail.scrollHeight - rail.clientHeight);
     const hasOverflow = maxScroll > 6;
-    upBtn.classList.toggle('visible', hasOverflow && rail.scrollTop > 4);
-    downBtn.classList.toggle('visible', hasOverflow && rail.scrollTop < maxScroll - 4);
+    _setClassIfChanged(upBtn, 'visible', hasOverflow && rail.scrollTop > 4);
+    _setClassIfChanged(downBtn, 'visible', hasOverflow && rail.scrollTop < maxScroll - 4);
   }
 
   function _enhanceVerticalScrollRail(rail) {
@@ -21176,8 +21285,8 @@
     const allAppTbs = document.querySelectorAll('#app-toolbar');
     if (!isPivotVisible) {
       allAppTbs.forEach((tb) => {
-        tb.dataset.sheetToolbar = '0';
-        tb.classList.remove('visible');
+        if (tb.dataset.sheetToolbar !== '0') tb.dataset.sheetToolbar = '0';
+        _setClassIfChanged(tb, 'visible', false);
       });
       return;
     }
@@ -21189,8 +21298,8 @@
     if (!appTb) return;
     if (!appTb.contains(tbDb)) appTb.appendChild(tbDb);
     if (appTb.parentNode !== paneContent) paneContent.insertBefore(appTb, paneContent.firstChild);
-    appTb.dataset.sheetToolbar = '1';
-    appTb.classList.add('visible');
+    if (appTb.dataset.sheetToolbar !== '1') appTb.dataset.sheetToolbar = '1';
+    _setClassIfChanged(appTb, 'visible', true);
     if (tbDb.style.display === 'none' || !tbDb.style.display) {
       tbDb.style.display = 'flex';
     }
@@ -21226,6 +21335,7 @@
     if (active) {
       document.body.dataset.mobileNotionUi = '1';
       document.body.dataset.mnShowToolbar = '1';
+      _syncBodyLayoutMode();
       if (window.innerWidth > 768 && typeof GBLayout !== 'undefined' && typeof GBLayout.render === 'function' && document.querySelector('#gb-layout-root > .gb-split')) {
         try { GBLayout.render(); } catch {}
       }

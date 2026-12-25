@@ -146,6 +146,25 @@ function _handleTbodyDragend(e) {
 
 // HTML5 DnDに依存せず、指・ペンで行メニューから並べ替える。
 // 保存、グループ、マニュアル順の制約は既存のdrag/drop処理を共用する。
+// 行の先頭の部品が、載せなくても見える画面か（スマホ・狭い幅。CSS の決まりと同じ条件）。
+let _dbRowIconsMedia = null;
+function _dbRowIconsAlwaysShown() {
+  if (!_dbRowIconsMedia && window.matchMedia) {
+    _dbRowIconsMedia = window.matchMedia('(pointer: coarse), (max-width: 640px)');
+    // 開いたまま幅が狭くなった時は、いま出ている行（数十行）にだけ絵を入れる。
+    _dbRowIconsMedia.addEventListener?.('change', event => {
+      if (!event.matches) return;
+      document.querySelectorAll('#pivot-table tbody tr, .pivot-table tbody tr').forEach(_dbFillRowIconsOf);
+    });
+  }
+  return !!_dbRowIconsMedia?.matches;
+}
+
+// 行の先頭の部品の絵を入れる（まだなら）。
+function _dbFillRowIconsOf(row) {
+  if (typeof row?._dbFillRowIcons === 'function') row._dbFillRowIcons();
+}
+
 function _dbBindTouchRowMenuDrag(menu) {
   let gesture = null;
   let suppressClickUntil = 0;
@@ -861,7 +880,7 @@ function _dbRenderAlignedRelationCell(rowRecord, relationProp, groups, slotCount
   const valueRow = document.createElement('div');
   valueRow.className = 'cell-value db-rollup-aligned-value-row';
   valueRow.style.cssText = 'display:flex;flex-direction:column;align-items:stretch;gap:1px;width:100%;';
-  const originalMore = [...cellValues.querySelectorAll(':scope > .cell-value > .cell-value-more')][0] || null;
+  const originalMore = _dbEnsureCellValueMore(cellValues.querySelector(':scope > .cell-value'));
   let proxyMore = null;
   if (originalMore) {
     valueRow._openCandidateMenu = event => originalMore.closest('.cell-value')?._openCandidateMenu?.(event);
@@ -871,7 +890,7 @@ function _dbRenderAlignedRelationCell(rowRecord, relationProp, groups, slotCount
     proxyMore.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      const target = [...cellValues.querySelectorAll(':scope > .cell-value > .cell-value-more')][0];
+      const target = _dbEnsureCellValueMore(cellValues.querySelector(':scope > .cell-value'));
       target?.dispatchEvent(new MouseEvent('click', {
         bubbles: true, cancelable: true, view: window,
         clientX: event.clientX, clientY: event.clientY,
@@ -1139,13 +1158,13 @@ function renderEntityCell(entityName, propName, ctx, options) {
   else if (ptc && ptc.type === 'multi-source-relation') {
     const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true }));
   }
   // チャット型
   else if (ptc && ptc.type === 'chat') {
     const ep = _entityPath(dbPath, entityName, cellPivot);
     const val = values.length > 0 ? values[0] : { value: '', status: '採用' };
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true }));
   }
   // 画像型: 空セルでも D&D 用のプレースホルダを表示
   else if (ptc && ptc.type === 'image') {
@@ -1153,7 +1172,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
     const val = values.length > 0
       ? values[0]
       : { value: '', status: '採用', file: ep, property: propName, candidate_index: null };
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, imagePreviewCount: cellImageThumbCount }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true, imagePreviewCount: cellImageThumbCount }));
   }
   // チェックボックス型: 未設定セルも false として直接切り替え可能にする
   else if (ptc && ptc.type === 'checkbox') {
@@ -1162,7 +1181,7 @@ function renderEntityCell(entityName, propName, ctx, options) {
       ? values[0]
       : { value: 'false', status: '採用', file: ep, property: propName, candidate_index: null };
     colorValues = values.length > 0 ? values : [val];
-    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter }));
+    container.appendChild(createTypedValueElement(val, ep, propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true }));
   }
   // 数式型: 数式が未入力のうちは空欄にする。
   else if (ptc && ptc.type === 'formula' && !ptc.formula) {
@@ -1201,8 +1220,8 @@ function renderEntityCell(entityName, propName, ctx, options) {
     }
     values.forEach(val => {
       container.appendChild(
-        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter })
-            : createValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter })
+        ptc ? createTypedValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, ptc, { dbPath, ctx, filter: ctx?.filter, lazyMore: true })
+            : createValueElement(val, _entityPath(dbPath, entityName, cellPivot), propName, thumbSize, { dbPath, ctx, filter: ctx?.filter, lazyMore: true })
       );
     });
 
@@ -1296,7 +1315,6 @@ function renderEntityRow(entityName, ctx, options) {
   dragHandle.dataset.e2eId = _dbE2eId(ctx, 'row-drag', entityName);
   dragHandle.setAttribute('role', 'button');
   dragHandle.setAttribute('aria-label', `トピックのメニュー: ${entityName}`);
-  dragHandle.innerHTML = lucide('gripVertical', 12);
   // クリック（ドラッグなし）で行メニューを行の直下へ開く。ドラッグ後は click が発生しない。
   dragHandle.addEventListener('click', (e) => {
     e.preventDefault();
@@ -1348,7 +1366,6 @@ function renderEntityRow(entityName, ctx, options) {
   openBtn.className = 'entity-row-open-btn';
   openBtn.title = '既定パネルで開く';
   openBtn.draggable = false;
-  openBtn.innerHTML = lucide('externalLink', 14);
   openBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   openBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   openBtn.addEventListener('dragstart', (e) => {
@@ -1383,7 +1400,6 @@ function renderEntityRow(entityName, ctx, options) {
     moreBtn.title = 'タップでメニュー / ドラッグで行を並べ替え';
     moreBtn.setAttribute('aria-description', moreBtn.title);
   }
-  moreBtn.innerHTML = lucide('list', 12);
   moreBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
   moreBtn.addEventListener('mousedown', (e) => e.stopPropagation());
   moreBtn.addEventListener('dragstart', (e) => {
@@ -1396,6 +1412,16 @@ function renderEntityRow(entityName, ctx, options) {
     e.stopPropagation();
     if (typeof showDbCardContextMenu === 'function') showDbCardContextMenu(e, dbPath, entityName, undefined, { rowBatch: true });
   });
+  // 行の先頭の3つの部品（つまみ・開く・メニュー）の絵は、行に載せるか中へフォーカスが入るまで見えない
+  // （CSS で透明）。大きさは CSS で決まっていて絵が無くても変わらないので、絵（1行あたり約20要素）は
+  // 見える時に入れる（_dbFillRowIconsOf）。スマホ・狭い幅では常に見えるので、はじめから入れる。
+  tr._dbFillRowIcons = () => {
+    tr._dbFillRowIcons = null;
+    dragHandle.innerHTML = lucide('gripVertical', 12);
+    openBtn.innerHTML = lucide('externalLink', 14);
+    moreBtn.innerHTML = lucide('list', 12);
+  };
+  if (_dbRowIconsAlwaysShown()) tr._dbFillRowIcons();
   // 行の右端に出る操作ボタンが添付を覆わないよう、添付は名前の前に並べる。
   for (const attachment of Array.isArray(entityData?._entry_attachments) ? entityData._entry_attachments : []) {
     if (!attachment?.id || !attachment.path) continue;

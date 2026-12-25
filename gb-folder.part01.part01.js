@@ -657,12 +657,80 @@ function _folderCardRect(el, grid, gridRect) {
 function _folderRevealCard(el) {
   if (el?._folderFlowParked) {
     el._folderFlowParked = false;
+    el._folderFlowProvisional = false;
     el.classList.remove('fv-flow-parked');
     el.style.removeProperty('contain-intrinsic-size');
   }
   if (!el?._folderParked) return;
   el._folderParked = false;
   el.classList.remove('fv-parked');
+}
+function _folderFlowBasisOf(grid) {
+  return [grid.classList.contains('hflow-layout') ? 'hflow' : grid.classList.contains('list-small-layout') ? 'list-small' : 'list',
+    grid.style.getPropertyValue('--fv-card-w'), grid.style.getPropertyValue('--fv-card-h'),
+    grid.style.getPropertyValue('--fv-list-grid-columns'), grid.clientWidth].join('|');
+}
+// リストで項目が多い時: 後からまとめて入れるカードを、入れる前から「中身を描かない」状態にしておく。
+// 入れた直後に全カードの中身の配置を計算すると、2,000項目で1回0.7秒以上止まる。
+// 大きさは、先に出ている行がすべて同じ大きさの時だけ、その大きさを仮に持たせる（揃っていなければ何もしない）。
+// 仮の大きさは _folderVerifyFlowCards が少しずつ実際に測って確かめ、違っていれば実際の大きさへ直す。
+function _folderStampStagedFlowCards(grid, staged) {
+  if (!grid?.classList.contains('list-layout') || !(grid.clientHeight > 0)) return;
+  const shown = Array.from(grid.querySelectorAll(':scope > .fv-item[data-path]'));
+  const fresh = Array.from(staged.children).filter(el => el.classList?.contains('fv-item') && el.dataset.path);
+  if (shown.length < 2 || shown.length + fresh.length <= FOLDER_PARK_MIN_ITEMS) return;
+  const first = shown[0].getBoundingClientRect();
+  if (!(first.width > 0 && first.height > 0)) return;
+  for (const el of shown) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width !== first.width || rect.height !== first.height) return;
+  }
+  const style = getComputedStyle(shown[0]);
+  const width = Math.max(0, first.width - (parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth)));
+  const height = Math.max(0, first.height - (parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)));
+  const size = width + 'px ' + height + 'px';
+  for (const el of fresh) {
+    el._folderFlowParked = true;
+    el._folderFlowProvisional = true;
+    el.style.setProperty('contain-intrinsic-size', size);
+    el.classList.add('fv-flow-parked');
+  }
+  grid._folderFlowParking = true;
+  grid._folderFlowBasis = _folderFlowBasisOf(grid);
+  grid._folderFlowProvisionalQueue = fresh;
+}
+// 仮の大きさを持たせたカードを、少しずつ実際に描いて測り、実際の大きさを持たせ直す。ドラッグ中は休む。
+function _folderVerifyFlowCards(grid) {
+  if (!grid || grid._folderFlowVerifyTimer || !grid._folderFlowProvisionalQueue?.length) return;
+  grid._folderFlowVerifyTimer = setTimeout(() => {
+    grid._folderFlowVerifyTimer = 0;
+    const queue = grid._folderFlowProvisionalQueue;
+    if (!queue?.length) return;
+    if (!grid.isConnected || !grid._folderFlowParking) { grid._folderFlowProvisionalQueue = null; return; }
+    if (_folderDragInProgress || !(grid.clientHeight > 0)) { _folderVerifyFlowCards(grid); return; }
+    const batch = [];
+    while (queue.length && batch.length < 16) {
+      const el = queue.pop();
+      if (el._folderFlowProvisional && el._folderFlowParked && el.parentElement === grid) batch.push(el);
+    }
+    for (const el of batch) el.classList.remove('fv-flow-parked');
+    const rects = batch.map(el => el.getBoundingClientRect());
+    let inset = null;
+    batch.forEach((el, index) => {
+      if (!inset) {
+        const style = getComputedStyle(el);
+        inset = {
+          x: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth),
+          y: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth),
+        };
+      }
+      el._folderFlowProvisional = false;
+      el.style.setProperty('contain-intrinsic-size', Math.max(0, rects[index].width - inset.x) + 'px ' + Math.max(0, rects[index].height - inset.y) + 'px');
+      el.classList.add('fv-flow-parked');
+    });
+    if (queue.length) _folderVerifyFlowCards(grid);
+    else grid._folderFlowParkWatch?.();
+  }, 40);
 }
 // 高さ揃え・リストで項目が多い時: 見えている範囲と前後1画面分の外のカードは、大きさを保ったまま中身だけ描かない。
 // 位置は流し込みで決まるので要素は外さず、測った大きさをそのカードの大きさとして持たせる（スタイルの fv-flow-parked）。
@@ -678,11 +746,10 @@ function _folderParkFlowCards(grid) {
   // 別の面が全画面になって高さが0の間は、今の状態を保つ。
   if (enabled && view <= 0) return;
   // カードの大きさの基準（拡大率・列の設定）が変わったら、持たせた大きさは古い。一度すべて戻して測り直す。
-  const basis = enabled ? [grid.classList.contains('hflow-layout') ? 'hflow' : grid.classList.contains('list-small-layout') ? 'list-small' : 'list',
-    grid.style.getPropertyValue('--fv-card-w'), grid.style.getPropertyValue('--fv-card-h'),
-    grid.style.getPropertyValue('--fv-list-grid-columns'), grid.clientWidth].join('|') : '';
+  const basis = enabled ? _folderFlowBasisOf(grid) : '';
   if (!enabled || grid._folderFlowBasis !== basis) {
     grid._folderFlowBasis = basis;
+    grid._folderFlowProvisionalQueue = null;
     for (const el of cards) _folderRevealCard(el);
     if (!enabled) return;
   }
@@ -722,6 +789,7 @@ function _folderParkFlowCards(grid) {
     grid.addEventListener('scroll', schedule, { passive: true });
     new ResizeObserver(schedule).observe(grid);
   }
+  _folderVerifyFlowCards(grid);
 }
 function _folderParkOffscreenCards(grid, items) {
   if (!grid) return;
@@ -2059,11 +2127,13 @@ function renderFolderGrid(opts) {
     _folderPreviewObserver.unobserve(thumb);
     _folderPreviewObserved.delete(thumb);
   }
-  container._folderGridRowsCleanup?.();
-  container._folderGridRowsCleanup = null;
   // 位置を保つ描き直しは、見えていた所までのカードを最初のひとまとまりで置き、同じ描画の中で位置を戻す。
   let keepScroll = resetScrollTop ? null : (renderOpts.restoreScroll || _folderScrollPosition(container));
   container.innerHTML = '';
+  // グリッドの片付け（画面外の描画を省く指定を外す）は、古いカードを消した後に行う。
+  // 先に外すと、消す直前の2,000枚をすべて描く配置計算が1回走る（約0.4秒）。
+  container._folderGridRowsCleanup?.();
+  container._folderGridRowsCleanup = null;
   if (resetScrollTop) container.scrollTop = 0;
   const layoutClass = FOLDER_LAYOUT_CLASSES[_folderLayout] || 'grid-layout';
   // レイアウトモードclassをまるごと差し替える（containerが#folder-gridの場合は
@@ -2270,6 +2340,7 @@ function renderFolderGrid(opts) {
       return;
     }
     if (stagedCards) {
+      _folderStampStagedFlowCards(container, stagedCards);
       container.appendChild(stagedCards);
       for (const thumb of stagedPreviews) _folderObservePreview(thumb);
       stagedPreviews.length = 0;

@@ -1897,6 +1897,18 @@ class ScriptNoteComponent extends ToolComponent {
       this._syncTabStateFromScenario();
       this._syncEditorToggleButtons();
 
+      // 本文はここまでで画面に入っている。詳細欄・注釈のボタン・履歴への登録は本文の表示に要らないので、
+      // 本文を先に描かせてから行う（開く操作から内容が見えるまでを短くする。2026-12-24）。
+      // 描画が来ない時（ウィンドウが隠れている等）は待たずに進む。
+      const loadedEditor = this._editor, loadedDoc = loadedEditor.doc, dirtyAtPaint = loadedEditor._dirty;
+      if (!options.silent && typeof requestAnimationFrame === 'function'
+          && host.ownerDocument.visibilityState === 'visible') {
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 120);
+          requestAnimationFrame(() => setTimeout(() => { clearTimeout(timer); resolve(); }, 0));
+        });
+        if (isStaleLoad() || this._editor !== loadedEditor || loadedEditor.doc !== loadedDoc) return false;
+      }
       // 読込開始時に手前だった面も、完了時には別のノートに替わり得る。
       // サブパネル内の操作先はレイアウトの activePane だけでは判別できない。
       const owner = window.GBEditorHost?.get?.();
@@ -1924,8 +1936,11 @@ class ScriptNoteComponent extends ToolComponent {
       // 含めないと未編集でも「編集」が履歴へ割り込み、ファイル複製の取り消しが
       // 元のシナリオまで保存し直してしまう。
       // 行ごとに分けた控えで置く（全文の文字列で置くと、最初の操作までの取り消しだけ全文の作り直しになる）。
-      this._editor._lastPushedSnap = typeof this._editor._takeHistorySnapshot === 'function'
-        ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
+      // 本文を先に描かせた間に利用者が編集を始めていたら、その編集を基準に含めない（取り消せなくなる）。
+      if (this._editor._dirty === dirtyAtPaint) {
+        this._editor._lastPushedSnap = typeof this._editor._takeHistorySnapshot === 'function'
+          ? this._editor._takeHistorySnapshot() : this._editor._takeSnapshot();
+      }
       // アノテートフローティング UI を再評価（targetPath を新ファイルに合わせ、ボタン表示を更新）
       // showView 経由ではコンポーネントタイプは早期 return するため、ここで明示的に呼ぶ
       if (foreground && typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.mountFloatingAnnotationUi === 'function') {

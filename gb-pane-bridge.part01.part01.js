@@ -803,7 +803,7 @@ const GBPaneBridge = (() => {
       const tab = _findTabById(binding.tabId);
       if (tab && viewEl && _needsLegacySnapshot(binding.containerId, binding.tabId)) {
         _captureLegacySnapshotForTab(tab, binding.viewName, viewEl);
-      } else {
+      } else if (!_liveScrollHeldForModeSwitch) {
         _captureLiveScrollState(binding.containerId, viewEl);
       }
       if (binding.observer) binding.observer.disconnect();
@@ -813,6 +813,20 @@ const GBPaneBridge = (() => {
 
   // 単独のチャット／ツリー／フォルダは複製を作らないが、退避で内側のスクロールを失う。
   // 非表示にする前の実値を採取し、同じDOMを再表示する時にだけ戻す。
+  // 並びの切り替え（スマホ向け⇔PC向け）の直前に、表示中のツリー・フォルダ・チャットのスクロール位置を控える。
+  // 切り替えの印を付けた後で読むと、作り直す直前の画面をまるごと配置し直すことになる（約190ms。2026-12-24 実測）。
+  // 同じ処理の中の作り直しは、ここで控えた値をそのまま使う。
+  let _liveScrollHeldForModeSwitch = false;
+  function _holdLiveScrollStatesForModeSwitch() {
+    if (_liveScrollHeldForModeSwitch) return;
+    for (const binding of _legacyLiveBindings.values()) {
+      const viewEl = document.getElementById(binding.containerId);
+      if (viewEl && !_needsLegacySnapshot(binding.containerId, binding.tabId)) _captureLiveScrollState(binding.containerId, viewEl);
+    }
+    _liveScrollHeldForModeSwitch = true;
+    setTimeout(() => { _liveScrollHeldForModeSwitch = false; }, 0);
+  }
+
   function _captureLiveScrollState(containerId, viewEl) {
     const binding = _legacyLiveBindings.get(containerId);
     if (!['chat', 'outliner', 'folder'].includes(binding?.viewName) || !viewEl?.getClientRects().length) return;

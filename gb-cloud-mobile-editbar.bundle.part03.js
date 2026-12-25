@@ -45,7 +45,8 @@
   function _updateViewportVars(detail) {
     const state = detail || _viewportState || {};
     const vv = window.visualViewport || null;
-    const bottom = vv
+    // 通知と一緒に届いた値（同じ式で、並びの印を付ける前に読んだもの）があればそれを使う。
+    const bottom = detail && typeof detail.visualBottomGap === 'number' ? detail.visualBottomGap : vv
       ? Math.max(0, Math.round((window.innerHeight || state.innerHeight || vv.height) - vv.height - (vv.offsetTop || 0)))
       : 0;
     const value = `${bottom}px`;

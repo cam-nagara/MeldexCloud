@@ -497,7 +497,9 @@ function bdPlanHistoryRender(s) {
     return { old, next, items, removed, changed };
   };
   const cards = planList(bd.nodes, s.nodes), lines = planList(bd.connections, s.connections);
-  if (!cards || !lines || cards.changed.size + lines.changed.size > 6) return null;
+  // 差分で描くのは、変わるトピックが少ない時だけ。線は1本ずつ描き直せるので、線の多いトピックを
+  // 1枚戻す（消す）だけで全体を描き直さないよう、線の本数は別に数える。
+  if (!cards || !lines || cards.changed.size > 6 || lines.changed.size > 24) return null;
   // 自動スタイルの階層は変えない。親変更・子を持つカードの増減や内包の編集は全描画。
   if (bd.nodes.some(n => n.collapsed) || s.nodes.some(n => n.collapsed)) return null;
   const nested = n => n?.container || n?.contained;
@@ -506,6 +508,19 @@ function bdPlanHistoryRender(s) {
   // 1枚の独立トピックを枠に入れる／戻す場合。枠の中のDOMは親が生成する。
   // 多段の内包や既存のツリーの組み替えは全描画のままにする。
   const reparented = new Set(), containers = new Set();
+  // 枠の中だけで完結する変更（中のトピックの文字・位置・増減、枠そのものの移動）は、
+  // 枠を1つ描き直せば中のDOMも作り直される。枠の出入りや枠同士の組み替えは上の経路か全描画のまま。
+  const framed = new Set(), frameRoots = new Set();
+  const frameRootOf = id => {
+    let node = cards.next.get(id) || cards.old.get(id), guard = 0;
+    while (node?.contained && node.parent && guard++ < 64) node = cards.next.get(node.parent) || cards.old.get(node.parent);
+    return node && !node.contained ? node.id : null;
+  };
+  const frameRootOk = id => {
+    const before = cards.old.get(id), after = cards.next.get(id);
+    return !!before && !!after && !before.contained && !after.contained && !!before.container && !!after.container
+      && !reparented.has(id) && !containers.has(id);
+  };
   const leaf = id => !bd.nodes.some(n => n.parent === id) && !s.nodes.some(n => n.parent === id);
   for (const id of cards.changed) {
     const old = cards.old.get(id), next = cards.next.get(id);
@@ -527,11 +542,29 @@ function bdPlanHistoryRender(s) {
   for (const id of cards.changed) {
     const old = cards.old.get(id), next = cards.next.get(id);
     if (reparented.has(id) || containers.has(id)) continue;
-    if (touchesContainer(id)) return null;
+    if (touchesContainer(id)) {
+      const rootId = frameRootOf(id);
+      if (reparented.size || containers.size || !frameRootOk(rootId)) return null;
+      if (old && next && (old.parent !== next.parent || !!old.contained !== !!next.contained
+          || !!old.container !== !!next.container)) return null;
+      if ((!old || !next) && (rootId === id
+          || bd.nodes.some(n => n.parent === id) || s.nodes.some(n => n.parent === id))) return null;
+      frameRoots.add(rootId);
+      if (rootId !== id) {
+        framed.add(id);
+        parents.add(rootId);
+        continue;
+      }
+    }
     if (!old || !next) {
       if (bd.nodes.some(n => n.parent === id) || s.nodes.some(n => n.parent === id)) return null;
       const parent = (old || next).parent;
-      if (parent) parents.add(parent);
+      if (parent && touchesContainer(parent)) {
+        const rootId = frameRootOf(parent);
+        if (reparented.size || containers.size || !frameRootOk(rootId)) return null;
+        frameRoots.add(rootId);
+        parents.add(rootId);
+      } else if (parent) parents.add(parent);
       continue;
     }
     if (old.parent !== next.parent) return null;
@@ -546,7 +579,11 @@ function bdPlanHistoryRender(s) {
     if (JSON.stringify({ ...old, x: next.x, y: next.y }) === JSON.stringify(next)) moved.set(id, next);
     else if (JSON.stringify({ ...old, text: next.text, _rw: next._rw, _rh: next._rh }) !== JSON.stringify(next)) return null;
   }
-  const unsupported = id => touchesContainer(id) && !reparented.has(id) && !containers.has(id);
+  const inFrame = id => frameRoots.size > 0 && frameRoots.has(frameRootOf(id));
+  // 変わらない枠・枠の中のトピックは、線の端や選択の対象になっても描き直す必要がない（線と選択の表示は
+  // 今あるDOMを測って描く）。差分で扱えないのは、枠に関わるトピック自体が上のどの経路にも乗らずに変わる時だけ。
+  const unsupported = id => cards.changed.has(id) && touchesContainer(id)
+    && !reparented.has(id) && !containers.has(id) && !inFrame(id);
   for (const id of parents) if (!cards.old.has(id) || !cards.next.has(id) || unsupported(id)) return null;
   for (const id of [...current.selectedNodeIds, ...s.selectedNodeIds,
     ..._bdDirtyState.dirtyNodeIds, ..._bdDirtyState.dirtyMovedNodeIds]) if (unsupported(id)) return null;
@@ -570,14 +607,15 @@ function bdPlanHistoryRender(s) {
     // IDがある端は、古い座標が残っていても参照切れを見逃さない。
     if (c.from ? !cards.next.has(c.from) : !bdConnectionHasEndpoint(c, 'from')) return null;
     if (c.to ? !cards.next.has(c.to) : !bdConnectionHasEndpoint(c, 'to')) return null;
-    if (cards.changed.has(c.from) || cards.changed.has(c.to) || parents.has(c.from) || parents.has(c.to)) connIds.add(c.id);
+    if (cards.changed.has(c.from) || cards.changed.has(c.to) || parents.has(c.from) || parents.has(c.to)
+        || (c.from && inFrame(c.from)) || (c.to && inFrame(c.to))) connIds.add(c.id);
   }
   for (const id of connIds) {
     for (const c of [lines.old.get(id), lines.next.get(id)]) {
       if (c && (unsupported(c.from) || unsupported(c.to))) return null;
     }
   }
-  return { cards, lines, parents, reparented, moved, connIds, previousEndpointPairs, selected: current.selectedNodeIds, pan: pan ? current.camera : null };
+  return { cards, lines, parents, reparented, framed, moved, connIds, previousEndpointPairs, selected: current.selectedNodeIds, pan: pan ? current.camera : null };
 }
 
 // 追加・移動の直後に取り消したカードを、予約済みの描画が再度探して全描画へ戻らないようにする。
@@ -605,6 +643,8 @@ function bdRenderHistoryChanges(plan) {
   const replaced = new Set(parents);
   for (const id of cards.changed) {
     if (!cards.next.has(id) || (plan.reparented.has(id) && cards.next.get(id).contained)) continue;
+    // 枠の中のトピックは、枠（parents に入っている）を描き直す時に一緒に作り直される。
+    if (plan.framed?.has(id)) continue;
     if (moved.has(id)) {
       if (!bdUpdateNodePosition(cards.old.get(id))) return false;
     } else replaced.add(id);

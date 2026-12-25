@@ -2128,9 +2128,19 @@ class ScriptNoteEditor {
         // 画面外の段の子を測ると、ブラウザが省いた全文の配置を同期的に強制してしまう。
         // 見出しは全段共通。行の外寸は表示された時に必ず実測して置き換える。
         if (editor.classList?.contains('sn2-long-tiers')) {
-          for (const group of groups) {
-            group._snSkipped = !group.firstElementChild.checkVisibility({contentVisibilityAuto: true});
-          }
+          // 先頭の1画面ぶんの段は省かせない。作った直後の段は、ブラウザが近いかどうかを判定する前で
+          // すべて「省いた段」に見えるため、そのままでは最初の描画がルビと段の配置前の状態になり、
+          // 次のフレームで動いて見える（2026-12-24 実測）。先頭の段は同じ更新の中で測って配置する。
+          const tierHeight = parseFloat(editor.style.getPropertyValue('--sn2-tier-height')) || 0;
+          const alwaysShown = tierHeight > 0 ? Math.ceil((scroll.clientHeight || 0) / tierHeight) + 2 : groups.length;
+          groups.forEach((group, index) => {
+            const shown = index < alwaysShown;
+            if (shown !== (group.style.contentVisibility === 'visible')) {
+              if (shown) group.style.contentVisibility = 'visible';
+              else group.style.removeProperty('content-visibility');
+            }
+            group._snSkipped = !shown && !group.firstElementChild.checkVisibility({contentVisibilityAuto: true});
+          });
         }
         const headerHeights = groups.map(group => {
           const h = group.querySelector('.sn2-header');
@@ -2378,7 +2388,7 @@ class ScriptNoteEditor {
       const useTiers = viewMode === 'vertical' && allRowEls.length >= 200
         && typeof ContentVisibilityAutoStateChangeEvent === 'function'
         && typeof editor.checkVisibility === 'function' && !customCols.length
-        && !allRowEls.some(row => row.querySelector('[data-ruby], .sn2-text[data-overflow="overflow"]'));
+        && !allRowEls.some(row => row.querySelector('.sn2-text[data-overflow="overflow"]'));
       if (useTiers) {
         editor.classList.add('sn2-long-tiers');
         editor.style.setProperty('--sn2-tier-height', allRowEls[0].style.height);
@@ -2507,7 +2517,8 @@ class ScriptNoteEditor {
             if (this.doc !== ownerDocument || this.host !== ownerHost || !scroll.isConnected
               || !ownerHost.contains(scroll) || !scroll.clientWidth
               || scroll.ownerDocument.querySelector('.gb-split-handle.active')) return;
-            this._adjustTcyAlignment(editor);
+            // 近づいた段のルビをここで配置する（遠い段のルビは測らずに置いてある）。縦中横の位置合わせも中で行う。
+            this._adjustRubySpacing(editor);
             this._repackWrapForResize();
             this._setupPanSpacer(scroll, editor, viewMode);
           });
@@ -5585,12 +5596,16 @@ class ScriptNoteEditor {
     model.refreshRubyNodes({ doc: this.doc, host: root });
     const presentation = model.ensureDocument(this.doc);
     const isVertical = this.doc?.editor?.viewMode === 'vertical';
-    const spans = root.querySelectorAll('.sn2-text [data-ruby], .sn2-custom-text [data-ruby]');
+    // 長い縦書きでは、画面から遠い段はブラウザが配置を省いている。そこのルビを測ると全文の配置を強制するので、
+    // 近い段だけを配置し、遠い段は表示域に近づいた時に同じ計算で配置する。
+    const longTiers = !!(root.classList?.contains('sn2-long-tiers') || root.querySelector?.('.sn2-long-tiers') || root.closest?.('.sn2-long-tiers'));
+    const near = el => !longTiers || el.checkVisibility({contentVisibilityAuto: true});
+    const spans = [...root.querySelectorAll('.sn2-text [data-ruby], .sn2-custom-text [data-ruby]')].filter(near);
     if (!spans.length) { this._adjustTcyAlignment(root); return; }
     const z = typeof _getZoom === 'function' ? _getZoom() : 1;
     // 最初の字形測定より前に末尾文字の計測要素も置き、同じ配置計算で測る。
     const suffixCells = [...root.querySelectorAll('.sn2-text[data-after]:not(:empty)')]
-      .filter(cell => cell.querySelector('[data-ruby]'));
+      .filter(cell => cell.querySelector('[data-ruby]') && near(cell));
     const suffixProbes = this._prepareAfterTextRubyBoundaries(suffixCells);
     try {
       this._adjustTcyAlignment(root);
