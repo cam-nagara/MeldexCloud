@@ -1,7 +1,7 @@
 {
   "type": "meldex-offline-shell",
   "schemaVersion": 1,
-  "version": "0.7.1227-2b7be059dd5b2db653e5",
+  "version": "0.7.1227-2c40b62fb83e11f59173",
   "files": [
     {
       "path": "ai-setup.html",
@@ -53,7 +53,7 @@
     },
     {
       "path": "dropbox-session-bridge.html",
-      "sha256": "3f1ac9d7de016d592e2eaf996b0b837df2e7cbf73d22865f1cbbea90e0db4900"
+      "sha256": "cd6dc7980a154aff994e93220e5f76e907e0a0384fd08e47605db30d17ae821b"
     },
     {
       "path": "dropbox-session-bridge.js",
@@ -897,7 +897,7 @@
     },
     {
       "path": "gb-cloud-runtime-config.js",
-      "sha256": "20db8933d6eddf4c93ff00bfddb9e62af9f469056e56efcdfa066945d10db7cd"
+      "sha256": "d820a47255767e15881e2d52845f3d7f2185b2ad03a06991655b619dabf4958a"
     },
     {
       "path": "gb-color-palette.js",
@@ -4209,7 +4209,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "926ed9e905c279bf7b72709ce8aac91be2d92d6aa43abc8a130679dadc0db02c"
+      "sha256": "1f12bafa40db80614028775fe4079ea78a73fcd8605b00148fe4186f49d033dd"
     },
     {
       "path": "legacy-meldex-handoff.js",
@@ -4369,7 +4369,7 @@
     },
     {
       "path": "Meldex.html",
-      "sha256": "849f08a233b881155be8bbc91e6e34c229451191eb3e8206bcf313597fbd17c2"
+      "sha256": "df6a8bdb56588cd7942c004eeff68d405cd66a26d3333c03651a001b29dcab30"
     },
     {
       "path": "Meldex.ico",
@@ -4581,7 +4581,7 @@
     },
     {
       "path": "public-index.html",
-      "sha256": "3a126dc6f0df50929e29ab4d0f8ce566ef44d66df3c3cddf768bb2df3e7ad918"
+      "sha256": "8e86497f5064a6c4ec534e80135a47b1a5505c6d04e2b8c881ce5d20e410305d"
     },
     {
       "path": "public-legal.css",
@@ -4629,7 +4629,7 @@
     },
     {
       "path": "quick-memo.html",
-      "sha256": "47cf50d94ab459ef0f4ec4e069b3100d68fc6c2dd0605f9f6f2045d1b225be7c"
+      "sha256": "f2732855c9cf09391b2eb2d2d121b3b4cd730f290bc94e791cbb77ef2993abaf"
     },
     {
       "path": "quick-memo.js",
@@ -5317,7 +5317,7 @@
     },
     {
       "path": "viewer.html",
-      "sha256": "4d7f17c6820c0d5b55d699477a463fcc7860af88e872bd077673aa43a9b1c530"
+      "sha256": "aea18e542a88543e6102d4b79cd8dbff9b46d5c0921c7d54da67caee5bced91c"
     },
     {
       "path": "webclip-inbox.css",
