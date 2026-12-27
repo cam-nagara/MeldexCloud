@@ -2439,12 +2439,26 @@
   // 一覧（entries）は呼び出し側が既に取ったものを使い、定義ファイル1つだけを読む（無ければ null）。
   async function _quickMemoSheetDefinition(provider, folder, noteName, entries) {
     const has = name => entries.some(entry => entry.kind === 'file' && entry.name === name);
+    let schemaFm = null;
     if (has(SHEET_SCHEMA_FILE)) {
       const path = _joinPath(folder, SHEET_SCHEMA_FILE);
-      return _parseFrontmatter(await provider.readText(path), path).frontmatter;
+      schemaFm = _parseFrontmatter(await provider.readText(path), path).frontmatter || null;
+      if (schemaFm?.meldex_registry === 'quick-memo-v1' || (schemaFm?.type && schemaFm.type !== 'settings-db')) {
+        return schemaFm;
+      }
     }
-    if (has(noteName)) return _parseFrontmatter(await provider.readText(_joinPath(folder, noteName))).frontmatter;
-    return null;
+    const candidates = noteName === 'クイックメモ.md' ? [noteName] : [noteName, 'クイックメモ.md'];
+    for (const candidate of candidates) {
+      if (!has(candidate)) continue;
+      const legacyFm = _parseFrontmatter(await provider.readText(_joinPath(folder, candidate))).frontmatter || null;
+      if (legacyFm?.type === 'settings-db' && legacyFm.meldex_registry === 'quick-memo-v1') {
+        return schemaFm
+          ? { ...legacyFm, ...schemaFm, type: 'settings-db', meldex_registry: 'quick-memo-v1' }
+          : legacyFm;
+      }
+      if (!schemaFm && legacyFm) return legacyFm;
+    }
+    return schemaFm;
   }
 
   async function _validateQuickMemoTarget(provider, roots, cached) {
@@ -2600,16 +2614,32 @@
     if (file && (!/\.md$/i.test(path) || _basename(path) === name + '.md' || /^[._]/.test(_basename(path)))) {
       throw Object.assign(new Error('クイックメモの保存先が不正です'), { status: 400 });
     }
-    // 今の形式のシート定義を先に読み、無い時だけ旧い「シート名.md」を読む（「無い」以外の失敗はそのまま返す）。
+    // 今の形式のシート定義を先に読み、無い時・目印が欠けている時だけ旧い「シート名.md」や「クイックメモ.md」を読む（「無い」以外の失敗はそのまま返す）。
+    const isNotFound = error => error?.status === 404 || error?.name === 'NotFoundError'
+      || /^(?:not_found|path\/not_found)(?:\/|$)/.test(String(error?.code || error?.message || ''));
     const schemaPath = _joinPath(folder, SHEET_SCHEMA_FILE);
     let fm = null;
     try { fm = _parseFrontmatter(await provider.readText(schemaPath), schemaPath).frontmatter; }
     catch (error) {
-      if (!(error?.status === 404 || error?.name === 'NotFoundError'
-          || /^(?:not_found|path\/not_found)(?:\/|$)/.test(String(error?.code || error?.message || '')))) throw error;
-      fm = _parseFrontmatter(await provider.readText(_joinPath(folder, name + '.md'))).frontmatter;
+      if (!isNotFound(error)) throw error;
     }
-    if (fm.type !== 'settings-db') throw new Error('保存先のシートを確認できません');
+    if (!fm || (fm.type === 'settings-db' && fm.meldex_registry !== 'quick-memo-v1')) {
+      const candidates = name === 'クイックメモ' ? [name + '.md'] : [name + '.md', 'クイックメモ.md'];
+      for (const candidate of candidates) {
+        let legacyFm = null;
+        try { legacyFm = _parseFrontmatter(await provider.readText(_joinPath(folder, candidate))).frontmatter; }
+        catch (error) {
+          if (!isNotFound(error)) throw error;
+          continue;
+        }
+        if (legacyFm?.type === 'settings-db' && legacyFm.meldex_registry === 'quick-memo-v1') {
+          fm = fm ? { ...legacyFm, ...fm, type: 'settings-db', meldex_registry: 'quick-memo-v1' } : legacyFm;
+          break;
+        }
+        if (!fm && legacyFm) fm = legacyFm;
+      }
+    }
+    if (!fm || fm.type !== 'settings-db') throw new Error('保存先のシートを確認できません');
     return { path, folder, name, frontmatter: fm };
   }
 

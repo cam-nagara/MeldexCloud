@@ -715,6 +715,7 @@ async function _showDbConfigModal(dbPath, ctx) {
     migrateMediaBtn.disabled = true;
     let migrated = 0;
     let failed = 0;
+    const changes = [];
     try {
       const data = pivotData || await apiFetch('/pivot?path=' + encodeURIComponent(dbPath));
       const propertyTypes = getPropertyTypes(dbPath, localCtx) || {};
@@ -723,6 +724,7 @@ async function _showDbConfigModal(dbPath, ctx) {
         for (const [propName, values] of Object.entries(entity || {})) {
           if (!Array.isArray(values) || propertyTypes[propName]?.type !== 'image') continue;
           for (const candidate of values) {
+            const oldRaw = String(candidate?.value ?? '');
             const original = parseImagePropertyValue(candidate?.value);
             let changed = false;
             const next = [];
@@ -748,14 +750,29 @@ async function _showDbConfigModal(dbPath, ctx) {
             }
             if (changed) {
               const newValue = stringifyImagePropertyValue(next);
-              await _apiPutValue(candidate, { new_value: newValue });
+              const ref = { ...candidate, entry_path: candidate?.entry_path || entityPath, property: candidate?.property || propName };
+              await _apiPutValue(ref, { new_value: newValue });
               candidate.value = newValue;
+              changes.push({ ref, oldValue: oldRaw, newValue });
             }
           }
         }
       }
       const browserDataMode = window.MeldexRuntimeAdapter?.isBrowserDataMode?.() === true;
       if (migrated && !browserDataMode && typeof apiPost === 'function') await apiPost('/media/rebuild-refs', {});
+      if (changes.length && typeof historyPush === 'function') {
+        const histScope = typeof _dbViewConfigHistoryScope === 'function'
+          ? _dbViewConfigHistoryScope(dbPath)
+          : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
+        const applyValues = async useNew => {
+          for (const item of changes) {
+            await _apiPutValue(item.ref, { new_value: useNew ? item.newValue : item.oldValue });
+          }
+          if (!browserDataMode && typeof apiPost === 'function') await apiPost('/media/rebuild-refs', {});
+          if (typeof selectDatabase === 'function') await selectDatabase(dbPath, localCtx, { silent: true, forceReload: true });
+        };
+        historyPush('シート設定: 古い画像参照を移行', () => applyValues(false), () => applyValues(true), histScope);
+      }
       showStatus(failed ? `${migrated}件を移行し、${failed}件は元ファイルが見つからず残しました` : `${migrated}件の画像参照を移行しました`, failed > 0);
       if (migrated) await selectDatabase(dbPath, undefined, { silent: true, forceReload: true });
     } catch (error) {

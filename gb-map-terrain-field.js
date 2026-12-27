@@ -45,9 +45,12 @@
        if(e.kind==='wasteland')out[2]=out[2]*(1-f)+5*f;
        if(e.kind==='river'&&delta<0&&height<45&&out[1]>2)for(let ch=0;ch<3;ch++)out[3+ch]=out[3+ch]*(1-f)+[132,174,118][ch]*f;
      }
-     const high=clamp((height-32)/42),amplitude=3.6*high*detail;let fine=0,nx=0,ny=0,total=0;
-     for(let octave=0,frequency=48/Math.max(w,h),weight=1;octave<5;octave++,frequency*=3,weight*=.48){const n=noise(x*frequency,y*frequency,seed+octave*31),ridge=1-Math.abs(n[0]*2-1),sign=n[0]>.5?-2:2;fine+=(ridge-.6)*weight;nx+=sign*n[1]*frequency*weight;ny+=sign*n[2]*frequency*weight;total+=weight;}
-     height+=fine/total*amplitude;gx+=nx/total*amplitude;gy+=ny/total*amplitude;
+     const high=clamp((height-32)/42),amplitude=3.6*high*detail;
+     if(amplitude){
+       let fine=0,nx=0,ny=0,total=0;
+       for(let octave=0,frequency=48/Math.max(w,h),weight=1;octave<5;octave++,frequency*=3,weight*=.48){const n=noise(x*frequency,y*frequency,seed+octave*31),ridge=1-Math.abs(n[0]*2-1),sign=n[0]>.5?-2:2;fine+=(ridge-.6)*weight;nx+=sign*n[1]*frequency*weight;ny+=sign*n[2]*frequency*weight;total+=weight;}
+       height+=fine/total*amplitude;gx+=nx/total*amplitude;gy+=ny/total*amplitude;
+     }
      out[0]=clamp(height,0,100);out[6]=gx;out[7]=gy;out[8]=detail;return out;
    };
    const result={key,sample};scenes.set(key,result);while(scenes.size>2)scenes.delete(scenes.keys().next().value);return result;
@@ -57,14 +60,15 @@
    const data=new Uint8ClampedArray(width*height*4),s=scene(atlas),v=new Float64Array(9),exaggeration=Math.max(atlas.width,atlas.height)*.025;
    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
      s.sample(bounds[0]+(x+.5)/width*bounds[2],bounds[1]+(y+.5)/height*bounds[3],v);const h=v[0],temp=v[1],rain=clamp(v[2]/160),at=(y*width+x)*4;
-     let color=[v[3],v[4],v[5]],shade=1;
-     if(mode==='temperature'){const f=clamp((temp+35)/65);color=[92+f*144,152+30*Math.sin(f*Math.PI)-f*60,203-f*132];}
-     else if(mode==='rain')color=[214-rain*134,192-rain*58,137+rain*48];
-     else if(mode==='elevation'||display.vegetation===false){const f=clamp((h-20)/80);color=[181+f*47,199-f*30+f*f*62,148+f*80];}
+     let c0=v[3],c1=v[4],c2=v[5],shade=1;
+     if(mode==='temperature'){const f=clamp((temp+35)/65);c0=92+f*144;c1=152+30*Math.sin(f*Math.PI)-f*60;c2=203-f*132;}
+     else if(mode==='rain'){c0=214-rain*134;c1=192-rain*58;c2=137+rain*48;}
+     else if(mode==='elevation'||display.vegetation===false){const f=clamp((h-20)/80);c0=181+f*47;c1=199-f*30+f*f*62;c2=148+f*80;}
      if(['biomes','elevation','political'].includes(mode)&&display.terrain!==false){const dh=h>20?1.6/80*Math.pow((h-20)/80,.6):0,gx=v[6]*dh*exaggeration,gy=v[7]*dh*exaggeration,normal=Math.hypot(gx,gy,1),light=(gx*.55+gy*.65+.7)/normal;shade=clamp(.64+light*.5,.4,1.2);
-       if(mode==='biomes'){const rock=clamp((h-55)/35)*.6,snow=clamp((-temp-7)/15)*clamp((h-50)/30);color=color.map((c,k)=>(c*(1-rock)+[164,158,141][k]*rock)*(1-snow)+[238,243,239][k]*snow);}
+       if(mode==='biomes'){const rock=clamp((h-55)/35)*.6,snow=clamp((-temp-7)/15)*clamp((h-50)/30),ir=1-rock,is=1-snow;
+         c0=(c0*ir+164*rock)*is+238*snow;c1=(c1*ir+158*rock)*is+243*snow;c2=(c2*ir+141*rock)*is+239*snow;}
      }
-     for(let ch=0;ch<3;ch++)data[at+ch]=color[ch]*shade;
+     data[at]=c0*shade;data[at+1]=c1*shade;data[at+2]=c2*shade;
      data[at+3]=255;
      if(mode==='political'){data[at]=data[at+1]=data[at+2]=shade>1?255:0;data[at+3]=Math.abs(shade-1)*(shade>1?160:210);}
    }

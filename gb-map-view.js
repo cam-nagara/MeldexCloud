@@ -57,6 +57,8 @@
       this.interaction = new root.MeldexMapInteraction.Controller(this);
       this._pointer = event => this._paintPointer(event);
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => container.addEventListener(type, this._pointer, true));
+      this._noteUserInput = () => { this._userInputUntil = (root.performance?.now?.() ?? Date.now()) + 140; };
+      ['pointerdown', 'keydown', 'wheel'].forEach(type => root.document?.addEventListener?.(type, this._noteUserInput, { capture: true, passive: true }));
       this._observer = new ResizeObserver(() => this._resize());
       this._observer.observe(container);
     }
@@ -121,9 +123,14 @@
       else if (features.length) this._fitPoints(features.flatMap(f => f.points), this.map.getZoom());
     }
     setDocument(doc, readOnly = false) {
-      const rebuild = !this.map || this.doc?.coordinate_system !== doc.coordinate_system;
-      const projectionChanged = this.doc && (this.doc.coordinate_system !== doc.coordinate_system || this.doc.canvas.width !== doc.canvas.width || this.doc.canvas.height !== doc.canvas.height || !!this.doc.atlas !== !!doc.atlas || this.doc.atlas?.width !== doc.atlas?.width || this.doc.atlas?.height !== doc.atlas?.height || this.doc.background?.data_url !== doc.background?.data_url);
-      if (projectionChanged || this.doc?.features !== doc.features || readOnly || doc.atlas?.locked) { this.interaction.cancel(); if(this._atlasPainting)this.cancel(); }
+      const prev = this.doc;
+      const rebuild = !this.map || prev?.coordinate_system !== doc.coordinate_system;
+      const projectionChanged = prev && (prev.coordinate_system !== doc.coordinate_system || prev.canvas.width !== doc.canvas.width || prev.canvas.height !== doc.canvas.height || !!prev.atlas !== !!doc.atlas || prev.atlas?.width !== doc.atlas?.width || prev.atlas?.height !== doc.atlas?.height || prev.background?.data_url !== doc.background?.data_url);
+      const scaleSame = !rebuild && !projectionChanged && prev
+        && prev.scale?.distance_per_unit === doc.scale?.distance_per_unit
+        && prev.scale?.unit === doc.scale?.unit
+        && prev.scale?.north_degrees === doc.scale?.north_degrees;
+      if (projectionChanged || prev?.features !== doc.features || readOnly || doc.atlas?.locked) { this.interaction.cancel(); if(this._atlasPainting)this.cancel(); }
       this.doc = doc; this.readOnly = readOnly;
       this.container.classList.toggle('gb-map-native-atlas',!!doc.atlas);
       if (rebuild) this._create();
@@ -143,7 +150,7 @@
           });
         }
       }
-      this._terrain(); this._features(); this._indicators();
+      this._terrain(); this._features(); if (!scaleSame) this._indicators();
       if (rebuild) {
         // 開いた時に保存済みの位置へ合わせる・全体を収めるのは自動の表示で、利用者の操作ではない。
         this._automaticView = (this._automaticView || 0) + 1;
@@ -232,7 +239,7 @@
       if (feature.points.length === 1) this.map.panTo(this.latlng(feature.points[0]), { animate: false });
       else this._fitPoints(feature.points, this.doc.coordinate_system === 'local' ? 2 : 14);
       if (!this.selectedIds.has(feature.id)) this.select(feature.id);
-      else { this.selectedId = feature.id; this._features(); }
+      else if (this.selectedId !== feature.id) { this.selectedId = feature.id; this._features(); }
     }
     select(id) { this.selectedId = id; this.selectedIds = new Set(id ? [id] : []); this._features(); }
     setTool(tool, symbol = 'pin') {
@@ -244,7 +251,11 @@
     _terrain(override) {
       const doc = this.doc;
       // 地図のスタイル（羊皮紙の質感）と地名の書体は、地図の外枠の属性からCSSで切り替える。
-      if (this.container) { this.container.dataset.mapTheme = doc.map_style?.theme || 'standard'; this.container.dataset.mapLabelFont = doc.map_style?.label_font || 'standard'; }
+      if (this.container) {
+        const theme = doc.map_style?.theme || 'standard', labelFont = doc.map_style?.label_font || 'standard';
+        if (this.container.dataset.mapTheme !== theme) this.container.dataset.mapTheme = theme;
+        if (this.container.dataset.mapLabelFont !== labelFont) this.container.dataset.mapLabelFont = labelFont;
+      }
       if (doc.coordinate_system !== 'local') return;
       const bounds = [[-doc.canvas.height, 0], [0, doc.canvas.width]];
       if (!this.paper) this.paper = L.rectangle(bounds, { pane: 'map-paper', interactive: false, stroke: false, fillColor: '#ecede2', fillOpacity: 1 }).addTo(this.map);
@@ -264,8 +275,8 @@
         this.background?.remove();this.background=null;this._backgroundData=null;this.overlay?.remove();this.overlay=null;this.atlasTiles?.remove();
         const view=this,tileSize=256,pixelRatio=Math.min(2,root.devicePixelRatio||1),cw=doc.canvas.width,ch=doc.canvas.height;
         this._atlasTileAtlas=doc.atlas;this._atlasTileDisplay=baseDisplay;this._atlasTileStyle=doc.map_style||{};this._atlasTileGeometry={tileSize,pixelRatio,cw,ch};
-        const Tiles=L.GridLayer.extend({createTile(coords,done){const tile=document.createElement('img');tile.alt='';tile.setAttribute('role','presentation');const layer=this;
-          setTimeout(()=>{if(!layer._map)return;try{let ready=false;tile.onload=()=>{if(ready)return;ready=true;done(null,tile);};tile.onerror=()=>done(new Error('地形タイルを表示できません'),tile);view._paintAtlasTile(tile,coords);}catch(error){done(error,tile);view.callbacks.message?.(error.message);}},0);return tile;}});
+        const Tiles=L.GridLayer.extend({createTile(coords,done){const tile=document.createElement('img');tile.alt='';tile.setAttribute('role','presentation');
+          view._enqueueAtlasTile(this,tile,coords,done);return tile;}});
         this.atlasTiles=new Tiles({tileSize,minZoom:-5,maxZoom:3,pane:'map-background',zIndex:1,bounds:L.latLngBounds(bounds),noWrap:true,keepBuffer:1,updateWhenIdle:true}).addTo(this.map);this._atlasTileKey=baseKey;this._atlasEdits=JSON.parse(editsKey);this._atlasEditsKey=editsKey;return;
       }
       this.atlasTiles?.remove();this.atlasTiles=null;this._atlasTileKey=null;
@@ -283,38 +294,72 @@
       if (terrain) this.overlay = L.imageOverlay(terrainCanvas(terrain).toDataURL('image/png'), bounds, { interactive: false, pane: 'map-background', zIndex: 2, opacity: doc.background ? 0.7 : 1 }).addTo(this.map);
       this.background?.bringToBack();
     }
-    _visible(feature) {
-      const layer = this.doc.layers.find(l => l.id === feature.layer_id);
-      return !!layer && root.MeldexMapDisplay.visible(feature,root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility})) && (this.layerVisibility?.[layer.id] ?? layer.visible) && D().visibleInPeriod(feature, this.periodId)
+    _visible(feature, eff = null, layer = null) {
+      layer ||= this.doc.layers.find(l => l.id === feature.layer_id);
+      eff ||= root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility});
+      return !!layer && root.MeldexMapDisplay.visible(feature,eff) && (this.layerVisibility?.[layer.id] ?? layer.visible) && D().visibleInPeriod(feature, this.periodId)
         && (!this.featureKind || feature.kind === this.featureKind)
         && (!this.filter || (feature.label + ' ' + feature.tags.join(' ') + ' ' + feature.description).toLocaleLowerCase().includes(this.filter));
+    }
+    _removeFeatureItem(item) {
+      if (!item || !this.features) return;
+      if (item._mapArrow) { this.features.removeLayer(item._mapArrow); item._mapArrow = null; }
+      if (item._mapHandles) { for (const h of item._mapHandles) this.features.removeLayer(h); item._mapHandles = null; }
+      this.features.removeLayer(item);
     }
     _features() {
       if (!this.features) return;
       // 地点・図形と表示条件が前回と同じなら作り直さない（地形を1筆描くたびに全件を作り直し、0.8秒以上固まっていた）。
-      const doc = this.doc, featuresKey = JSON.stringify([doc.features, doc.layers, doc.display, this.elementVisibility, this.layerVisibility, this.periodId,
-        this.featureKind, this.filter, [...(this.selectedIds || [])], this.selectedId, this.readOnly, this.tool, this.editVertices, doc.coordinate_system, doc.canvas, !!doc.atlas]);
+      const doc = this.doc, hasSelected = !!(this.selectedIds?.size || this.selectedId);
+      const featuresKey = JSON.stringify([doc.features, doc.layers, doc.display, this.elementVisibility, this.layerVisibility, this.periodId,
+        this.featureKind, this.filter, [...(this.selectedIds || [])], this.selectedId, hasSelected && this.editVertices ? [this.readOnly, this.tool, true] : false,
+        doc.coordinate_system, doc.canvas, !!doc.atlas]);
       if (this._featuresKey === featuresKey && this._featuresKeyGroup === this.features && this._featuresKeyMap === this.map) return;
       this._featuresKey = featuresKey; this._featuresKeyGroup = this.features; this._featuresKeyMap = this.map;
-      // A large local point map must not recreate every marker for a rename or
-      // selection change. Keep the full renderer for atlases and line geometry.
-      const pointOnly = doc.coordinate_system === 'local' && !doc.atlas && doc.layers.length === 1 && doc.features.every(f => ['pin','label'].includes(f.kind));
-      const reusable = pointOnly && this._pointCacheGroup === this.features && this._pointCacheMap === this.map;
+      const reusable = this._pointCacheGroup === this.features && this._pointCacheMap === this.map;
       const previous = reusable ? new Map(this.items) : null;
-      const wanted = new Set(doc.features.filter(f => this._visible(f)).map(f => f.id));
+      const effDisplay = root.MeldexMapDisplay.effective({...doc.display,...this.elementVisibility});
+      const ordered = [], wanted = new Set();
+      for (const layer of [...doc.layers].reverse()) {
+        for (const feature of doc.features) {
+          if (feature.layer_id === layer.id && this._visible(feature, effDisplay, layer)) { ordered.push([layer, feature]); wanted.add(feature.id); }
+        }
+      }
+      const pointContext = JSON.stringify([doc.coordinate_system, doc.canvas, doc.display, this.elementVisibility, !!doc.atlas]);
+      const vectorContext = JSON.stringify([doc.coordinate_system, doc.canvas, !!doc.atlas, this.rotation]);
+      const vectorSpecs = [];
+      for (const [layer, feature] of ordered) {
+        if (feature.kind === 'pin' || feature.kind === 'label') continue;
+        const selected = this.selectedIds.has(feature.id) || feature.id === this.selectedId;
+        const editable = !this.readOnly && !layer.locked && this.tool === 'select';
+        vectorSpecs.push([feature.id, JSON.stringify([feature, layer.opacity, selected, selected && editable && !!this.editVertices, vectorContext])]);
+      }
+      const prevVectors = reusable ? (this._vectorSpecs || []) : [];
+      const allVectorsSame = reusable && vectorSpecs.length === prevVectors.length
+        && vectorSpecs.every(([id, key], idx) => prevVectors[idx][0] === id && prevVectors[idx][1] === key && previous?.get(id)?._mapRenderKey === key);
       if (previous) {
-        for (const [id,item] of previous) if (!wanted.has(id)) { this.features.removeLayer(item); this.items.delete(id); }
-      } else { this.features.clearLayers(); this.items.clear(); }
-      this._pointCacheGroup = pointOnly ? this.features : null; this._pointCacheMap = pointOnly ? this.map : null;
-      const renderContext = pointOnly ? JSON.stringify([doc.canvas,doc.display,this.elementVisibility,this.readOnly,this.tool]) : '';
-      for (const layer of [...this.doc.layers].reverse()) for (const feature of this.doc.features.filter(f => f.layer_id === layer.id && this._visible(f))) {
-        const selected = this.selectedIds.has(feature.id) || feature.id === this.selectedId, editable = !this.readOnly && !layer.locked && this.tool === 'select';
-        const renderKey = pointOnly ? JSON.stringify([feature,layer,selected,feature.id === this.selectedId,renderContext]) : '';
+        for (const [id, item] of previous) {
+          if (!wanted.has(id) || (!allVectorsSame && !item._mapIsPoint)) this._removeFeatureItem(item);
+        }
+      } else { this.features.clearLayers(); }
+      this._pointCacheGroup = this.features; this._pointCacheMap = this.map; this._vectorSpecs = vectorSpecs;
+      const nextItems = new Map();
+      let vectorIdx = 0;
+      for (const [layer, feature] of ordered) {
+        const isPoint = feature.kind === 'pin' || feature.kind === 'label';
+        const selected = this.selectedIds.has(feature.id) || feature.id === this.selectedId;
+        const editable = !this.readOnly && !layer.locked && this.tool === 'select';
+        const renderKey = isPoint
+          ? JSON.stringify([feature, layer.opacity, selected, feature.id === this.selectedId, pointContext])
+          : vectorSpecs[vectorIdx++][1];
         const retained = previous?.get(feature.id);
-        if (retained?._mapRenderKey === renderKey) continue;
-        if (retained) this.features.removeLayer(retained);
+        if (retained && (isPoint || allVectorsSame) && retained._mapRenderKey === renderKey) {
+          nextItems.set(feature.id, retained);
+          continue;
+        }
+        if (retained && isPoint) this._removeFeatureItem(retained);
         const points = D().drawPoints(feature, this.doc).map(p => this.latlng(p)), cart = root.MeldexMapTerrainRender.style(feature), marker = root.MeldexMapTerrainRender.marker(feature); let item;
-        if (['pin', 'label'].includes(feature.kind)) {
+        if (isPoint) {
           const el = document.createElement('span'); el.className = 'gb-map-pin' + (selected ? ' selected' : '') + (feature.id === this.selectedId ? ' gb-map-active-feature' : '') + (feature.kind === 'label' ? ' text-only' : '');
           el.style.color = feature.color; el.dataset.mapFeatureId = feature.id; el.dataset.mapRole = cart.role;
           el.dataset.mapRank = feature.cartography?.rank === 'minor' ? 'minor' : 'major';
@@ -346,8 +391,9 @@
           item = feature.kind === 'region' ? L.polygon(points, options) : L.polyline(points, options);
           if (feature.label) { const tip = document.createElement('span'); tip.textContent = feature.label; item.bindTooltip(tip); }
         }
-        this.items.set(feature.id, item);
-        if (pointOnly) item._mapRenderKey = renderKey;
+        item._mapIsPoint = isPoint;
+        item._mapRenderKey = renderKey;
+        nextItems.set(feature.id, item);
         item.addTo(this.features);
         item.on('keypress', event => {
           if (event.originalEvent?.key === 'Enter') { this.choose([feature.id], feature.id); this.container.focus({ preventScroll: true }); }
@@ -367,13 +413,26 @@
           });
         }
       }
+      this.items = nextItems;
+      const owner = this.container.closest?.('.gb-map-app')?._gbMapApp;
+      if (owner) root.MeldexMapChrome?.identifyControls(owner, [[this.container, 'surface']]);
       this._layoutLabels();
     }
     _layoutLabels(){
       if(!this.doc?.atlas||!this.map)return;
+      const eff=root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility});
+      const visibleLayers=new Set(this.doc.layers.filter(l=>l.opacity>0).map(l=>l.id));
+      const features=this.doc.features.filter(f=>this.items.has(f.id)&&visibleLayers.has(f.layer_id)&&root.MeldexMapDisplay.labels(f,eff));
+      if(!features.some(f=>f.cartography?.role&&['pin','label'].includes(f.kind))){this._labelPlan=new Map();return;}
       this._labelMeasure||=document.createElement('canvas').getContext('2d');
-      const measure=(text,cart)=>{this._labelMeasure.font=`${cart.fontWeight||400} ${cart.fontSize}px sans-serif`;return this._labelMeasure.measureText(text).width;};
-      const features=this.doc.features.filter(f=>this.items.has(f.id)&&root.MeldexMapDisplay.labels(f,root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility}))&&this.doc.layers.some(l=>l.id===f.layer_id&&l.opacity>0)),size=this.map.getSize();
+      this._labelWidthCache||=new Map();
+      const measure=(text,cart)=>{
+        const font=`${cart.fontWeight||400} ${cart.fontSize}px sans-serif`,key=font+'\0'+text;
+        let w=this._labelWidthCache.get(key);
+        if(w===undefined){this._labelMeasure.font=font;w=this._labelMeasure.measureText(text).width;if(this._labelWidthCache.size>4096)this._labelWidthCache.clear();this._labelWidthCache.set(key,w);}
+        return w;
+      };
+      const size=this.map.getSize();
       this._labelPlan=root.MeldexMapTerrainRender.labelLayout(features,p=>{const q=this.map.latLngToContainerPoint(this.latlng(p));return [q.x,q.y];},measure,{selected:this.selectedIds,bounds:[4,4,size.x-4,size.y-4]});
       for(const f of features){const role=f.cartography?.role;if(!role||!['pin','label'].includes(f.kind))continue;
         const el=this.items.get(f.id)?.getElement()?.querySelector('.gb-map-pin'),text=el?.querySelector(':scope>span'),plan=this._labelPlan.get(f.id),cart=root.MeldexMapTerrainRender.style(f);if(!el||!text)continue;
@@ -514,6 +573,24 @@
     }
     _atlasTileBox(coords){const g=this._atlasTileGeometry,a=this._atlasTileAtlas,size=g.tileSize/(2**coords.z);return [coords.x*size/g.cw*a.width,coords.y*size/g.ch*a.height,size/g.cw*a.width,size/g.ch*a.height];}
     _paintAtlasTile(tile,coords,resolution){const g=this._atlasTileGeometry;tile.src=root.MeldexMapAzgaar.url(this._atlasTileAtlas,{bounds:this._atlasTileBox(coords),resolution:resolution||g.tileSize*g.pixelRatio,display:this._atlasTileDisplay,style:this._atlasTileStyle?.theme,contours:!!this._atlasTileStyle?.contours,contourInterval:this._atlasTileStyle?.contour_interval||10});}
+    _enqueueAtlasTile(layer,tile,coords,done){
+      (this._atlasCreateQueue||=[]).push({layer,tile,coords,done});
+      if(this._atlasCreateScheduled)return;
+      this._atlasCreateScheduled=true;
+      const schedule=fn=>root.document?.hidden?setTimeout(fn,0):root.requestAnimationFrame(()=>setTimeout(fn,0));
+      const step=()=>{
+        const q=this._atlasCreateQueue,wait=(this._userInputUntil||0)-(root.performance?.now?.()??Date.now());
+        if(q?.length&&(wait>0||this.interaction?.drag||this._atlasPainting||this._painting)){setTimeout(step,Math.max(16,Math.ceil(wait)));return;}
+        while(q?.length){
+          const {layer:l,tile:t,coords:c,done:cb}=q.shift();
+          if(!l?._map||!t.isConnected||this._destroyed){continue;}
+          try{let ready=false;t.onload=()=>{if(ready)return;ready=true;cb(null,t);};t.onerror=()=>cb(new Error('地形タイルを表示できません'),t);this._paintAtlasTile(t,c);}catch(error){cb(error,t);this.callbacks.message?.(error.message);}
+          if(q.length){schedule(step);return;}
+        }
+        this._atlasCreateScheduled=false;
+      };
+      schedule(step);
+    }
     // 描き込みの範囲に掛かるタイルだけを、まず粗く・すぐに、続けて本来の細かさで描き直す。
     // 1枚ずつ別の処理単位に分け、描いている間も画面操作を止めない。
     _redrawAtlasTiles(box){
@@ -625,6 +702,7 @@
       this.interaction.destroy();
       this._observer.disconnect();
       if (this._dismissTooltips) document.removeEventListener('gb:tooltips-dismiss', this._dismissTooltips);
+      if (this._noteUserInput) ['pointerdown', 'keydown', 'wheel'].forEach(type => root.document?.removeEventListener?.(type, this._noteUserInput, true));
       const map = this.map; this.map = null; removeMap(map);
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => this.container.removeEventListener(type, this._pointer, true));
     }

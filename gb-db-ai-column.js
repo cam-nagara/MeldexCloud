@@ -778,6 +778,20 @@ function _ptBindAiAutofillSection(root, section, dbPath, propName, ctx) {
           const saved = await apiPut('/sheet-ai-column/settings', { auto_enabled: wanted });
           _ptAiSettingsCache = { ...(_ptAiSettingsCache || {}), settings: saved?.settings || { auto_enabled: wanted } };
           _ptAiSettingsLoadedAt = Date.now();
+          if (typeof historyPush === 'function') {
+            const prev = !wanted;
+            const applyAutoSetting = async nextVal => {
+              const res = await apiPut('/sheet-ai-column/settings', { auto_enabled: nextVal });
+              _ptAiSettingsCache = { ...(_ptAiSettingsCache || {}), settings: res?.settings || { auto_enabled: nextVal } };
+              _ptAiSettingsLoadedAt = Date.now();
+              const liveToggle = document.getElementById('pt-ai-app-auto');
+              if (liveToggle) liveToggle.checked = nextVal;
+            };
+            const histScope = typeof _dbViewConfigHistoryScope === 'function'
+              ? _dbViewConfigHistoryScope(dbPath)
+              : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
+            historyPush('列設定: 自動生成を許可（全シート共通）', () => applyAutoSetting(prev), () => applyAutoSetting(wanted), histScope);
+          }
           if (typeof showStatus === 'function') showStatus(wanted ? '全シート共通の自動生成を許可しました' : '全シート共通の自動生成をオフにしました');
         } catch (error) {
           appToggle.checked = !wanted;

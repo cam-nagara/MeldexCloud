@@ -141,7 +141,14 @@ const MeldexCloudFormRelay = (() => {
   async function accept({ artifactPath, artifactFolderId, envelope }, io) {
     validateEnvelope(envelope);
     artifactPath = await resolveArtifactPath(artifactPath, artifactFolderId, io);
-    const published = publicationConfig((await io.read(artifactPath)).content);
+    let artifactContent;
+    try { artifactContent = (await io.read(artifactPath)).content; }
+    catch (error) {
+      if (Number(error?.status) === 404 || /not_found/i.test(String(error?.code || error?.message || '')))
+        throw new Error('このフォームは受付停止中です');
+      throw error;
+    }
+    const published = publicationConfig(artifactContent);
     if (!published.form_submit_enabled || published.intake?.channel_id !== envelope.channel_id
       || published.intake?.generation && published.intake.generation !== envelope.generation)
       throw new Error('このフォームは受付停止中です');
@@ -210,7 +217,18 @@ const MeldexCloudFormRelay = (() => {
               throw Object.assign(new Error('保存先の読み取り権限がありません'), { status: 403 });
             // The respondent can create this folder after an earlier empty poll.
             // Refresh only the intake folder instead of retaining a cached miss.
-            if (!await provider.refreshMetadata(path)) return [];
+            if (!await provider.refreshMetadata(path, { skipMissingGuard: true })) return [];
+            const forget = globalThis.MeldexDropboxAuth?.forgetReadFolderEntries;
+            if (typeof forget === 'function' && typeof provider._dropboxLocation === 'function') {
+              let dir = String(path || '').replace(/\/+$/, '');
+              for (let depth = 0; depth < 3; depth += 1) {
+                const loc = provider._dropboxLocation(dir);
+                if (loc?.path) await forget(loc.path, loc);
+                if (!dir) break;
+                const slash = dir.lastIndexOf('/');
+                dir = slash > 0 ? dir.slice(0, slash) : '';
+              }
+            }
           }
           const items = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&all_files=true', { silentError: true, skipBrowseCache: true, cache: 'no-store' });
           return Array.isArray(items) ? items : items.items || [];
@@ -294,7 +312,13 @@ const MeldexCloudFormRelay = (() => {
       try {
         const io = appIo(event.data.envelope?.channel_id);
         const request = { ...event.data, artifactPath: await resolveArtifactPath(event.data.artifactPath, event.data.artifactFolderId, io), artifactFolderId: '' };
-        const content = (await io.read(request.artifactPath)).content;
+        let content;
+        try { content = (await io.read(request.artifactPath)).content; }
+        catch (error) {
+          if (Number(error?.status) === 404 || /not_found/i.test(String(error?.code || error?.message || '')))
+            throw new Error('受付が停止・変更されています');
+          throw error;
+        }
         const cfg = publicationConfig(content);
         if (!cfg.form_submit_enabled || cfg.intake?.channel_id !== event.data.envelope?.channel_id
           || cfg.intake?.generation && cfg.intake.generation !== event.data.envelope?.generation) throw new Error('受付が停止・変更されています');

@@ -549,6 +549,25 @@
     const htmlId = '__html__';
     const inlineNote = options.inlineNotePanel;
     const inlineNoteId = '__inline_note__';
+    const isTopicSlotId = id => id === columnsId || String(id || '').startsWith(layoutIdPrefix);
+    function builtinTopicOrder(state) {
+      const colsKey = window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns';
+      const ordered = [];
+      for (const rawId of (state?.tabOrder || [])) {
+        if (rawId === colsKey) {
+          if (columns && !ordered.includes(columnsId)) ordered.push(columnsId);
+        } else if (layoutsById.has(String(rawId))) {
+          const lid = layoutIdPrefix + String(rawId);
+          if (!ordered.includes(lid)) ordered.push(lid);
+        }
+      }
+      if (columns && !ordered.includes(columnsId)) ordered.unshift(columnsId);
+      topicLayouts.forEach(layout => {
+        const lid = layoutIdPrefix + layout.id;
+        if (!ordered.includes(lid)) ordered.push(lid);
+      });
+      return ordered;
+    }
     section.classList.toggle('is-unified', !!columns);
     section.classList.toggle('is-empty', attachments.length === 0 && !columns && !inlineNote);
     const list = document.createElement('div');
@@ -620,7 +639,7 @@
           const scrollLeft = list.scrollLeft;
           const focusedId = list.contains(document.activeElement) ? document.activeElement?.dataset.attachmentId : null;
           const defaultOrder = [
-            ...(columns ? [columnsId] : []), ...topicLayouts.map(layout => layoutIdPrefix + layout.id),
+            ...builtinTopicOrder(currentLayouts),
             ...(htmlPanel ? [htmlId] : []), ...(inlineNote ? [inlineNoteId] : []), ...attachments.map(item => item.id),
           ];
           const remaining = new Set(defaultOrder);
@@ -888,12 +907,18 @@
     function applyTabPrefs(defaultOrder) {
       const prefs = readTabPrefs();
       const rows = tabRows();
-      if (prefs.order.length || defaultOrder?.length) {
+      if (prefs.order.length || defaultOrder?.length || topicLayouts.length) {
         const rank = new Map(prefs.order.map((id, index) => [id, index]));
         const baseRank = new Map((defaultOrder || rows.map(row => row.dataset.attachmentId)).map((id, index) => [id, index]));
-        const ordered = rows.map((row, index) => ({ row, index: baseRank.get(row.dataset.attachmentId) ?? index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
+        let ordered = rows.map((row, index) => ({ row, index: baseRank.get(row.dataset.attachmentId) ?? index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
           .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
           .map(item => item.row);
+        if (topicLayouts.length > 0) {
+          const byId = new Map(ordered.map(row => [row.dataset.attachmentId, row]));
+          const topicRows = builtinTopicOrder(readLayoutState()).map(id => byId.get(id)).filter(Boolean);
+          let cursor = 0;
+          ordered = ordered.map(row => (isTopicSlotId(row.dataset.attachmentId) && cursor < topicRows.length ? topicRows[cursor++] : row));
+        }
         ordered.forEach((row, index) => {
           const current = tabRows()[index];
           if (current !== row) list.insertBefore(row, current || null);
@@ -1204,8 +1229,20 @@
       event.preventDefault(); event.stopPropagation();
       const target = list.querySelector('.gb-tab-drop-before, .gb-tab-drop-after');
       if (target && target !== draggingTabRow) {
-        list.insertBefore(draggingTabRow, target.classList.contains('gb-tab-drop-before') ? target : target.nextSibling);
+        const placeAfter = target.classList.contains('gb-tab-drop-after');
+        const fromAttr = draggingTabRow.dataset.attachmentId;
+        const toAttr = target.dataset.attachmentId;
+        list.insertBefore(draggingTabRow, placeAfter ? target.nextSibling : target);
         saveTabPrefs();
+        if (!options.readOnly && typeof options.topicLayoutContext === 'function'
+            && isTopicSlotId(fromAttr) && isTopicSlotId(toAttr) && window.GBEntityLayout?.reorderTabs) {
+          const colsKey = window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns';
+          const toLayoutKey = id => (id === columnsId ? colsKey : String(id).slice(layoutIdPrefix.length));
+          const ctx = options.topicLayoutContext() || {};
+          if (ctx.grid && ctx.dbPath) {
+            window.GBEntityLayout.reorderTabs(ctx.grid, ctx.dbPath, toLayoutKey(fromAttr), toLayoutKey(toAttr), placeAfter, ctx.rerender);
+          }
+        }
       }
       clearTabDropMarks();
     });
@@ -1260,6 +1297,14 @@
       tab.setAttribute('aria-controls', desc.controls); tab.setAttribute('aria-selected', 'false');
       tab.tabIndex = -1;
       tab.addEventListener('click', event => { event.stopPropagation(); selectAttachment(desc.selectable); });
+      tab.addEventListener('dblclick', event => {
+        const layoutId = tabDescriptors.get(desc.id)?.descriptor?.selectable?.topicLayoutId;
+        if (!layoutId || options.readOnly || typeof options.topicLayoutContext !== 'function') return;
+        event.preventDefault(); event.stopPropagation();
+        const renameItem = window.GBEntityLayout?.topicLayoutTabMenuItems?.(more, { ...options.topicLayoutContext(), layoutId })
+          ?.find(entry => entry.key === 'rename');
+        renameItem?.run?.();
+      });
       tab.addEventListener('keydown', event => navigateTab(event, tab));
       row.addEventListener('click', event => { if (!event.target.closest('button')) selectAttachment(desc.selectable); });
       const more = document.createElement('button');
@@ -1282,17 +1327,20 @@
     }
 
     function appendBuiltinTabs() {
-      if (columns) appendTabRow({
-        id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
-        e2eId: 'entity-topic-columns-tab', controls: columns.id,
-      });
-      topicLayouts.forEach(layout => {
-        const id = layoutIdPrefix + layout.id;
-        appendTabRow({
-          id, label: layout.name || 'レイアウト', selectable: { id, topicLayoutId: layout.id },
-          iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
-        });
-      });
+      for (const slotId of builtinTopicOrder(readLayoutState())) {
+        if (slotId === columnsId) {
+          if (columns) appendTabRow({
+            id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
+            e2eId: 'entity-topic-columns-tab', controls: columns.id,
+          });
+        } else {
+          const layout = layoutsById.get(slotId.slice(layoutIdPrefix.length));
+          if (layout) appendTabRow({
+            id: slotId, label: layout.name || 'レイアウト', selectable: { id: slotId, topicLayoutId: layout.id },
+            iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
+          });
+        }
+      }
       if (htmlPanel) appendTabRow({
         id: htmlId, label: 'HTML', selectable: { id: htmlId }, iconSource: { kind: 'file', name: 'page.html' },
         e2eId: 'entity-topic-html-tab', controls: htmlPanel.id,

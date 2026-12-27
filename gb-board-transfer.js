@@ -206,9 +206,25 @@
     return match ? { label: match[1].trim(), path: match[2].trim() } : null;
   }
 
+  // Windows の CF_UNICODETEXT は WebView では text/plain。担当範囲を開く
+  // 形式だけを取り込み、任意のコマンドや別の URI を外部アプリに渡さない。
+  function paintTaskLink(value) {
+    const text = String(value || '').trim();
+    if (text.length > 4096) return null;
+    const m = /^meldpaint:\/\/open\?protocol_v=2&work_id=([\w.%~-]+)&page_id=([\w.%~-]+)&panel_id=[\w-]{0,128}&file_layer_id=([1-9]\d{0,9}|part-[\w-]{1,123})$/.exec(text);
+    if (!m) return null;
+    if (/^\d+$/.test(m[3]) && !(Number(m[3]) > 0 && Number(m[3]) <= 4294967295)) return null;
+    try {
+      const work = decodeURIComponent(m[1]), page = decodeURIComponent(m[2]);
+      if ([work, page].some(v => v.length > 512 || /[\s\x00-\x1f\x7f\/\\?#&=]/.test(v))) return null;
+      return { kind: 'link', label: 'Meld Paint 担当範囲（' + page + '・' + m[3] + '）', path: text, linkType: 'html' };
+    } catch { return null; }
+  }
+
   function plainLineSpec(line) {
     const text = String(line || '').trim();
     if (!text) return null;
+    if (/^meldpaint:/i.test(text)) return paintTaskLink(text);
     const markdown = parseMarkdownLink(text);
     if (markdown) {
       const meldexPath = meldexPathFromUrl(markdown.path);
@@ -1023,6 +1039,7 @@
     captureBoardCopy,
     handlePasteEvent,
     processTransfer,
+    paintTaskLink,
     preparePastePoint,
     requestPaste,
     setEntityDragData,

@@ -36,11 +36,17 @@ function _bdResolveOpenType(type) {
   return type || 'page';
 }
 
+function _bdPaintTaskLink(path) {
+  return typeof window !== 'undefined' && window.MeldexBoardTransfer?.paintTaskLink?.(path);
+}
+
 function _bdIsExternalUrl(path) {
+  if (_bdPaintTaskLink(path)) return true;
   return /^(https?:\/\/|mailto:|tel:)/i.test(String(path || '').trim());
 }
 
 function _bdIsExternalActionUrl(path) {
+  if (_bdPaintTaskLink(path)) return true;
   return /^(mailto:|tel:)/i.test(String(path || '').trim());
 }
 
@@ -321,6 +327,8 @@ function _bdInferLinkType(path, explicitType) {
 }
 
 function _bdResolveLinkedEntry(path, label, linkType) {
+  const task = _bdPaintTaskLink(path);
+  if (task) return { type: task.linkType, label: label || task.label, path: task.path, urlExternal: true };
   if (typeof GBLinkRouter !== 'undefined' && typeof GBLinkRouter.resolve === 'function') {
     const common = GBLinkRouter.resolve(path, { label, linkType });
     if (common?.external) {
@@ -566,6 +574,12 @@ function _bdActivateNavEntryInPane(targetPaneId, entry, options) {
 }
 
 async function bdOpenLinkedPath(path, label, options) {
+  // 既存ボードのリンクも開く時に検証する。プレビュー生成やドロップだけでは起動しない。
+  if (/^meldpaint:/i.test(String(path || '').trim())) {
+    const task = _bdPaintTaskLink(path);
+    if (!task) return false;
+    return _bdOpenExternalActionUrl(task.path);
+  }
   const opts = options || {};
   const standaloneType = _bdResolveOpenType(_bdInferLinkType(path, opts.linkType));
   return MeldexBoardOpenTarget.open(path, opts.target, {
@@ -829,6 +843,8 @@ const MeldexBoardOpenTarget = Object.freeze({
     let resolved = _bdResolveOpenInput(nodeOrPath, options);
     if (!resolved.path) return false;
     const seq = ++_bdLinkOpenSeq;
+    // カードの明示操作では、汎用HTMLの解決やペイン切替より先に担当URIを検証する。
+    if (/^meldpaint:/i.test(resolved.path)) return bdOpenLinkedPath(resolved.path, resolved.label);
     const target = explicitTarget == null || explicitTarget === ''
       ? _bdGetDefaultOpenTarget()
       : _bdNormalizeOpenTarget(explicitTarget);

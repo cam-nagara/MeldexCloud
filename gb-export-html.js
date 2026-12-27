@@ -1169,6 +1169,70 @@ ${bodyHtml}
     }
   }
 
+  function _normPublishPath(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  }
+
+  async function _waitFormIntakeIdle(app) {
+    const deadline = Date.now() + 10000;
+    while (app?._formIntakeBusy && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+
+  async function _retirePreviousPublishedHtml({ browserData, kind, prevHtmlPath, prevHtmlEtag, prevVaultPath, mergedCfg, publishCtx }) {
+    if (browserData && prevVaultPath) {
+      let provider = null;
+      const purgeDeletedMeta = () => {
+        if (typeof provider?._findCachedMeta !== 'function' || typeof provider?.invalidateReadCache !== 'function') return;
+        for (let guard = 0; guard < 8; guard += 1) {
+          const { hit, meta, key: alias } = provider._findCachedMeta(prevVaultPath) || {};
+          if (!hit || meta == null || typeof alias !== 'string') break;
+          provider.invalidateReadCache(alias);
+        }
+      };
+      try {
+        provider = await globalThis.MeldexStorageAdapter?.getProvider?.();
+        if (typeof provider?.deletePath === 'function') {
+          await provider.deletePath(prevVaultPath);
+          purgeDeletedMeta();
+          return;
+        }
+      } catch (error) {
+        if (Number(error?.status) === 404 || /not_found/i.test(String(error?.code || error?.message || ''))) {
+          provider?.invalidateReadCache?.(prevVaultPath);
+          purgeDeletedMeta();
+          return;
+        }
+      }
+    }
+    let stoppedPkg = null;
+    try {
+      const stoppedCfg = { ...mergedCfg, form_submit_enabled: false, form_submit_token: '', intake: null };
+      stoppedPkg = typeof MeldexPublicRuntime.buildPublishPackage === 'function'
+        ? await MeldexPublicRuntime.buildPublishPackage(kind, stoppedCfg)
+        : { html: await MeldexPublicRuntime.buildPublishHtml(kind, stoppedCfg), assets: [] };
+    } catch { return; }
+    if (!stoppedPkg?.html) return;
+    if (browserData && prevVaultPath) {
+      try {
+        await apiPut('/file?path=' + encodeURIComponent(prevVaultPath), {
+          content: '\uFEFF' + stoppedPkg.html,
+          ...(prevHtmlEtag ? { if_match_etag: prevHtmlEtag } : {}),
+        }, { silentError: true });
+      } catch { /* 旧公開ファイルの削除・停止反映失敗時も新トークンで拒否される */ }
+    } else if (!browserData && prevHtmlPath && prevHtmlEtag) {
+      try {
+        await apiPost('/save-file-direct', {
+          path: prevHtmlPath,
+          content: '\uFEFF' + stoppedPkg.html,
+          if_match_etag: prevHtmlEtag,
+          publish_context: _publishSaveContext(publishCtx),
+        }, { silentError: true });
+      } catch { /* 旧公開ファイルの停止反映失敗時も新トークンで拒否される */ }
+    }
+  }
+
   async function publishCurrentView(viewType, opts) {
     const publishOpts = opts || {};
     let publishCtx = publishOpts.contextSnapshot
@@ -1200,28 +1264,63 @@ ${bodyHtml}
       return false;
     }
     const browserData = typeof MeldexExportSave !== 'undefined' && !!MeldexExportSave.isBrowserDataContext?.();
+    const prevHtmlPath = String(cfg?.html_path || '');
+    const prevHtmlEtag = String(cfg?.html_etag || '');
+    const prevVaultPath = String(cfg?.html_vault_path || (browserData ? prevHtmlPath : '') || '');
+    const hadPreviousPublication = Boolean(prevHtmlPath || prevVaultPath);
+    const hasFormSubmission = (kind === 'form-app' || kind === 'database') && Boolean(cfg?.form_submit_enabled);
+    let effectiveToken = String(cfg?.form_submit_token || '');
     let formTargetPath = '';
     let formIntake = null;
     if (kind === 'form-app' && browserData) {
       formTargetPath = String(publishOpts.targetPath || (!publishOpts.changePath && (cfg.html_vault_path || cfg.html_path)) || '');
-      if (!formTargetPath) formTargetPath = await pickPublishTargetPath(publishCtx, cfg);
+      if (!formTargetPath) formTargetPath = await MeldexExportHtml.pickPublishTargetPath(publishCtx, cfg);
       if (!formTargetPath || !isPublishContextSnapshotCurrent(publishCtx, true)) return false;
       const app = _publishFormAppForPath(publishCtx.path);
+      const isCloudPathChange = Boolean(prevVaultPath && _normPublishPath(formTargetPath) !== _normPublishPath(prevVaultPath));
+      if (isCloudPathChange && cfg.form_submit_enabled && cfg.intake_channel && typeof MeldexCloudFormRelay?.drainApp === 'function') {
+        await _waitFormIntakeIdle(app);
+        const drained = await MeldexCloudFormRelay.drainApp(app);
+        if (drained && (drained.failed > 0 || drained.queued > 0)) {
+          showStatus('変更前の公開先に未取り込みの回答があるため、公開先の変更を中止しました', true);
+          return false;
+        }
+      }
       const channel = cfg.intake_channel || await MeldexCloudFormRelay.createChannel();
-      app._update(doc => { doc.publish = { ...doc.publish, intake_channel: channel }; }, { history: false });
-      if (!await app.flush()) return false;
-      cfg = getPublishConfigForContext(publishCtx);
+      if (!cfg.intake_channel) {
+        app._update(doc => { doc.publish = { ...doc.publish, intake_channel: channel }; }, { history: false });
+        if (!await app.flush()) return false;
+        cfg = getPublishConfigForContext(publishCtx);
+      }
+      effectiveToken = String(cfg?.form_submit_token || '');
+      if (isCloudPathChange && hasFormSubmission && typeof _publishToken === 'function') {
+        effectiveToken = _publishToken();
+      }
       const folderPath = formTargetPath.includes('/') ? formTargetPath.slice(0, formTargetPath.lastIndexOf('/')) : '';
-      const folder = await MeldexStorageAdapter.getProvider().getMetadata(folderPath);
+      const provider = await MeldexStorageAdapter.getProvider();
+      let folder = await provider.getMetadata(folderPath);
+      if (!folder?.id) {
+        folder = await provider.getMetadata(folderPath, { bypassMetaCache: true, skipMissingGuard: true });
+      }
       if (!folder?.id) throw new Error('公開先フォルダの識別番号を確認できません');
       formIntake = { channel_id: channel.id, public_key: channel.publicKey, artifact_path: formTargetPath,
         folder_id: folder.id,
-        generation: await MeldexCloudFormRelay.generation(cfg.form_source_id, cfg.form_submit_token),
+        generation: await MeldexCloudFormRelay.generation(cfg.form_source_id, effectiveToken),
         cloud_url: new URL(location.pathname, location.origin).href };
+    } else if (!browserData && hadPreviousPublication && hasFormSubmission && typeof _publishToken === 'function') {
+      const explicitTarget = String(publishOpts.targetPath || '');
+      const sameExplicit = Boolean(explicitTarget) && (
+        _normPublishPath(explicitTarget) === _normPublishPath(prevVaultPath)
+        || _normPublishPath(explicitTarget) === _normPublishPath(prevHtmlPath)
+      );
+      if (publishOpts.changePath ? !sameExplicit : Boolean(explicitTarget && !sameExplicit)) {
+        effectiveToken = _publishToken();
+      }
     }
     // 公開設定にコンテキスト由来の値を合成してランタイムへ渡す
     const mergedCfg = {
       ...cfg,
+      form_submit_token: effectiveToken,
       title: _getViewTitle(kind),
       db_path: kind === 'board' ? '' : (publishCtx.path || cfg.db_path || ''),
       board_snapshot: publishCtx.board || null,
@@ -1260,7 +1359,7 @@ ${bodyHtml}
     }
     if (!targetPath && browserData) {
       // Cloud版にはOSの保存ダイアログが無い。フォルダツリーで保存先フォルダを選ぶ。
-      targetPath = publishOpts.changePath ? await pickPublishTargetPath(publishCtx, cfg) : String(cfg.html_path || '');
+      targetPath = publishOpts.changePath ? await MeldexExportHtml.pickPublishTargetPath(publishCtx, cfg) : String(cfg.html_path || '');
       if (!targetPath) return false;
     }
     if (targetPath) {
@@ -1290,12 +1389,19 @@ ${bodyHtml}
       && typeof savePublishConfigForContext === 'function') {
       const next = {
         ...(cfg || {}),
+        ...(effectiveToken ? { form_submit_token: effectiveToken } : {}),
         html_path: result.path,
         html_etag: result.etag || '',
         html_vault_path: result.vault_relative_path || (browserData ? result.path : ''),
         last_published_at: new Date().toISOString(),
       };
       await savePublishConfigForContext(publishCtx, next);
+      const newVaultPath = String(next.html_vault_path || '');
+      const movedCloud = browserData && prevVaultPath && _normPublishPath(prevVaultPath) !== _normPublishPath(newVaultPath);
+      const movedDesktop = !browserData && prevHtmlPath && _normPublishPath(prevHtmlPath) !== _normPublishPath(result.path);
+      if ((kind === 'form-app' || kind === 'database') && (movedCloud || movedDesktop)) {
+        await _retirePreviousPublishedHtml({ browserData, kind, prevHtmlPath, prevHtmlEtag, prevVaultPath, mergedCfg, publishCtx });
+      }
       if (kind === 'form-app') _publishFormAppForPath(publishCtx.path)?._scheduleResponseIntake?.();
     }
     if (result?.path) _reportPublishedLocation(result, browserData);

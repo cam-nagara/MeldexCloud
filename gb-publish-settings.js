@@ -467,6 +467,8 @@ function bindPublishSettingsPanel(root, options) {
       const cfg = getPublishConfigForContext(ctx);
       const pathInput = panel.querySelector('#publish-html-path');
       if (pathInput) pathInput.value = cfg.html_path || '';
+      const tokenInput = panel.querySelector('#publish-form-token');
+      if (tokenInput) tokenInput.value = cfg.form_submit_token || '';
     } catch (error) {
       if (typeof showStatus === 'function') showStatus('公開設定を保存できませんでした: ' + (error?.message || error), true);
     } finally {

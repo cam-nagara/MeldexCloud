@@ -130,6 +130,152 @@
     return true;
   }
 
+  function importPaintTasks(component, exporting = false) {
+    const generation = window.MeldexProductionApi.contextGeneration?.();
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.setAttribute('aria-label', 'Meld Paintの担当範囲を選択');
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        if (file.size > 8 * 1024 * 1024) throw new Error('担当範囲のJSONは8MBまでです');
+        const source = JSON.parse(await file.text());
+        if (source?.kind !== 'meldpaint.tasks' || source.schema_version !== 1 || !Array.isArray(source.tasks)) {
+          throw new Error('Meld Paintの進行管理から書き出したJSONを選んでください');
+        }
+        if (exporting) {
+          if (!Number.isSafeInteger(source.schedule_revision)) throw new Error('Paintの最新版の担当範囲を選択してください');
+          const current_user = typeof getUsername === 'function' ? String(getUsername() || '').trim() : '';
+          if (!await cfConfirm('「' + String(source.work_title || '').slice(0,64) + '」の担当範囲と照合し、予定をJSONに書き出しますか？ 担当者のアカウントIDが含まれます。')) return;
+          const api = window.MeldexProductionApi;
+          if (generation !== api.contextGeneration?.()) throw new Error('ワークスペースが変わりました');
+          const result = await api.importPaintTasks({source, current_user, assign_local_to_self:true,
+            export_schedule:true, prepare_dialog:MeldexExportSave.usesNativeSaveDialog?.() === true});
+          if (generation !== api.contextGeneration?.()) throw new Error('ワークスペースが変わりました');
+          await MeldexExportSave.saveText(JSON.stringify(result.schedule), {title:'Meldex予定-' + source.work_id,
+            extension:'.json', dialogTitle:'Meld Paint用に予定を書き出す', paintTicket:result.paint_ticket});
+          return;
+        }
+        const first = new Date();
+        first.setHours(first.getHours() + 1, 0, 0, 0);
+        const two = number => String(number).padStart(2, '0');
+        const suggested = first.getFullYear() + '-' + two(first.getMonth() + 1) + '-' + two(first.getDate()) + ' ' + two(first.getHours()) + ':00';
+        const start = await cfPrompt('担当範囲を並べる開始日時（YYYY-MM-DD HH:MM）', suggested);
+        if (!start) return;
+        const minutes = await cfPrompt('1件あたりの作業時間（分）', '60');
+        if (!minutes) return;
+        if (!/^\d{1,4}$/.test(minutes) || +minutes < 1 || +minutes > 1440) throw new Error('作業時間は1～1440分で指定してください');
+        const current_user = typeof getUsername === 'function' ? String(getUsername() || '').trim() : '';
+        const assign_local_to_self = !!current_user && source.tasks.some(task => !task?.account_id);
+        const local = assign_local_to_self ? '単独利用時は、アカウントIDのない担当範囲を自分に割り当てます。' : '';
+        if (!await cfConfirm('「' + String(source.work_title || '無題作品').slice(0, 64) + '」の担当範囲をこのワークスペースに取り込みますか？\n' +
+          source.tasks.length + '件のうち、新しい担当範囲を ' + start + ' から各' + minutes + '分で並べます。共有時は担当者を照合できない項目を除きます。' + local)) return;
+        if (generation !== window.MeldexProductionApi.contextGeneration?.()) throw new Error('ワークスペースが変わりました。取り込み先を確認してください');
+        const result = await window.MeldexProductionApi.importPaintTasks({ source, start, minutes: +minutes, current_user, assign_local_to_self, date_history:true });
+        rememberPaintDates(component, generation, current_user, result);
+        if (result.created || result.updated) {
+          window.MeldexProductionApi.invalidateReady();
+          _pmRunCalendarToolbarAction(component, 'reload');
+        }
+        _pmStatus('担当範囲を' + result.created + '件追加しました。更新' + (result.updated || 0) + '件、登録済み' + result.existing + '件、担当者を確認できないため除外' + result.unmapped + '件', result.unmapped > 0);
+      } catch (error) {
+        _pmStatus(error instanceof SyntaxError ? '担当範囲のJSONを読み込めませんでした' : error?.message || '担当範囲を取り込めませんでした', true);
+      }
+    }, { once: true });
+    input.click();
+  }
+
+  async function showPaintWorkspaceId() {
+    const exchange = window.MeldPaintExchange;
+    const generation = window.MeldexProductionApi.contextGeneration();
+    try {
+      const id = await exchange.workspaceId();
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error('Paintで使用できるワークスペースIDを確認できません');
+      const message = 'Meld Paintの予定連携用ワークスペースID\n' + id
+        + '\n\nPaintで対象作品を確認し、「連携フォルダーと同期…」でこのIDを入力してください。';
+      if (!await cfConfirm(message, {okLabel:'IDをコピー',cancelLabel:'閉じる'})) return;
+      if (id !== await exchange.workspaceId() || generation !== window.MeldexProductionApi.contextGeneration()
+          || window.MeldexProductionUiAvailability?.current?.()?.blocked)
+        throw new Error('ワークスペースが変わりました。もう一度確認してください');
+      try { await navigator.clipboard.writeText(id); }
+      catch { await cfPrompt('連携用ワークスペースIDを選択してコピーしてください', id); return; }
+      _pmStatus('Meld Paintの予定連携用ワークスペースIDをコピーしました');
+    } catch (error) { _pmStatus(error.message, true); }
+  }
+
+  async function syncPaintTasks(component) {
+    const api = window.MeldexProductionApi;
+    const generation = api.contextGeneration();
+    const scope = window.MeldPaintExchange.scope();
+    const valid = () => generation === api.contextGeneration() && scope === window.MeldPaintExchange.scope()
+      && !window.MeldexProductionUiAvailability?.current?.()?.blocked;
+    let saved = false, opened;
+    try {
+      const workspace = scope || await window.MeldPaintExchange.workspaceId();
+      const channel = await window.MeldPaintExchange.connect('schedule', workspace, '', true);
+      opened = channel;
+      const source = channel.snapshot;
+      await channel.review?.();
+      const delta = Array.isArray(source.capabilities) && source.capabilities.includes('schedule-delta-v1');
+      if (source.kind !== 'meldpaint.tasks' || !Array.isArray(source.tasks) || (!source.tasks.length && source.complete !== true)
+          || !source.tasks.every(t => (delta && t?.timing === 'pending') || (t?.start && t?.end && Number.isInteger(t.order))))
+        throw new Error('Paintで担当範囲と日程・順序を保存してください');
+      if (!await cfConfirm('「' + source.work_title + '」（作品ID ' + source.work_id + '）の予定・担当範囲を同期しますか？\nワークスペースID　' + workspace + '\n'
+        + ((delta ? source.schedule_scope === 'all' : source.complete === true) ? ' 一覧にない担当範囲の割り当てを解除します。' : '')
+        + (delta ? ' 日時未定の担当に予定は作成しません。' : '')
+        + ' 共有時はワークスペースのDropbox会員IDと役割も選択した連携フォルダへ書き出します。')) return;
+      await channel.check();
+      if (!valid()) throw new Error('同期先を確認してください');
+      const current_user = typeof getUsername === 'function' ? getUsername() : '';
+      const result = await api.importPaintTasks({source, current_user, exchange:true, date_history:true,
+        start:source.tasks[0]?.start?.slice(0,16).replace('T',' ') || '2000-01-01 00:00', minutes:60, assign_local_to_self:true});
+      saved = true;
+      if (!valid()) throw new Error('同期先が変わりました');
+      rememberPaintDates(component, generation, current_user, result);
+      if (result.created || result.updated) {
+        api.invalidateReady();
+        _pmRunCalendarToolbarAction(component, 'reload');
+      }
+      await channel.remember();
+      if (delta && !result.sync.tasks.length) {
+        _pmStatus('担当範囲を確認しました。日時未定 ' + result.pending + '件。送信する予定はありません。');
+        return;
+      }
+      await channel.send('schedule',result.sync,valid);
+      _pmStatus('予定を反映し、Paintに更新を依頼しました。担当者未確認 ' + result.unmapped + '件', !!result.unmapped);
+    } catch (error) {
+      if (error.message?.includes('予定が両方で変更') && await cfConfirm(error.message + '\nPaintから最新版を再取得して比較しますか？')) {
+        if (valid() && opened?.refresh) {
+          try {
+            const fresh = await opened.refresh();
+            if (valid()) await cfConfirm('再取得した版 ' + fresh.revision + '（初回取得との比較）\n' +
+              window.MeldPaintExchange.comparison('schedule', opened.snapshot, fresh) +
+              '\n書き込みは中止しました。双方の内容を確認し、保存後に再同期してください。');
+          } catch (readError) { _pmStatus(readError.message,true); }
+          return;
+        }
+      }
+      if (error.name !== 'AbortError' || saved) _pmStatus((saved ? 'Meldexには保存済みです。同期を再試行してください。' : '') + error.message,true);
+    }
+  }
+
+  function rememberPaintDates(component, generation, current_user, result) {
+    const api = window.MeldexProductionApi;
+    if (!result.paint_history || generation !== api.contextGeneration?.() || typeof historyPush !== 'function') return;
+    let ticket = result.paint_history;
+    const restore = async () => {
+      if (generation !== api.contextGeneration?.()) throw new Error('ワークスペースが変わりました');
+      const restored = await api.importPaintTasks({paint_history:ticket, current_user});
+      ticket = restored.paint_history;
+      if (generation !== api.contextGeneration?.()) return;
+      api.invalidateReady();
+      _pmRunCalendarToolbarAction(component, 'reload');
+    };
+    historyPush('Meld Paintから反映した予定日時（Meldexのみ）', restore, restore, 'schedule:' + (component?.tabId || ''));
+  }
+
   function _pmToolMenuItems() {
     const component = _pmFindCalendarComponent();
     if (!component) return [];
@@ -161,7 +307,25 @@
         action: () => selectTab(tab.key),
       });
     });
-    // 通常のカレンダー面では各シートへの入口だけに絞る。
+    // 取り込みAPIは本体のローカル保存先でのみ利用できる。
+    if (!window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) items.push({
+      id: 'production-import-meldpaint', label: 'Meld Paintの担当範囲を取り込む…', icon: 'download',
+      disabled: !!writeAvailability.blocked,
+      action: () => importPaintTasks(component),
+    }, {
+      id: 'production-export-meldpaint', label: 'Meld Paint用に予定を書き出す…', icon: 'upload',
+      disabled: !!writeAvailability.blocked,
+      action: () => importPaintTasks(component, true),
+    }, {
+      id: 'production-workspace-meldpaint', label: 'Meld Paintの連携用ワークスペースID…', icon: 'copy',
+      disabled: !!writeAvailability.blocked || !window.MeldPaintExchange,
+      action: showPaintWorkspaceId,
+    }, {
+      id: 'production-sync-meldpaint', label: 'Meld Paintと予定を同期…', icon: 'refreshCw',
+      disabled: !!writeAvailability.blocked || !window.MeldPaintExchange,
+      action: () => syncPaintTasks(component),
+    });
+    // 通常のカレンダー面ではシートと取り込みの入口だけに絞る。
     if (!taskListSurface) return items;
     items.push(
       {
@@ -290,6 +454,8 @@
     if (window.__MeldexSuppressCalendarTabAutoRender) return;
     const component = _pmFindCalendarComponent();
     if (component && typeof component._showProductionManagementPanel === 'function') {
+      // 復元時の遅延通知で、行を選んだ直後の詳細フォームを作り直さない。
+      if (window.MeldexProductionSidebar?.hasSelectedTask?.(component)) return;
       component._showProductionManagementPanel({ select: false });
     }
   });

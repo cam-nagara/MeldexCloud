@@ -145,7 +145,9 @@ const MeldexMapControls = (() => {
     });
   }
   function places(app) {
-    const features = app.store.doc.features.filter(f => app.view._visible(f));
+    const doc = app.store.doc, eff = globalThis.MeldexMapDisplay.effective({ ...doc.display, ...app.view.elementVisibility });
+    const layersById = new Map(doc.layers.map(l => [l.id, l]));
+    const features = doc.features.filter(f => app.view._visible(f, eff, layersById.get(f.layer_id)));
     const rows = new Map([...app.placeList.children].filter(row=>row.dataset.mapFeatureId).map(row => [row.dataset.mapFeatureId,row]));
     const wanted = new Set(features.map(f => f.id));
     for (const [id,row] of rows) if (!wanted.has(id)) row.remove();
@@ -158,7 +160,10 @@ const MeldexMapControls = (() => {
         if (current) { app._select(id); app.view.focus(current); }
       });
       if (row.textContent !== (f.label || '名前なし')) row.textContent = f.label || '名前なし';
-      row.setAttribute('aria-pressed', String(app._selection?.has(id) || id === app._selected)); row.dataset.mapFeatureId = id;
+      const pressed = String(!!(app._selection?.has(id) || id === app._selected));
+      if (row.getAttribute('aria-pressed') !== pressed) row.setAttribute('aria-pressed', pressed);
+      if (row.dataset.mapFeatureId !== id) row.dataset.mapFeatureId = id;
+      if (!row.dataset.e2eId && app.tabId) row.dataset.e2eId = ['map', app.tabId, 'surface', 'navigator-', id].join(':');
       if (row !== anchor) app.placeList.insertBefore(row,anchor);
       anchor = row.nextElementSibling;
     }

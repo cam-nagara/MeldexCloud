@@ -280,7 +280,12 @@ const GBPaneBridge = (() => {
       const params = new URLSearchParams(location.search || '');
       const subwindow = params.get('subwindow') === '1';
       const openType = params.get('open');
-      const openPath = params.get('path') || '';
+      const requested = params.get('path') || '';
+      const openPath = requested.startsWith('~mp2~') ? (typeof MeldexDnD !== 'undefined' && MeldexDnD.resolvePaintPath?.(requested)) : requested;
+      if (requested && !openPath) {
+        window.showStatus?.('Meld Paintのリンク元を確認できません。元のワークスペースからリンクを作り直してください。', true);
+        return { subwindow, openType: null, openPath: '', openLabel: '' };
+      }
       const openLabel = params.get('label') || '';
       if (subwindow) {
         document.body.classList.add('gb-subwindow-mode');

@@ -25,6 +25,9 @@
   function parse(text) {
     if (typeof text === 'string' && text.length > 24 * 1024 * 1024) throw new Error('マップが大きすぎます（最大24MB）');
     const doc = typeof text === 'string' ? JSON.parse(text.replace(/^\uFEFF/, '')) : clone(text);
+    return validateDoc(doc);
+  }
+  function validateDoc(doc) {
     const fail = message => { throw new Error(message || 'マップの定義が不正です'); };
     if (!object(doc) || doc.fileType !== 'meldex-map') fail('マップファイルではありません');
     if (![1,2].includes(doc.schema_version)) fail('未対応のマップ形式です。対応するMeldexで開いてください');
@@ -180,11 +183,20 @@
     update(mutator, history = true) {
       const next = clone(this.doc);
       if (mutator(next) === false) return false;
-      parse(next);
-      if (JSON.stringify(next) === JSON.stringify(this.doc)) return false;
+      validateDoc(next);
+      const sameFeatures = JSON.stringify(next.features) === JSON.stringify(this.doc.features);
+      let changed = !sameFeatures;
+      if (!changed) {
+        const keys = new Set([...Object.keys(next), ...Object.keys(this.doc)]);
+        for (const k of keys) {
+          if (k === 'features') continue;
+          if (next[k] !== this.doc[k] && JSON.stringify(next[k]) !== JSON.stringify(this.doc[k])) { changed = true; break; }
+        }
+      }
+      if (!changed) return false;
       // Gestures carry the feature-array identity as their stale-edit guard.
       // Camera/options-only updates must retain it; geometry edits still replace it.
-      if (JSON.stringify(next.features) === JSON.stringify(this.doc.features)) next.features = this.doc.features;
+      if (sameFeatures) next.features = this.doc.features;
       if (history) { this.undoStack.push(clone(this.doc)); if (this.undoStack.length > 40) this.undoStack.shift(); this.redoStack = []; }
       this.doc = next; this.revision++; this.error = null; this.changed(this); return true;
     }
@@ -200,9 +212,11 @@
     async save() {
       if (this.pending) { await this.pending; return !this.error && (!this.dirty || this.save()); }
       if (!this.dirty) return true;
-      const revision = this.revision, content = JSON.stringify(this.doc, null, 2), etag = this.etag;
+      const revision = this.revision, docSnap = this.doc, etag = this.etag;
       this.pending = (async () => {
         try {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          const content = JSON.stringify(docSnap, null, 2);
           const result = await this.write(content, etag);
           if (!result?.etag) throw new Error('保存結果を確認できませんでした');
           this.etag = result.etag; this.savedRevision = revision; this.error = null;

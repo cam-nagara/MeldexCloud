@@ -375,7 +375,16 @@ function _elBuildImageCellContent(cell, ctx, canvasEl) {
     // テンプレートへ同梱された画像（gb-db-template-entity-layouts.js）。パスが無くてもそのまま表示できる
     src = image.dataUri;
   } else if (image.path || image.url) {
-    src = (typeof fileRawUrl === 'function' && image.path) ? fileRawUrl(image.path) : (image.url || '');
+    if (image.path) {
+      const rawPath = String(image.path);
+      src = typeof fileRawUrl === 'function'
+        ? fileRawUrl(rawPath)
+        : (/^(?:https?:|data:|blob:|\/api\/)/i.test(rawPath)
+          ? rawPath
+          : (globalThis.MeldexResourceUrl?.fileRaw?.(rawPath) || ('/api/file-raw?path=' + encodeURIComponent(rawPath))));
+    } else {
+      src = image.url || '';
+    }
   }
   if (!src) {
     const empty = document.createElement('div');

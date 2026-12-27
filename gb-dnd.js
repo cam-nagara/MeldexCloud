@@ -973,8 +973,12 @@ const MeldexDnD = (() => {
   function _nonceFromTransfer(dataTransfer) {
     let raw = '';
     try { raw = String(dataTransfer?.getData?.('text/uri-list') || ''); } catch { return ''; }
+    try {
+      const custom = dataTransfer?.getData?.('application/x-meldex-dnd-nonce');
+      if (_validNonce(custom)) return custom;
+    } catch { /* URIリストのコメントからも復元できる */ }
     for (const line of raw.split(/\r?\n/)) {
-      const value = line.trim();
+      const value = line.trim().replace(/^#meldex-offer /, '');
       if (!value || value.startsWith('#')) continue;
       try {
         const url = new URL(value, location.href);
@@ -982,6 +986,61 @@ const MeldexDnD = (() => {
         if (url.origin === location.origin && _validNonce(nonce)) return nonce;
       } catch {}
     }
+    return '';
+  }
+
+  // Windows のテキスト形式には一時的なウィンドウ間 D&D 用 nonce を含めない。
+  // Paint が保存した URL は別の保管庫や別のポートで解決しない。
+  function paintWorkspaceKey(legacy = false) {
+    const ws = globalThis.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+    const root = String((typeof state !== 'undefined' && state.vaultPath) || ws.vaultNamespace || ws.path || '');
+    const id = String(globalThis.MeldexWorkspaces?.getActiveId?.() || ws.workspaceId || ws.workspace_id || ws.id || '');
+    if (!id && !root) return '';
+    const key = 'meldex.paint.scope.' + JSON.stringify([id, root]);
+    // ポートを含むlocalStorageだけに依存しない。元のURLも同一オリジンで引き続き解決する。
+    if (!legacy && root && typeof _dbSha256Hex32 === 'function') {
+      const hash = _dbSha256Hex32(key);
+      return [hash.slice(0,8),hash.slice(8,12),hash.slice(12,16),hash.slice(16,20),hash.slice(20)].join('-');
+    }
+    if (legacy) return localStorage.getItem(key) || '';
+    let scope = localStorage.getItem(key);
+    if (!scope) {
+      scope = crypto.randomUUID();
+      localStorage.setItem(key, scope);
+    }
+    return scope;
+  }
+
+  function paintDragText(transfer, payload, nonce) {
+    if (!/^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/.test(location.origin)
+        || typeof buildSingleTabWindowUrl !== 'function' || payload.items?.length !== 1) return;
+    const item = payload.items[0];
+    if (!item?.path || !/^(?:page|note|board|folder|directory|scriptnote|scenario|db|sheet|file)$/.test(item.type)) return;
+    const scope = paintWorkspaceKey();
+    if (!scope) return;
+    const url = new URL(buildSingleTabWindowUrl(item), location.origin);
+    if (url.origin !== location.origin || url.pathname !== '/Meldex.html' || !url.searchParams.get('open')) return;
+    const plain = location.origin + '/Meldex.html?single=1&open=' + encodeURIComponent(url.searchParams.get('open'))
+      + '&path=' + encodeURIComponent('~mp2~' + scope + '/' + item.path)
+      + '&label=' + encodeURIComponent(item.name || '');
+    if (plain.length > 4096) return;
+    transfer.setData('text/plain', plain);
+    // URIは1件。別ウィンドウ用の識別子は独自形式とURIリストのコメントに置く。
+    transfer.setData('application/x-meldex-dnd-nonce', nonce);
+    transfer.setData('text/uri-list', plain + '\r\n#meldex-offer ' + location.origin + '/?' + DND_QUERY_KEY + '=' + nonce);
+  }
+
+  function resolvePaintPath(path) {
+    if (!path.startsWith('~mp2~')) return path;
+    try {
+      for (const scope of [paintWorkspaceKey(),paintWorkspaceKey(true)]) {
+        const prefix = '~mp2~' + scope + '/';
+        if (!scope || !path.startsWith(prefix)) continue;
+        const item = path.slice(prefix.length);
+        if (/[\x00-\x1f]/.test(item) || item.split(/[\\/]/).includes('..')) return '';
+        return item;
+      }
+    } catch {}
     return '';
   }
 
@@ -1027,6 +1086,9 @@ const MeldexDnD = (() => {
       }
     } catch {}
     _uriWithNonce(dataTransfer, nonce);
+    if (kind === 'node') {
+      try { paintDragText(dataTransfer, payload, nonce); } catch { /* OS形式を使えない時も内部D&Dを維持 */ }
+    }
     if (transport) (transport.sendDndOffer || ((value) => transport.send('dnd-offer', value)))({ offer });
     return nonce;
   }
@@ -1857,6 +1919,7 @@ const MeldexDnD = (() => {
     setExternalFileTransfer,
     isPanelDnD,
     beginCrossWindowDrag,
+    resolvePaintPath,
     hasDropKind,
     onDragOverCapture,
     transferTypes: _transferTypes,

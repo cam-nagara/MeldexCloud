@@ -1108,6 +1108,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   let saving = false;
   let queued = false;
   const schedule = (delay = 450) => {
+    if ((typeof _historyIsBusy === 'function' && _historyIsBusy())
+      || (typeof isLocalStorageSettingsHistorySuppressed === 'function' && isLocalStorageSettingsHistorySuppressed())) {
+      return;
+    }
     _ptApplyFastLocalSettings(root);
     const status = root.querySelector('.pt-autosave-status');
     if (status && !saving) status.textContent = '保存待ち...';
@@ -1119,6 +1123,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
     // force=true はパネルを閉じる直前の確定保存。root が DOM から外れていても保存する
     // （切り離された入力欄も値は保持されるため、編集内容を取りこぼさない）。
     if (!force && !root.isConnected) return;
+    if (!force && document.querySelector('.pt-formula-picker, .pt-formula-picker-body')) {
+      timer = setTimeout(run, 350);
+      return;
+    }
     if (saving) {
       queued = true;
       return;
@@ -1169,7 +1177,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   root._ptFlushAutosave = flushPending;
   root.addEventListener('focusout', (e) => {
     // フォーカスがパネルの外へ移ったら（別の場所をクリック／閉じるなど）確定保存する。
+    if ((typeof _historyIsBusy === 'function' && _historyIsBusy())
+      || (typeof isLocalStorageSettingsHistorySuppressed === 'function' && isLocalStorageSettingsHistorySuppressed())) return;
     if (root.contains(e.relatedTarget)) return;
+    if (e.relatedTarget?.closest?.('.pt-formula-picker, .pt-formula-picker-body, .meldex-input-suggest, .db-picker-popup, .gb-folder-picker-modal, .gb-palette-popup, .db-chip-format-popup')) return;
     flushPending();
   });
   // 列メモ・AI自動生成・ビューの基準列の切替（data-pt-independent）は専用に保存するため、
@@ -1178,10 +1189,16 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   // 個々の欄の change やボタンの click でも予約すると、拒否した変更を後から再送してしまう。
   const isIndependent = (e) => !!e.target?.closest?.('.pt-select-option-input, .pt-select-option-action, #pt-select-option-add')
     || (typeof _ptIsIndependentFieldEvent === 'function' && _ptIsIndependentFieldEvent(e));
+  root.addEventListener('pointerdown', (e) => {
+    if (timer && e.target?.closest?.('[data-e2e-id="pt-formula-insert-fn"], [data-e2e-id="pt-formula-insert-prop"]')) {
+      clearTimeout(timer);
+      timer = setTimeout(run, 800);
+    }
+  });
   root.addEventListener('input', (e) => {
     if (e.target?.closest?.('.db-picker-popup')) return;
     if (isIndependent(e)) return;
-    schedule();
+    schedule(e.target?.id === 'pt-formula-src' ? 800 : 450);
   });
   root.addEventListener('change', (e) => {
     if (isIndependent(e)) return;
@@ -1190,7 +1207,7 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   });
   root.addEventListener('click', (e) => {
     // アイコンはピッカーの確定時に専用保存する。開く・取り消すだけでは列を保存しない。
-    if (e.target?.closest?.('#pt-icon-btn')) return;
+    if (e.target?.closest?.('#pt-icon-btn, [data-e2e-id="pt-formula-insert-fn"], [data-e2e-id="pt-formula-insert-prop"], .db-picker-btn')) return;
     if (isIndependent(e) || e.target?.closest?.('[data-pt-view-context]')) return;
     if (e.target?.closest?.('button')) setTimeout(() => schedule(120), 0);
   });

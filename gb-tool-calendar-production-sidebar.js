@@ -576,6 +576,118 @@
     }
   }
 
+  // 画像本体をグローバルの履歴に積み続けない。現在のチャットの直近の添付だけを保持する。
+  let paintDraft = null;
+  function rememberPaintDraft(attachment, file, generation, scope) {
+    if (typeof historyPush !== 'function' || !attachment?.uploaded || typeof _chatSessionGen === 'undefined') return;
+    const id = attachment.id;
+    const session = _chatSessionGen;
+    const chat = _chatState.sessionId;
+    paintDraft = { id, file, attachment };
+    let expired = false;
+    const unavailable = () => {
+      expired = true;
+      if (paintDraft?.id === id) paintDraft = null;
+      return {historyWarning:'チャットの下書きが変更されたため、画像の履歴をスキップしました'};
+    };
+    const current = () => !expired && paintDraft?.id === id && session === _chatSessionGen && chat === _chatState.sessionId
+      && generation === window.MeldexProductionApi?.contextGeneration?.()
+      && !window.MeldexProductionUiAvailability?.current?.()?.blocked;
+    const undo = () => {
+      const index = current() ? _chatState.pendingAttachments?.indexOf(paintDraft.attachment) : -1;
+      if (!(index >= 0)) return unavailable();
+      _chatCleanupUploadedAttachments(_chatState.pendingAttachments.splice(index, 1));
+      _renderChatAttachments();
+    };
+    const redo = async () => {
+      if (!current() || !paintDraft.attachment.canceled) return unavailable();
+      const next = await _chatUploadAttachment(paintDraft.file);
+      if (!next || !await next.uploadPromise || !current()) {
+        const index = _chatState.pendingAttachments?.indexOf(next);
+        if (index >= 0) {
+          _chatCleanupUploadedAttachments(_chatState.pendingAttachments.splice(index, 1));
+          _renderChatAttachments();
+        }
+        throw new Error('下書きに画像を戻せませんでした');
+      }
+      paintDraft.attachment = next;
+    };
+    historyPush('Meld Paintの統合縮小画像を下書きに添付', undo, redo, scope);
+  }
+
+  // タスクシートの値は編集可能。許可した形式の原稿IDだけをアプリに渡す。
+  function paintTaskButton(row, preview, resources = [], entryPath = '') {
+    const link = String(row?.properties?.['Meld Paintリンク'] || '');
+    if (!/^meldpaint:\/\/open\?protocol_v=2&work_id=[A-Za-z0-9_-]{1,128}&page_id=[A-Za-z0-9_-]{1,128}&panel_id=[A-Za-z0-9_-]{0,128}&file_layer_id=[A-Za-z0-9_-]{0,128}$/.test(link)) return null;
+    const fileId = link.split('file_layer_id=')[1];
+    if (fileId && !(/^[1-9]\d{0,9}$/.test(fileId) && +fileId <= 4294967295 || /^part-[\w-]{1,123}$/.test(fileId))) return null;
+    const key = row.properties['作成キー'];
+    const page = link.split('&page_id=')[1].split('&')[0];
+    const fixed = row.properties['Meld Paint固定ページID'];
+    const prefix = 'meldpaint:' + link.split('&work_id=')[1].split('&')[0] + ':';
+    if (key && (!key.startsWith(prefix) || (fixed ? page !== 'id-' + fixed : !key.startsWith(prefix + page + ':')))) return null;
+    const generation = window.MeldexProductionApi?.contextGeneration?.();
+    const valid = () => generation === window.MeldexProductionApi?.contextGeneration?.()
+      && control.isConnected !== false && !window.MeldexProductionUiAvailability?.current?.()?.blocked;
+    const scope = 'schedule:' + (componentFor()?.tabId || '');
+    const control = button(preview ? '統合縮小画像を取得' : '担当ファイルを開く', preview ? 'image' : 'externalLink', async () => {
+      if (control.disabled || !valid()) return;
+      try {
+        if (!preview) {
+          if (window.MeldPaintExchange?.launch) window.MeldPaintExchange.launch(link);
+          else window.location.assign(link);
+          return;
+        }
+        const originalSession = typeof _chatSessionGen === 'undefined' ? null : _chatSessionGen;
+        const sameTask = () => valid() && link === row.properties['Meld Paintリンク']
+          && key === row.properties['作成キー'] && (originalSession === null || originalSession === _chatSessionGen);
+        control.disabled = true;
+        const scale = await cfPrompt('ページの統合画像の縮小率（％）', '12.5');
+        if (!scale) return;
+        if (!/^\d{1,3}(?:\.\d{1,2})?$/.test(scale) || +scale < 0.1 || +scale > 100) {
+          status('縮小率は0.1～100％の範囲で指定してください', true);
+          return;
+        }
+        if (!sameTask()) throw new Error('タスクと編集権限を確認してください');
+        const image = await window.MeldPaintExchange?.preview(link,scale,sameTask);
+        if (!sameTask()) return;
+        if (image) {
+          const chats = resources.filter(r => String(r?.resourceType || '').includes('chat'));
+          if (!chats.length) throw new Error('先に関連チャットを作成してください');
+          const choice = chats.length === 1 ? '1' : await cfPrompt('添付するチャットの番号を指定してください。\n'
+            + chats.map((r,i) => (i+1) + ' ' + (r.label || r.title || 'チャット')).join('\n'), '1');
+          if (!choice || !sameTask()) return;
+          const chat = chats[Number(choice)-1];
+          if (!chat) throw new Error('チャットの番号を確認してください');
+          const path = String(chat.homeHistoryPath ?? chat.href ?? chat.path ?? '').replace(/\\/g,'/');
+          if (!/^_chat\/llm\/[^/]+\/[^/]+\.mel-chat$/.test(path) || path.split('/').includes('..')
+              || !await openTopicResource(chat,entryPath) || generation !== window.MeldexProductionApi?.contextGeneration?.()
+              || window.MeldexProductionUiAvailability?.current?.()?.blocked
+              || typeof _chatState === 'undefined' || _chatState.sessionId !== path.split('/').pop().slice(0,-9)
+              || typeof _chatUploadAttachment !== 'function'
+              || (_chatState.pendingAttachments || []).some(a => (a.file?.name || a.name) === image.name))
+            throw new Error('関連チャットを確認できないため添付を中止しました');
+          const attachment = await _chatUploadAttachment(image);
+          if (!attachment) throw new Error('画像を添付できませんでした');
+          if (attachment.uploadPromise && !await attachment.uploadPromise) return;
+          if (attachment.uploaded && !_chatState.pendingAttachments?.includes(attachment)) return;
+          rememberPaintDraft(attachment, image, generation, scope);
+          status('統合画像をチャットの下書きに添付しました。内容を確認してください。');
+          return;
+        }
+        const url = link + '&preview_percent=' + scale;
+        if (window.MeldPaintExchange?.launch) window.MeldPaintExchange.launch(url);
+        else window.location.assign(url);
+        status('Meld Paintで画像のコピーを承認してから、チャットに貼り付けてください。');
+      } catch (error) {
+        status(error.message || 'Meld Paintでリンクを開けません。アプリの起動と連携設定を確認してください。', true);
+      } finally { control.disabled = false; }
+    });
+    control.dataset.e2eId = preview ? 'gb-production-paint-preview' : 'gb-production-paint-open';
+    control.dataset.gbTooltip = preview ? 'Meld Paintで原稿を確認して統合縮小画像をコピーします。自動送信は行いません。' : 'Meld Paintでこの担当範囲の原稿を開きます。';
+    return control;
+  }
+
   function taskTopicResources(row) {
     const host = document.createElement('section');
     host.className = 'gb-production-task-topic-resources';
@@ -680,6 +792,8 @@
           }));
           actions.appendChild(button);
         });
+        const preview = paintTaskButton(row, true, resources, entryPath);
+        if (preview) actions.appendChild(preview);
         actions.appendChild(retryButton());
         host.replaceChildren(heading, list, actions);
       } catch (error) {
@@ -732,6 +846,7 @@
       if (managedKey && item.selectEl) managedSelectQueue.push({ item, managedKey });
       return item;
     };
+    if (prop(row, 'Meld Paint順序')) form.appendChild(readOnlyField('Meld Paint順序', prop(row, 'Meld Paint順序')));
     buildField('状況', '状況', 'status');
     buildField('担当者', '担当者', 'managed-select', 'staff');
     // レベル欄: resolveLevelPropName() が行の実データキー（無ければ優先順位の先頭候補）を
@@ -822,6 +937,8 @@
     });
     snapshotBtn.dataset.e2eId = 'gb-production-open-daily-snapshot';
     actions.append(save, source, snapshotBtn);
+    const openPaint = paintTaskButton(row, false);
+    if (openPaint) actions.appendChild(openPaint);
     const collaboration = document.createElement('div');
     collaboration.className = 'gb-production-sidebar-actions gb-production-collaboration-actions';
     collaboration.setAttribute('role', 'group');
@@ -1144,16 +1261,21 @@
     return true;
   }
 
+  function hasSelectedTask(component, body = existingOptionBody()) {
+    const current = STATE.get(body);
+    const rows = component?._productionTaskState?.allView?._rows;
+    return !!(current?.row && current.component === component && current.contextGeneration != null
+      && current.contextGeneration === window.MeldexProductionApi?.contextGeneration?.()
+      && Array.isArray(rows) && rows.some(row => rowIdentity(row) === rowIdentity(current.row))
+      && body.querySelector('[data-e2e-id="gb-production-task-detail-form"]'));
+  }
+
   function syncTaskListSurface(component) {
     const body = existingOptionBody();
     if (!body) return;
     const current = STATE.get(body);
     if ((current?.mode && current.mode !== 'detail') || current?.detailDirty || current?.taskDetailDirty || current?.classificationDirty) return;
-    const rows = component?._productionTaskState?.allView?._rows;
-    if (current?.row && current.component === component && current.contextGeneration != null
-      && current.contextGeneration === window.MeldexProductionApi?.contextGeneration?.()
-      && Array.isArray(rows) && rows.some(row => rowIdentity(row) === rowIdentity(current.row))
-      && body.querySelector('[data-e2e-id="gb-production-task-detail-form"]')) return;
+    if (hasSelectedTask(component, body)) return;
     if (!body.querySelector('[data-e2e-id="gb-production-task-list-sidebar-note"]')) {
       render(body, { mode: 'detail', row: null, component, taskListSurface: true });
     }
@@ -1162,6 +1284,7 @@
 
   window.MeldexProductionSidebar = Object.freeze({
     openTopicResource,
+    hasSelectedTask,
     render,
     openTask,
     syncTask,

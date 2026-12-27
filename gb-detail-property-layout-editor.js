@@ -222,11 +222,13 @@ async function _saveGlobalPropertyLayoutTemplates(templates) {
   const normalized = Array.isArray(templates) ? templates : [];
   try {
     await apiPut('/property-layout-templates', { templates: normalized });
+    try { localStorage.setItem(_PROPERTY_LAYOUT_GLOBAL_TEMPLATES_KEY, JSON.stringify(normalized)); } catch {}
+    return true;
   } catch (err) {
-    console.warn('property_layout_templates 全体保存失敗。ローカル保存に切り替えます:', err);
+    console.warn('property_layout_templates 全体保存失敗:', err);
+    showStatus('レイアウトテンプレートを保存できませんでした', true);
+    return false;
   }
-  try { localStorage.setItem(_PROPERTY_LAYOUT_GLOBAL_TEMPLATES_KEY, JSON.stringify(normalized)); } catch {}
-  return true;
 }
 
 function _sheetPropertyLayoutTemplates(dbPath) {
@@ -305,15 +307,30 @@ function renderPropertyLayoutToolbar(grid, data, entityPath, opts, appendTarget)
     toolbar.appendChild(btn('テンプレート保存', 'save', async () => {
       const layout = await getPropertyLayoutForEdit(dbPath, Object.keys(data.properties || {}), { ctx: opts?.ctx });
       const now = new Date().toISOString();
-      if (scope.value === 'global') {
-        const list = await _loadGlobalPropertyLayoutTemplates();
-        list.push({ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(list), scope: 'global', ...layout, created_at: now, modified_at: now });
-        await _saveGlobalPropertyLayoutTemplates(list);
+      const targetScope = scope.value === 'global' ? 'global' : 'sheet';
+      const histScope = (typeof opts?.historyScope === 'function' ? opts.historyScope() : opts?.historyScope)
+        || (typeof _dbViewConfigHistoryScope === 'function' ? _dbViewConfigHistoryScope(dbPath) : '');
+      if (targetScope === 'global') {
+        const prevList = (await _loadGlobalPropertyLayoutTemplates()).map(item => ({ ...item }));
+        const nextList = prevList.concat([{ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(prevList), scope: 'global', ...layout, created_at: now, modified_at: now }]);
+        if (!await _saveGlobalPropertyLayoutTemplates(nextList)) return;
+        if (typeof historyPush === 'function') {
+          historyPush('列レイアウトテンプレート保存',
+            async () => { if (!await _saveGlobalPropertyLayoutTemplates(prevList)) throw new Error('レイアウトテンプレートを元に戻せませんでした'); },
+            async () => { if (!await _saveGlobalPropertyLayoutTemplates(nextList)) throw new Error('レイアウトテンプレートをやり直せませんでした'); },
+            histScope);
+        }
       } else {
         await _loadPropertyLayoutMetadata(dbPath, { force: !_propertyLayoutIsCurrentDb(dbPath) });
-        const list = _sheetPropertyLayoutTemplates(dbPath).slice();
-        list.push({ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(list), scope: 'sheet', ...layout, created_at: now, modified_at: now });
-        if (!await _saveSheetPropertyLayoutTemplates(dbPath, list)) return;
+        const prevList = _sheetPropertyLayoutTemplates(dbPath).map(item => ({ ...item }));
+        const nextList = prevList.concat([{ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(prevList), scope: 'sheet', ...layout, created_at: now, modified_at: now }]);
+        if (!await _saveSheetPropertyLayoutTemplates(dbPath, nextList)) return;
+        if (typeof historyPush === 'function') {
+          historyPush('列レイアウトテンプレート保存',
+            async () => { if (!await _saveSheetPropertyLayoutTemplates(dbPath, prevList)) throw new Error('レイアウトテンプレートを元に戻せませんでした'); },
+            async () => { if (!await _saveSheetPropertyLayoutTemplates(dbPath, nextList)) throw new Error('レイアウトテンプレートをやり直せませんでした'); },
+            histScope);
+        }
       }
       showStatus('レイアウトテンプレートを保存しました');
     }));

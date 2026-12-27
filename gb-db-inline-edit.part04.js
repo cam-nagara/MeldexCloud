@@ -970,6 +970,7 @@ function _dbHandleHeaderNavigation(e, table) {
   const th = e.target?.closest?.('thead th.db-keyboard-header') || document.activeElement?.closest?.('thead th.db-keyboard-header');
   if (!th || !table.contains(th)) return false;
   if (e.target?.closest?.('input,select,textarea,[contenteditable="true"]')) return false;
+  if (e.target?.closest?.('.col-resize-handle, .th-more-btn') || document.activeElement?.closest?.('.col-resize-handle, .th-more-btn')) return false;
   const headers = [...table.querySelectorAll('thead th.db-keyboard-header:not(.col-add-prop)')];
   const index = headers.indexOf(th);
   if (index < 0) return false;
@@ -1249,6 +1250,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (_dbKeyActivatesControlOutsideTable(e)) return;
+  if (e.target?.closest?.('.col-resize-handle, .th-more-btn') || document.activeElement?.closest?.('.col-resize-handle, .th-more-btn')) return;
   if (_dbForeignTextSelectionOwnsCopy(e)) {
     setNavDebug({ phase: 'before-table', reason: 'foreign-text-selection-copy' });
     return;

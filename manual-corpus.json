@@ -1,11 +1,11 @@
 {
   "type": "meldex-manual-corpus",
   "schema_version": 1,
-  "manual_version": "0.7.1227",
+  "manual_version": "0.7.1228",
   "manual_url": "https://cam-nagara.github.io/MeldexCloud/manual.html",
-  "source_digest": "15ed58cac15ab90cbb81d86373f9484e79dec11bf9f2f5f23512f1713f6f1892",
+  "source_digest": "6f5d39e084b14634a5871ca9859cee85edc71aeaeab012f43c8876830b81feb0",
   "document_count": 206,
-  "chunk_count": 2029,
+  "chunk_count": 2032,
   "documents": [
     {
       "path": "Meldex マニュアル.md",
@@ -102,7 +102,7 @@
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
-      "source_sha256": "5cbe907ec5ae0b4ae2e67514a1b5011274fd8cf84585a2e07d6c02a77a5e2119",
+      "source_sha256": "ba051522afb6320af7282f20da6851764d756705c7775eef55b4ae293e353500",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
@@ -130,7 +130,7 @@
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
-      "source_sha256": "543dd9e086ffe925eb7c8566a70a1a8ba7b71167b77532055145fac2e9755319",
+      "source_sha256": "c6bee40258981bc37a3a3f2577318ba16cf929d62a0fde29274abe97f688d536",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
@@ -207,7 +207,7 @@
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
-      "source_sha256": "6fa47853c59937054a3a7d70fe66ff110fdcca5d18494dc7bb511606ce57c6b6",
+      "source_sha256": "103d35d10e7f0ffc10441e5f893a36eae735eddf6580b6a3c7e48cc64ab6a87a",
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md"
     },
     {
@@ -4662,7 +4662,17 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_17"
     },
     {
-      "id": "manual-chunk-a6c3652ffc01d3be",
+      "id": "manual-chunk-0a3feb495da388c0",
+      "path": "02_ツール別ガイド/カレンダー マニュアル.md",
+      "title": "スケジュール",
+      "category": "メインアプリ",
+      "heading": "Meld Paint の担当範囲を予定にする",
+      "anchor": "meld-paint",
+      "text": "既存タスクの日程だけを取り込み直した場合は、スケジュールで 元に戻す と やり直し が使えます。変更した全件の予定日時と作業時間が対象です。新規追加、担当・順序の変更、分割予定などが混ざる場合や、その後に別の編集があった場合は対象外です。Paintに渡した予定は変わりません。必要なら日程を確認してもう一度同期してください。\n統合縮小画像を下書きに添付した直後も、同じチャットを開いたままスケジュールで直近の画像を取り消し、やり直せます。送信済みの画像は対象外です。下書きの画像は画面を再読み込みすると復元されません。\n連携フォルダに対応したMeld Paintでは、管理者が Meld Paintと予定を同期… で作品の連携フォルダを選びます。共有時はDropbox会員IDと役割を含むため、チームで承認した保存先だけを選んでください。両方で同じ予定を変更しているときは同期を止めます。先に関連チャットを作成してください。Paintが依頼に対応する親ページの画像を返すと、関連チャットの下書きに添付します。候補が複数ある場合は番号で選びます。キャンセルした場合は貼り付けないでください。下書きは自動送信されません。\nシナリオなしで初めて接続する場合は、スケジュールで Meld Paintの連携用ワークスペースID… を選択してIDをコピーします。対応版のPaintで全担当の日時を保存し、作品を確認して 連携フォルダーと同期… でそのIDと専用の空フォルダーを指定します。Meldexで Meld Paintと予定を同期… から同じフォルダーを選択します。日時未定の担当を受け取れる版では、日程を決めるまで予定のないタスクとして扱います。受理を確認できない場合はPaintで保存結果を確認してください。共有予定の編集が止まった場合は、名簿と権限を確認して再同期してください。\nMeld Paint で対象の作品を開き、進行管理 でこの作品を選びます。タスク一覧の下にある Meldex用に担当範囲を書き出す… で、新しい名前の JSON ファイルに保存します。担当者名と Dropbox アカウント ID が入るので、保管場所に注意してください。\nMeldex 本体で取り込み先のワークスペースを開きます。管理者がスケジュールのツールメニューから Meld Paintの担当範囲を取り込む… を選び、保存したファイル、開始日時、1件あたりの作業時間を指定します。共有時にはアカウント ID が参加者と一致する担当範囲だけを取り込みます。\nカレンダーでタスクをドラッグして作業する順番を決めます。タスクの予定日時にも反映され、再取り込みでも登録済みの予定は変わりません。再調整するにはもう一度ドラッグします。\n予定を返す場合は、Meld Paint用に予定を書き出す… で手順1のファイルを選び、照合後に別名で保存します。Paintで Meldexの予定を読み込む… を使います。対応版のPaintでは予定と順序を端末に保存します。担当の変更や分割した予定はこのファイルでは返せません。\nMeld Paint で該当作品を開いておき、タスクの詳細にある 担当ファイルを開く を押します。ページの統合画像を使うときは元のページを開き、タスクのノートとチャット欄で 統合縮小画像を取得 を押します。縮小率の初期値は 12.5％ です。Meld Paint でコピーを承認した後、チャットに貼り付けてください。画像は自動送信されません。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=meld-paint"
+    },
+    {
+      "id": "manual-chunk-64f4be966f9b97e7",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4672,7 +4682,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_18"
     },
     {
-      "id": "manual-chunk-7386ca1b5a68aad9",
+      "id": "manual-chunk-7a1d592ed62d961b",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4682,7 +4692,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_19"
     },
     {
-      "id": "manual-chunk-1e6d7331722c382a",
+      "id": "manual-chunk-dd0f3d82047e38a7",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4692,7 +4702,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_20"
     },
     {
-      "id": "manual-chunk-6a99b7b724a7df23",
+      "id": "manual-chunk-92a3ef54504ebb1b",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4702,7 +4712,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_21"
     },
     {
-      "id": "manual-chunk-6c479fc3d9933bc5",
+      "id": "manual-chunk-fd91ea7f7de819d8",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4712,7 +4722,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_22"
     },
     {
-      "id": "manual-chunk-58a355c9c4ec0f89",
+      "id": "manual-chunk-b165f75794b36b82",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4722,7 +4732,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_23"
     },
     {
-      "id": "manual-chunk-b81ee14650d60ef2",
+      "id": "manual-chunk-9888aadaaed6f748",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4732,7 +4742,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_24"
     },
     {
-      "id": "manual-chunk-2b1636b7a59a9a17",
+      "id": "manual-chunk-be2de63abb934174",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4742,7 +4752,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_25"
     },
     {
-      "id": "manual-chunk-39e1c8eefccd9eb0",
+      "id": "manual-chunk-7432cb568165e760",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4752,7 +4762,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=google-todo-caldav"
     },
     {
-      "id": "manual-chunk-f0a226a76bf96177",
+      "id": "manual-chunk-d584e0f78b6c3045",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4762,7 +4772,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=google-todo"
     },
     {
-      "id": "manual-chunk-b274f7fb90703f18",
+      "id": "manual-chunk-2206b186a66f0f07",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4772,7 +4782,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=caldav"
     },
     {
-      "id": "manual-chunk-4c54675325f3790d",
+      "id": "manual-chunk-e2a056d1af6f185a",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4782,7 +4792,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_26"
     },
     {
-      "id": "manual-chunk-e8842ab9b814f1c1",
+      "id": "manual-chunk-3c4d492cc8cc5c36",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4792,7 +4802,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_27"
     },
     {
-      "id": "manual-chunk-28b7b67505014ea8",
+      "id": "manual-chunk-e511c152e8ab42d2",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4802,7 +4812,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_28"
     },
     {
-      "id": "manual-chunk-fe00f9c1b35fd18b",
+      "id": "manual-chunk-1ea88305ed75205d",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4812,7 +4822,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_29"
     },
     {
-      "id": "manual-chunk-ebc01c15e335afd9",
+      "id": "manual-chunk-1221c6569e93d860",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4822,7 +4832,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_30"
     },
     {
-      "id": "manual-chunk-fb2189c5d6f8d3c6",
+      "id": "manual-chunk-17fe516c226381fb",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4832,7 +4842,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_31"
     },
     {
-      "id": "manual-chunk-a292a885a3fa4240",
+      "id": "manual-chunk-d7d15c777ac4762b",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4842,7 +4852,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_32"
     },
     {
-      "id": "manual-chunk-5e0b9e60b81cc593",
+      "id": "manual-chunk-d4f1a7d16e993be6",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4852,7 +4862,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_33"
     },
     {
-      "id": "manual-chunk-a34a4249c232f35c",
+      "id": "manual-chunk-633bb3fd6a9ab74c",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4862,7 +4872,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=caldav_1"
     },
     {
-      "id": "manual-chunk-74678c2d17dcbcdf",
+      "id": "manual-chunk-f67acc1351ec40c1",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -4872,7 +4882,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%AB%E3%83%AC%E3%83%B3%E3%83%80%E3%83%BC%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_34"
     },
     {
-      "id": "manual-chunk-aec8efb792b46a7c",
+      "id": "manual-chunk-53bd3e75856d0342",
       "path": "02_ツール別ガイド/カレンダー マニュアル.md",
       "title": "スケジュール",
       "category": "メインアプリ",
@@ -5432,7 +5442,17 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_10"
     },
     {
-      "id": "manual-chunk-684192d91e5ebd7e",
+      "id": "manual-chunk-6986187271d42399",
+      "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
+      "title": "シナリオエディタ マニュアル",
+      "category": "メインアプリ",
+      "heading": "Meld Paintとセリフをやり取りする",
+      "anchor": "meld-paint",
+      "text": "連携フォルダに対応したMeld Paintでは、最初に両方で同じセリフを保存し、Meld Paintと同期... で作品の連携フォルダを選びます。作品IDを確認してから反映します。次回から同じメニューで同期できます。同期前に両方の変更を保存してください。固定ページごとに同期し、子原稿の指定に対応した版では指定した子だけを扱います。対象外の行や省略された行は削除しません。別の変更と競合したら差分を確認し、手元の編集を保管してから再取得してください。Paintが連携フォルダに対応していない場合は次の手順でファイルを受け渡します。\n作品の実原稿と初めて結ぶ場合は、連携前のPaintで対象原稿のシナリオJSONを書き出し、Meldexの Meld Paintの変更を反映... で開きます。表示された作品IDと固定ページIDを確かめ、対応するシナリオのページを指定します。この操作では本文は取り込みません。ページごとに紐付け、保存します。\nシナリオを保存し、Meld Paint用に書き出す... でJSONファイルを保存します。\nMeld Paintで対象の作品を開き、Meldexメニューの シナリオ JSON を読み込む… でそのファイルを選びます。\nMeld Paintで編集したセリフを戻すには、シナリオ JSON を書き出す… を使います。\nMeldexで元のシナリオを開き、Meld Paintの変更を反映... で手順3のファイルを選びます。反映を取り消すには 元に戻す を使います。\n変更はファイルを読み込んだ時に反映されます。別の作品やシナリオのファイルを選んだ場合や、同じ行の本文や話者を両方で変更した場合は、内容を確認してからもう一度読み込んでください。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=meld-paint"
+    },
+    {
+      "id": "manual-chunk-2afc4c30f10de417",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5442,7 +5462,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_11"
     },
     {
-      "id": "manual-chunk-d2a1b828b9136a29",
+      "id": "manual-chunk-d9acd74a6b7bacc6",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5452,7 +5472,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_12"
     },
     {
-      "id": "manual-chunk-f365fd0469f09ad6",
+      "id": "manual-chunk-11689a78d43f54d7",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5462,7 +5482,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_13"
     },
     {
-      "id": "manual-chunk-d4e837d3e273d225",
+      "id": "manual-chunk-45bc80fe634a6e8b",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5472,7 +5492,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_14"
     },
     {
-      "id": "manual-chunk-f0d0b5cf8f142ef3",
+      "id": "manual-chunk-c64b705e8523cf46",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5482,7 +5502,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_15"
     },
     {
-      "id": "manual-chunk-719e5e4c70957e81",
+      "id": "manual-chunk-bdd3aecf49316b73",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5492,7 +5512,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_16"
     },
     {
-      "id": "manual-chunk-ced05b3a55e9c9a7",
+      "id": "manual-chunk-a483802c7db85ed2",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5502,7 +5522,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_17"
     },
     {
-      "id": "manual-chunk-6dec29d1da63fed3",
+      "id": "manual-chunk-fd07ccabe0a137aa",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5512,7 +5532,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_18"
     },
     {
-      "id": "manual-chunk-e96cda8046c46a35",
+      "id": "manual-chunk-0d2604b0527c59fc",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5522,7 +5542,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_19"
     },
     {
-      "id": "manual-chunk-3a55697af2f0c43e",
+      "id": "manual-chunk-4f854d210ea1a4de",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5532,7 +5552,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=wysiwyg"
     },
     {
-      "id": "manual-chunk-b69c5cc470318a3e",
+      "id": "manual-chunk-fe3a112f054151f6",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5542,7 +5562,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_20"
     },
     {
-      "id": "manual-chunk-7252d475a4cb3c3a",
+      "id": "manual-chunk-5f9361eeb6371c8a",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5552,7 +5572,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_21"
     },
     {
-      "id": "manual-chunk-70bf2f235d01b9a9",
+      "id": "manual-chunk-d71b98368ca6043e",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5562,7 +5582,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_22"
     },
     {
-      "id": "manual-chunk-3987bac79b8e0217",
+      "id": "manual-chunk-fc06e55ae027927d",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5572,7 +5592,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_23"
     },
     {
-      "id": "manual-chunk-a8bf84923a473162",
+      "id": "manual-chunk-e1ea22aa46d86c83",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5582,7 +5602,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_24"
     },
     {
-      "id": "manual-chunk-35564fe74acef7b1",
+      "id": "manual-chunk-d8740a3c2798ed84",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5592,7 +5612,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_25"
     },
     {
-      "id": "manual-chunk-88d7d26f01bd2195",
+      "id": "manual-chunk-a307d0223480976c",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5602,7 +5622,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_26"
     },
     {
-      "id": "manual-chunk-a3d2cc9674c64ec8",
+      "id": "manual-chunk-70bc85760260d13e",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5612,7 +5632,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_27"
     },
     {
-      "id": "manual-chunk-26b87c330a8186fd",
+      "id": "manual-chunk-61fd4ff3ace60b8a",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5622,7 +5642,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_28"
     },
     {
-      "id": "manual-chunk-96708e7e98b9e994",
+      "id": "manual-chunk-656a7caf02a090c6",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5632,7 +5652,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_29"
     },
     {
-      "id": "manual-chunk-6a66a7d59c16065b",
+      "id": "manual-chunk-896c90ebb69f2aab",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5642,7 +5662,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_30"
     },
     {
-      "id": "manual-chunk-e58f5bc3968fccf8",
+      "id": "manual-chunk-1a0b2a68a15d6bf3",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5652,7 +5672,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_31"
     },
     {
-      "id": "manual-chunk-659a853ea98ba1c8",
+      "id": "manual-chunk-382838c1caa70de0",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5662,7 +5682,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_32"
     },
     {
-      "id": "manual-chunk-36f2fcf25f7dc7c7",
+      "id": "manual-chunk-05105a13ccd57448",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5672,7 +5692,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=pdf"
     },
     {
-      "id": "manual-chunk-6469a96ca4acdeb5",
+      "id": "manual-chunk-d209189d3e8ef8a7",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5682,7 +5702,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=pnghtmlmarkdown"
     },
     {
-      "id": "manual-chunk-d3fea09f3e934802",
+      "id": "manual-chunk-3623a466581c5dba",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5692,7 +5712,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_33"
     },
     {
-      "id": "manual-chunk-422f3a0776ba16b0",
+      "id": "manual-chunk-b4c5e1762e0777c5",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5702,7 +5722,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_34"
     },
     {
-      "id": "manual-chunk-377efbc8a49f21c3",
+      "id": "manual-chunk-ea8ec4b542ba60ae",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5712,7 +5732,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_35"
     },
     {
-      "id": "manual-chunk-c557617cc4dec2c4",
+      "id": "manual-chunk-a0891a9b2999e41d",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -5722,7 +5742,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%82%B7%E3%83%8A%E3%83%AA%E3%82%AA%E3%82%A8%E3%83%87%E3%82%A3%E3%82%BF%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_36"
     },
     {
-      "id": "manual-chunk-cfd8e78c904b409f",
+      "id": "manual-chunk-45d8631ef0996eb7",
       "path": "02_ツール別ガイド/シナリオエディタ マニュアル.md",
       "title": "シナリオエディタ マニュアル",
       "category": "メインアプリ",
@@ -8952,7 +8972,17 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_42"
     },
     {
-      "id": "manual-chunk-6828ecdfa2f6986c",
+      "id": "manual-chunk-005f2d0712a0848e",
+      "path": "02_ツール別ガイド/ボード マニュアル.md",
+      "title": "ボード",
+      "category": "メインアプリ",
+      "heading": "Meld Paintの担当範囲へリンクする",
+      "anchor": "meld-paint",
+      "text": "Meldexからは、フォルダツリーのボード、ノート、フォルダを1件ずつMeld Paintにドラッグします。リンク元のワークスペースを切り替えた場合は元に戻してください。Meldexの起動先が変わった場合は、同じ項目をPaintの元のリンクへもう一度ドラッグしてください。以前の起動先は自動で探索しません。同じ項目と確認できない旧リンクは、対象を確かめて作り直してください。\nWindowsでMeld Paintのページ一覧から担当範囲をボードにドラッグ＆ドロップすると、Meld Paint 担当範囲 というリンクトピックができます。リンクを開くと、Meld Paintで該当ページのファイルレイヤーに移動できます。リンクを利用するには、開く端末でもMeld Paintからその作品にアクセスできる必要があります。",
+      "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=meld-paint"
+    },
+    {
+      "id": "manual-chunk-205edac7f15d629c",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -8962,7 +8992,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_43"
     },
     {
-      "id": "manual-chunk-decea064bfa20875",
+      "id": "manual-chunk-b5d39fdb9a24fdd8",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -8972,7 +9002,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_44"
     },
     {
-      "id": "manual-chunk-2ea03552283ff1ab",
+      "id": "manual-chunk-26934100ce01dcaf",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -8982,7 +9012,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_45"
     },
     {
-      "id": "manual-chunk-be5606102ab1228f",
+      "id": "manual-chunk-f5e4c0b3d3bbedb7",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -8992,7 +9022,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_46"
     },
     {
-      "id": "manual-chunk-23e192dd57798698",
+      "id": "manual-chunk-47c8684a923145fc",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9002,7 +9032,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_47"
     },
     {
-      "id": "manual-chunk-b1d9eada728f4d4c",
+      "id": "manual-chunk-a13fa477292fb6d8",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9012,7 +9042,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_48"
     },
     {
-      "id": "manual-chunk-b735cf5de9df8f0c",
+      "id": "manual-chunk-a61695749a8c70b9",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9022,7 +9052,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_49"
     },
     {
-      "id": "manual-chunk-683b1485fd232bfc",
+      "id": "manual-chunk-d5329c785fdbf60d",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9032,7 +9062,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_50"
     },
     {
-      "id": "manual-chunk-4515e235766f9a30",
+      "id": "manual-chunk-a410a596ce124351",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9042,7 +9072,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_51"
     },
     {
-      "id": "manual-chunk-38f2bc0e27106137",
+      "id": "manual-chunk-2b1e1f7af31ce3d1",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9052,7 +9082,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_52"
     },
     {
-      "id": "manual-chunk-46d28aca07c0ff7a",
+      "id": "manual-chunk-c99acaaf459168da",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9062,7 +9092,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_53"
     },
     {
-      "id": "manual-chunk-f00bfa00d96b0ce1",
+      "id": "manual-chunk-b914e1840ba050b7",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9072,7 +9102,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_54"
     },
     {
-      "id": "manual-chunk-2647902a05844345",
+      "id": "manual-chunk-fa0b9bdcda9eba47",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9082,7 +9112,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_55"
     },
     {
-      "id": "manual-chunk-20373c4764713b6a",
+      "id": "manual-chunk-53f4d192cfd017e0",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9092,7 +9122,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_56"
     },
     {
-      "id": "manual-chunk-311ce036a363e9a2",
+      "id": "manual-chunk-64c8f3764966801a",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9102,7 +9132,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_57"
     },
     {
-      "id": "manual-chunk-130270de28fa0fb3",
+      "id": "manual-chunk-8053655fd9c5e1b5",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9112,7 +9142,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_58"
     },
     {
-      "id": "manual-chunk-41f15ea99e10bbe6",
+      "id": "manual-chunk-cb47d6bc1b2539e7",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9122,7 +9152,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_59"
     },
     {
-      "id": "manual-chunk-fe7dcc2dc2487f2e",
+      "id": "manual-chunk-0c95894f0513f60e",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9132,7 +9162,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_60"
     },
     {
-      "id": "manual-chunk-32be8ac8c7a9dc1b",
+      "id": "manual-chunk-06ef7c658ccc0b65",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",
@@ -9142,7 +9172,7 @@
       "url": "https://cam-nagara.github.io/MeldexCloud/manual.html#path=02_%E3%83%84%E3%83%BC%E3%83%AB%E5%88%A5%E3%82%AC%E3%82%A4%E3%83%89/%E3%83%9C%E3%83%BC%E3%83%89%20%E3%83%9E%E3%83%8B%E3%83%A5%E3%82%A2%E3%83%AB.md&section=_61"
     },
     {
-      "id": "manual-chunk-024560bddd217348",
+      "id": "manual-chunk-dbdcdfdda6495eca",
       "path": "02_ツール別ガイド/ボード マニュアル.md",
       "title": "ボード",
       "category": "メインアプリ",

@@ -439,6 +439,7 @@
     const zipPath = document.getElementById('notion-migration-path').value;
     if (!commit && !zipPath) { setStatus('Notionから書き出したZIPを選んでください。', true, 'notion'); return; }
     notionMigrationBusy = true;
+    const historyScope = typeof _historyActiveScope !== 'undefined' ? _historyActiveScope : '';
     const buttons = ['notion-migration-choose', 'notion-migration-prepare', 'notion-migration-commit', 'notion-migration-resume'];
     buttons.forEach(id => { document.getElementById(id).disabled = true; });
     reviewed.disabled = true;
@@ -451,6 +452,9 @@
       });
       renderNotionMigration(result);
       setStatus(result.committed ? 'Notionの一括取り込みが完了しました。確認項目と移行レポートをご確認ください。' : '確認が終わりました。内容を確認して「一括取り込み」を押してください。', false, 'notion');
+      if (commit && result?.committed && result?.save_dir && typeof pushCreatedOutlinerItemHistory === 'function') {
+        pushCreatedOutlinerItemHistory({ path: result.save_dir, kind: 'folder' }, 'Notionの一括取り込み', { scope: historyScope });
+      }
       if (result.committed && typeof loadOutliner === 'function') {
         try { await loadOutliner(); }
         catch (err) { setStatus('一括取り込みは保存済みですが、フォルダツリーを更新できませんでした。画面を再読み込みしてください。', true, 'notion'); }

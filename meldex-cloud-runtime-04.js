@@ -39077,12 +39077,26 @@
   // 一覧（entries）は呼び出し側が既に取ったものを使い、定義ファイル1つだけを読む（無ければ null）。
   async function _quickMemoSheetDefinition(provider, folder, noteName, entries) {
     const has = name => entries.some(entry => entry.kind === 'file' && entry.name === name);
+    let schemaFm = null;
     if (has(SHEET_SCHEMA_FILE)) {
       const path = _joinPath(folder, SHEET_SCHEMA_FILE);
-      return _parseFrontmatter(await provider.readText(path), path).frontmatter;
+      schemaFm = _parseFrontmatter(await provider.readText(path), path).frontmatter || null;
+      if (schemaFm?.meldex_registry === 'quick-memo-v1' || (schemaFm?.type && schemaFm.type !== 'settings-db')) {
+        return schemaFm;
+      }
     }
-    if (has(noteName)) return _parseFrontmatter(await provider.readText(_joinPath(folder, noteName))).frontmatter;
-    return null;
+    const candidates = noteName === 'クイックメモ.md' ? [noteName] : [noteName, 'クイックメモ.md'];
+    for (const candidate of candidates) {
+      if (!has(candidate)) continue;
+      const legacyFm = _parseFrontmatter(await provider.readText(_joinPath(folder, candidate))).frontmatter || null;
+      if (legacyFm?.type === 'settings-db' && legacyFm.meldex_registry === 'quick-memo-v1') {
+        return schemaFm
+          ? { ...legacyFm, ...schemaFm, type: 'settings-db', meldex_registry: 'quick-memo-v1' }
+          : legacyFm;
+      }
+      if (!schemaFm && legacyFm) return legacyFm;
+    }
+    return schemaFm;
   }
 
   async function _validateQuickMemoTarget(provider, roots, cached) {
@@ -39238,16 +39252,32 @@
     if (file && (!/\.md$/i.test(path) || _basename(path) === name + '.md' || /^[._]/.test(_basename(path)))) {
       throw Object.assign(new Error('クイックメモの保存先が不正です'), { status: 400 });
     }
-    // 今の形式のシート定義を先に読み、無い時だけ旧い「シート名.md」を読む（「無い」以外の失敗はそのまま返す）。
+    // 今の形式のシート定義を先に読み、無い時・目印が欠けている時だけ旧い「シート名.md」や「クイックメモ.md」を読む（「無い」以外の失敗はそのまま返す）。
+    const isNotFound = error => error?.status === 404 || error?.name === 'NotFoundError'
+      || /^(?:not_found|path\/not_found)(?:\/|$)/.test(String(error?.code || error?.message || ''));
     const schemaPath = _joinPath(folder, SHEET_SCHEMA_FILE);
     let fm = null;
     try { fm = _parseFrontmatter(await provider.readText(schemaPath), schemaPath).frontmatter; }
     catch (error) {
-      if (!(error?.status === 404 || error?.name === 'NotFoundError'
-          || /^(?:not_found|path\/not_found)(?:\/|$)/.test(String(error?.code || error?.message || '')))) throw error;
-      fm = _parseFrontmatter(await provider.readText(_joinPath(folder, name + '.md'))).frontmatter;
+      if (!isNotFound(error)) throw error;
     }
-    if (fm.type !== 'settings-db') throw new Error('保存先のシートを確認できません');
+    if (!fm || (fm.type === 'settings-db' && fm.meldex_registry !== 'quick-memo-v1')) {
+      const candidates = name === 'クイックメモ' ? [name + '.md'] : [name + '.md', 'クイックメモ.md'];
+      for (const candidate of candidates) {
+        let legacyFm = null;
+        try { legacyFm = _parseFrontmatter(await provider.readText(_joinPath(folder, candidate))).frontmatter; }
+        catch (error) {
+          if (!isNotFound(error)) throw error;
+          continue;
+        }
+        if (legacyFm?.type === 'settings-db' && legacyFm.meldex_registry === 'quick-memo-v1') {
+          fm = fm ? { ...legacyFm, ...fm, type: 'settings-db', meldex_registry: 'quick-memo-v1' } : legacyFm;
+          break;
+        }
+        if (!fm && legacyFm) fm = legacyFm;
+      }
+    }
+    if (!fm || fm.type !== 'settings-db') throw new Error('保存先のシートを確認できません');
     return { path, folder, name, frontmatter: fm };
   }
 
@@ -62118,6 +62148,25 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const htmlId = '__html__';
     const inlineNote = options.inlineNotePanel;
     const inlineNoteId = '__inline_note__';
+    const isTopicSlotId = id => id === columnsId || String(id || '').startsWith(layoutIdPrefix);
+    function builtinTopicOrder(state) {
+      const colsKey = window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns';
+      const ordered = [];
+      for (const rawId of (state?.tabOrder || [])) {
+        if (rawId === colsKey) {
+          if (columns && !ordered.includes(columnsId)) ordered.push(columnsId);
+        } else if (layoutsById.has(String(rawId))) {
+          const lid = layoutIdPrefix + String(rawId);
+          if (!ordered.includes(lid)) ordered.push(lid);
+        }
+      }
+      if (columns && !ordered.includes(columnsId)) ordered.unshift(columnsId);
+      topicLayouts.forEach(layout => {
+        const lid = layoutIdPrefix + layout.id;
+        if (!ordered.includes(lid)) ordered.push(lid);
+      });
+      return ordered;
+    }
     section.classList.toggle('is-unified', !!columns);
     section.classList.toggle('is-empty', attachments.length === 0 && !columns && !inlineNote);
     const list = document.createElement('div');
@@ -62189,7 +62238,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
           const scrollLeft = list.scrollLeft;
           const focusedId = list.contains(document.activeElement) ? document.activeElement?.dataset.attachmentId : null;
           const defaultOrder = [
-            ...(columns ? [columnsId] : []), ...topicLayouts.map(layout => layoutIdPrefix + layout.id),
+            ...builtinTopicOrder(currentLayouts),
             ...(htmlPanel ? [htmlId] : []), ...(inlineNote ? [inlineNoteId] : []), ...attachments.map(item => item.id),
           ];
           const remaining = new Set(defaultOrder);
@@ -62457,12 +62506,18 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     function applyTabPrefs(defaultOrder) {
       const prefs = readTabPrefs();
       const rows = tabRows();
-      if (prefs.order.length || defaultOrder?.length) {
+      if (prefs.order.length || defaultOrder?.length || topicLayouts.length) {
         const rank = new Map(prefs.order.map((id, index) => [id, index]));
         const baseRank = new Map((defaultOrder || rows.map(row => row.dataset.attachmentId)).map((id, index) => [id, index]));
-        const ordered = rows.map((row, index) => ({ row, index: baseRank.get(row.dataset.attachmentId) ?? index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
+        let ordered = rows.map((row, index) => ({ row, index: baseRank.get(row.dataset.attachmentId) ?? index, rank: rank.has(row.dataset.attachmentId) ? rank.get(row.dataset.attachmentId) : Infinity }))
           .sort((a, b) => (a.rank - b.rank) || (a.index - b.index))
           .map(item => item.row);
+        if (topicLayouts.length > 0) {
+          const byId = new Map(ordered.map(row => [row.dataset.attachmentId, row]));
+          const topicRows = builtinTopicOrder(readLayoutState()).map(id => byId.get(id)).filter(Boolean);
+          let cursor = 0;
+          ordered = ordered.map(row => (isTopicSlotId(row.dataset.attachmentId) && cursor < topicRows.length ? topicRows[cursor++] : row));
+        }
         ordered.forEach((row, index) => {
           const current = tabRows()[index];
           if (current !== row) list.insertBefore(row, current || null);
@@ -62773,8 +62828,20 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       event.preventDefault(); event.stopPropagation();
       const target = list.querySelector('.gb-tab-drop-before, .gb-tab-drop-after');
       if (target && target !== draggingTabRow) {
-        list.insertBefore(draggingTabRow, target.classList.contains('gb-tab-drop-before') ? target : target.nextSibling);
+        const placeAfter = target.classList.contains('gb-tab-drop-after');
+        const fromAttr = draggingTabRow.dataset.attachmentId;
+        const toAttr = target.dataset.attachmentId;
+        list.insertBefore(draggingTabRow, placeAfter ? target.nextSibling : target);
         saveTabPrefs();
+        if (!options.readOnly && typeof options.topicLayoutContext === 'function'
+            && isTopicSlotId(fromAttr) && isTopicSlotId(toAttr) && window.GBEntityLayout?.reorderTabs) {
+          const colsKey = window.GBEntityLayout?.COLUMNS_TAB_ID || 'columns';
+          const toLayoutKey = id => (id === columnsId ? colsKey : String(id).slice(layoutIdPrefix.length));
+          const ctx = options.topicLayoutContext() || {};
+          if (ctx.grid && ctx.dbPath) {
+            window.GBEntityLayout.reorderTabs(ctx.grid, ctx.dbPath, toLayoutKey(fromAttr), toLayoutKey(toAttr), placeAfter, ctx.rerender);
+          }
+        }
       }
       clearTabDropMarks();
     });
@@ -62829,6 +62896,14 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       tab.setAttribute('aria-controls', desc.controls); tab.setAttribute('aria-selected', 'false');
       tab.tabIndex = -1;
       tab.addEventListener('click', event => { event.stopPropagation(); selectAttachment(desc.selectable); });
+      tab.addEventListener('dblclick', event => {
+        const layoutId = tabDescriptors.get(desc.id)?.descriptor?.selectable?.topicLayoutId;
+        if (!layoutId || options.readOnly || typeof options.topicLayoutContext !== 'function') return;
+        event.preventDefault(); event.stopPropagation();
+        const renameItem = window.GBEntityLayout?.topicLayoutTabMenuItems?.(more, { ...options.topicLayoutContext(), layoutId })
+          ?.find(entry => entry.key === 'rename');
+        renameItem?.run?.();
+      });
       tab.addEventListener('keydown', event => navigateTab(event, tab));
       row.addEventListener('click', event => { if (!event.target.closest('button')) selectAttachment(desc.selectable); });
       const more = document.createElement('button');
@@ -62851,17 +62926,20 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     }
 
     function appendBuiltinTabs() {
-      if (columns) appendTabRow({
-        id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
-        e2eId: 'entity-topic-columns-tab', controls: columns.id,
-      });
-      topicLayouts.forEach(layout => {
-        const id = layoutIdPrefix + layout.id;
-        appendTabRow({
-          id, label: layout.name || 'レイアウト', selectable: { id, topicLayoutId: layout.id },
-          iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
-        });
-      });
+      for (const slotId of builtinTopicOrder(readLayoutState())) {
+        if (slotId === columnsId) {
+          if (columns) appendTabRow({
+            id: columnsId, label: '列一覧', selectable: { id: columnsId }, iconSource: { kind: 'sheet', name: '' },
+            e2eId: 'entity-topic-columns-tab', controls: columns.id,
+          });
+        } else {
+          const layout = layoutsById.get(slotId.slice(layoutIdPrefix.length));
+          if (layout) appendTabRow({
+            id: slotId, label: layout.name || 'レイアウト', selectable: { id: slotId, topicLayoutId: layout.id },
+            iconSource: { kind: 'sheet', name: '' }, e2eId: 'entity-topic-layout-tab', controls: columns.id,
+          });
+        }
+      }
       if (htmlPanel) appendTabRow({
         id: htmlId, label: 'HTML', selectable: { id: htmlId }, iconSource: { kind: 'file', name: 'page.html' },
         e2eId: 'entity-topic-html-tab', controls: htmlPanel.id,
@@ -65445,10 +65523,10 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     // 旧形式シートで添付フォルダが行として現れないよう、シート側へ名前を控える。
     // 失敗しても添付そのものは成立するので、保存を止めない。
     try {
-      if (typeof apiPost === 'function') {
-        await apiPost('/db-metadata?path=' + encodeURIComponent(target.sheetPath), {
+      if (typeof apiPut === 'function') {
+        await apiPut('/db-metadata?path=' + encodeURIComponent(target.sheetPath), {
           attachment_folder: target.folderName,
-        });
+        }, { silentError: true });
       }
     } catch (error) {
       console.warn('[sheet-attachment] 添付フォルダ名を控えられませんでした', error);
@@ -84857,8 +84935,12 @@ const MeldexDnD = (() => {
   function _nonceFromTransfer(dataTransfer) {
     let raw = '';
     try { raw = String(dataTransfer?.getData?.('text/uri-list') || ''); } catch { return ''; }
+    try {
+      const custom = dataTransfer?.getData?.('application/x-meldex-dnd-nonce');
+      if (_validNonce(custom)) return custom;
+    } catch { /* URIリストのコメントからも復元できる */ }
     for (const line of raw.split(/\r?\n/)) {
-      const value = line.trim();
+      const value = line.trim().replace(/^#meldex-offer /, '');
       if (!value || value.startsWith('#')) continue;
       try {
         const url = new URL(value, location.href);
@@ -84866,6 +84948,61 @@ const MeldexDnD = (() => {
         if (url.origin === location.origin && _validNonce(nonce)) return nonce;
       } catch {}
     }
+    return '';
+  }
+
+  // Windows のテキスト形式には一時的なウィンドウ間 D&D 用 nonce を含めない。
+  // Paint が保存した URL は別の保管庫や別のポートで解決しない。
+  function paintWorkspaceKey(legacy = false) {
+    const ws = globalThis.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+    const root = String((typeof state !== 'undefined' && state.vaultPath) || ws.vaultNamespace || ws.path || '');
+    const id = String(globalThis.MeldexWorkspaces?.getActiveId?.() || ws.workspaceId || ws.workspace_id || ws.id || '');
+    if (!id && !root) return '';
+    const key = 'meldex.paint.scope.' + JSON.stringify([id, root]);
+    // ポートを含むlocalStorageだけに依存しない。元のURLも同一オリジンで引き続き解決する。
+    if (!legacy && root && typeof _dbSha256Hex32 === 'function') {
+      const hash = _dbSha256Hex32(key);
+      return [hash.slice(0,8),hash.slice(8,12),hash.slice(12,16),hash.slice(16,20),hash.slice(20)].join('-');
+    }
+    if (legacy) return localStorage.getItem(key) || '';
+    let scope = localStorage.getItem(key);
+    if (!scope) {
+      scope = crypto.randomUUID();
+      localStorage.setItem(key, scope);
+    }
+    return scope;
+  }
+
+  function paintDragText(transfer, payload, nonce) {
+    if (!/^http:\/\/(?:localhost|127\.0\.0\.1):\d+$/.test(location.origin)
+        || typeof buildSingleTabWindowUrl !== 'function' || payload.items?.length !== 1) return;
+    const item = payload.items[0];
+    if (!item?.path || !/^(?:page|note|board|folder|directory|scriptnote|scenario|db|sheet|file)$/.test(item.type)) return;
+    const scope = paintWorkspaceKey();
+    if (!scope) return;
+    const url = new URL(buildSingleTabWindowUrl(item), location.origin);
+    if (url.origin !== location.origin || url.pathname !== '/Meldex.html' || !url.searchParams.get('open')) return;
+    const plain = location.origin + '/Meldex.html?single=1&open=' + encodeURIComponent(url.searchParams.get('open'))
+      + '&path=' + encodeURIComponent('~mp2~' + scope + '/' + item.path)
+      + '&label=' + encodeURIComponent(item.name || '');
+    if (plain.length > 4096) return;
+    transfer.setData('text/plain', plain);
+    // URIは1件。別ウィンドウ用の識別子は独自形式とURIリストのコメントに置く。
+    transfer.setData('application/x-meldex-dnd-nonce', nonce);
+    transfer.setData('text/uri-list', plain + '\r\n#meldex-offer ' + location.origin + '/?' + DND_QUERY_KEY + '=' + nonce);
+  }
+
+  function resolvePaintPath(path) {
+    if (!path.startsWith('~mp2~')) return path;
+    try {
+      for (const scope of [paintWorkspaceKey(),paintWorkspaceKey(true)]) {
+        const prefix = '~mp2~' + scope + '/';
+        if (!scope || !path.startsWith(prefix)) continue;
+        const item = path.slice(prefix.length);
+        if (/[\x00-\x1f]/.test(item) || item.split(/[\\/]/).includes('..')) return '';
+        return item;
+      }
+    } catch {}
     return '';
   }
 
@@ -84911,6 +85048,9 @@ const MeldexDnD = (() => {
       }
     } catch {}
     _uriWithNonce(dataTransfer, nonce);
+    if (kind === 'node') {
+      try { paintDragText(dataTransfer, payload, nonce); } catch { /* OS形式を使えない時も内部D&Dを維持 */ }
+    }
     if (transport) (transport.sendDndOffer || ((value) => transport.send('dnd-offer', value)))({ offer });
     return nonce;
   }
@@ -85741,6 +85881,7 @@ const MeldexDnD = (() => {
     setExternalFileTransfer,
     isPanelDnD,
     beginCrossWindowDrag,
+    resolvePaintPath,
     hasDropKind,
     onDragOverCapture,
     transferTypes: _transferTypes,

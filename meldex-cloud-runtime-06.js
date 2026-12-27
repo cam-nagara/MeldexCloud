@@ -42583,9 +42583,25 @@ function _bdMinimapBounds() {
     return match ? { label: match[1].trim(), path: match[2].trim() } : null;
   }
 
+  // Windows の CF_UNICODETEXT は WebView では text/plain。担当範囲を開く
+  // 形式だけを取り込み、任意のコマンドや別の URI を外部アプリに渡さない。
+  function paintTaskLink(value) {
+    const text = String(value || '').trim();
+    if (text.length > 4096) return null;
+    const m = /^meldpaint:\/\/open\?protocol_v=2&work_id=([\w.%~-]+)&page_id=([\w.%~-]+)&panel_id=[\w-]{0,128}&file_layer_id=([1-9]\d{0,9}|part-[\w-]{1,123})$/.exec(text);
+    if (!m) return null;
+    if (/^\d+$/.test(m[3]) && !(Number(m[3]) > 0 && Number(m[3]) <= 4294967295)) return null;
+    try {
+      const work = decodeURIComponent(m[1]), page = decodeURIComponent(m[2]);
+      if ([work, page].some(v => v.length > 512 || /[\s\x00-\x1f\x7f\/\\?#&=]/.test(v))) return null;
+      return { kind: 'link', label: 'Meld Paint 担当範囲（' + page + '・' + m[3] + '）', path: text, linkType: 'html' };
+    } catch { return null; }
+  }
+
   function plainLineSpec(line) {
     const text = String(line || '').trim();
     if (!text) return null;
+    if (/^meldpaint:/i.test(text)) return paintTaskLink(text);
     const markdown = parseMarkdownLink(text);
     if (markdown) {
       const meldexPath = meldexPathFromUrl(markdown.path);
@@ -43400,6 +43416,7 @@ function _bdMinimapBounds() {
     captureBoardCopy,
     handlePasteEvent,
     processTransfer,
+    paintTaskLink,
     preparePastePoint,
     requestPaste,
     setEntityDragData,
@@ -51541,11 +51558,17 @@ function _bdResolveOpenType(type) {
   return type || 'page';
 }
 
+function _bdPaintTaskLink(path) {
+  return typeof window !== 'undefined' && window.MeldexBoardTransfer?.paintTaskLink?.(path);
+}
+
 function _bdIsExternalUrl(path) {
+  if (_bdPaintTaskLink(path)) return true;
   return /^(https?:\/\/|mailto:|tel:)/i.test(String(path || '').trim());
 }
 
 function _bdIsExternalActionUrl(path) {
+  if (_bdPaintTaskLink(path)) return true;
   return /^(mailto:|tel:)/i.test(String(path || '').trim());
 }
 
@@ -51826,6 +51849,8 @@ function _bdInferLinkType(path, explicitType) {
 }
 
 function _bdResolveLinkedEntry(path, label, linkType) {
+  const task = _bdPaintTaskLink(path);
+  if (task) return { type: task.linkType, label: label || task.label, path: task.path, urlExternal: true };
   if (typeof GBLinkRouter !== 'undefined' && typeof GBLinkRouter.resolve === 'function') {
     const common = GBLinkRouter.resolve(path, { label, linkType });
     if (common?.external) {
@@ -52071,6 +52096,12 @@ function _bdActivateNavEntryInPane(targetPaneId, entry, options) {
 }
 
 async function bdOpenLinkedPath(path, label, options) {
+  // 既存ボードのリンクも開く時に検証する。プレビュー生成やドロップだけでは起動しない。
+  if (/^meldpaint:/i.test(String(path || '').trim())) {
+    const task = _bdPaintTaskLink(path);
+    if (!task) return false;
+    return _bdOpenExternalActionUrl(task.path);
+  }
   const opts = options || {};
   const standaloneType = _bdResolveOpenType(_bdInferLinkType(path, opts.linkType));
   return MeldexBoardOpenTarget.open(path, opts.target, {
@@ -52334,6 +52365,8 @@ const MeldexBoardOpenTarget = Object.freeze({
     let resolved = _bdResolveOpenInput(nodeOrPath, options);
     if (!resolved.path) return false;
     const seq = ++_bdLinkOpenSeq;
+    // カードの明示操作では、汎用HTMLの解決やペイン切替より先に担当URIを検証する。
+    if (/^meldpaint:/i.test(resolved.path)) return bdOpenLinkedPath(resolved.path, resolved.label);
     const target = explicitTarget == null || explicitTarget === ''
       ? _bdGetDefaultOpenTarget()
       : _bdNormalizeOpenTarget(explicitTarget);
@@ -65158,6 +65191,7 @@ const MeldexExportSave = (() => {
       defaultextension: extension,
       filetypes: options.filetypes || [['すべてのファイル', '*.*']],
       content: options.bom ? '\uFEFF' + String(content || '') : String(content || ''),
+      ...(options.paintTicket ? { paint_ticket: options.paintTicket } : {}),
       register_publish_path: !!options.registerPublishPath,
       ...(options.publishContext ? { publish_context: options.publishContext } : {}),
       ...(options.operationId ? { operation_id: String(options.operationId) } : {}),
@@ -65476,6 +65510,7 @@ const MeldexExportSave = (() => {
 
   return {
     isBrowserDataContext: _isBrowserDataContext,
+    usesNativeSaveDialog: () => !_isBrowserDataContext() && !_isStandaloneContext(),
     savePublicationToPath,
     sanitizeTitle,
     guessNameFromPath,
@@ -66254,7 +66289,14 @@ const MeldexCloudFormRelay = (() => {
   async function accept({ artifactPath, artifactFolderId, envelope }, io) {
     validateEnvelope(envelope);
     artifactPath = await resolveArtifactPath(artifactPath, artifactFolderId, io);
-    const published = publicationConfig((await io.read(artifactPath)).content);
+    let artifactContent;
+    try { artifactContent = (await io.read(artifactPath)).content; }
+    catch (error) {
+      if (Number(error?.status) === 404 || /not_found/i.test(String(error?.code || error?.message || '')))
+        throw new Error('このフォームは受付停止中です');
+      throw error;
+    }
+    const published = publicationConfig(artifactContent);
     if (!published.form_submit_enabled || published.intake?.channel_id !== envelope.channel_id
       || published.intake?.generation && published.intake.generation !== envelope.generation)
       throw new Error('このフォームは受付停止中です');
@@ -66323,7 +66365,18 @@ const MeldexCloudFormRelay = (() => {
               throw Object.assign(new Error('保存先の読み取り権限がありません'), { status: 403 });
             // The respondent can create this folder after an earlier empty poll.
             // Refresh only the intake folder instead of retaining a cached miss.
-            if (!await provider.refreshMetadata(path)) return [];
+            if (!await provider.refreshMetadata(path, { skipMissingGuard: true })) return [];
+            const forget = globalThis.MeldexDropboxAuth?.forgetReadFolderEntries;
+            if (typeof forget === 'function' && typeof provider._dropboxLocation === 'function') {
+              let dir = String(path || '').replace(/\/+$/, '');
+              for (let depth = 0; depth < 3; depth += 1) {
+                const loc = provider._dropboxLocation(dir);
+                if (loc?.path) await forget(loc.path, loc);
+                if (!dir) break;
+                const slash = dir.lastIndexOf('/');
+                dir = slash > 0 ? dir.slice(0, slash) : '';
+              }
+            }
           }
           const items = await apiFetch('/browse?path=' + encodeURIComponent(path) + '&all_files=true', { silentError: true, skipBrowseCache: true, cache: 'no-store' });
           return Array.isArray(items) ? items : items.items || [];
@@ -66407,7 +66460,13 @@ const MeldexCloudFormRelay = (() => {
       try {
         const io = appIo(event.data.envelope?.channel_id);
         const request = { ...event.data, artifactPath: await resolveArtifactPath(event.data.artifactPath, event.data.artifactFolderId, io), artifactFolderId: '' };
-        const content = (await io.read(request.artifactPath)).content;
+        let content;
+        try { content = (await io.read(request.artifactPath)).content; }
+        catch (error) {
+          if (Number(error?.status) === 404 || /not_found/i.test(String(error?.code || error?.message || '')))
+            throw new Error('受付が停止・変更されています');
+          throw error;
+        }
         const cfg = publicationConfig(content);
         if (!cfg.form_submit_enabled || cfg.intake?.channel_id !== event.data.envelope?.channel_id
           || cfg.intake?.generation && cfg.intake.generation !== event.data.envelope?.generation) throw new Error('受付が停止・変更されています');
@@ -69882,6 +69941,288 @@ function _sn2StopSep() {
 
 ;
 
+/* === gb-meldpaint-exchange.js === */
+;
+/* Explicit desktop exchange. Paint owns paint.json. Meldex only creates requests.
+ * The OS grants a directory handle, never a path supplied by the other app. */
+(function () {
+  'use strict';
+  const limit = 16 * 1024 * 1024;
+  const capabilities = Object.freeze(['scenario-scope-v1','schedule-delta-v1','receipt-v1','roster-v1']);
+  async function digest(bytes) {
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
+  }
+
+  function scope() {
+    const ws = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+    return String(ws.workspaceId || ws.id || window.MeldexWorkspaces?.getActiveId?.() || ws.workspace_id || '');
+  }
+
+  async function workspaceId() {
+    if (scope()) return scope();
+    const ws = window.MeldexRuntimeAdapter?.getWorkspaceState?.() || {};
+    const root = ws.vaultNamespace || ws.path || (typeof state !== 'undefined' && state.vaultPath);
+    return root ? digest(new TextEncoder().encode(String(root))) : '';
+  }
+
+  async function handleFor(key, value, alias) {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('meldex-paint-handles', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('links');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction('links', value ? 'readwrite' : 'readonly');
+        const store = tx.objectStore('links');
+        const request = value ? store.put(value, key) : store.get(key);
+        if (value && alias && alias !== key) store.put(value, alias);
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  }
+
+  async function read(dir, name) {
+    const file = await (await dir.getFileHandle(name)).getFile();
+    if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
+    return JSON.parse(await file.text());
+  }
+
+  function supports(source, name) {
+    return Array.isArray(source?.capabilities) && source.capabilities.includes(name);
+  }
+
+  function comparison(kind, sent, now) {
+    const cells = data => kind === 'scenario' ? (data.pages || []).flatMap(p => (p.lines || p.rows || []).map(r => [
+      r.line_uid ?? r.rowId, [r.speaker_name ?? r.type,r.body_utf8 ?? r.body,
+        (r.rubies || []).map(v=>v.reading ?? v.rubyText).join('、')].join(' ')]))
+      : (data.tasks || []).map(t => [t.page_uid + '/' + t.layer_id, [t.start,t.end,t.order].join(' ')]);
+    const a = new Map(cells(sent)), b = new Map(cells(now));
+    const lines = [];
+    for (const id of new Set([...a.keys(),...b.keys()])) {
+      if (a.get(id) === b.get(id)) continue;
+      lines.push(String(id).slice(0,64) + '　Meldex ' + (a.get(id) ?? '対象外').slice(0,100)
+        + ' ／ Paint ' + (b.get(id) ?? '対象外').slice(0,100));
+      if (lines.length === 8) break;
+    }
+    return lines.join('\n') || '表示対象の本文・予定に差はありません。担当先と版も確認してください。';
+  }
+
+  async function reviewRequest(dir, snapshot, journal) {
+    const raw = window.localStorage?.getItem(journal);
+    if (!raw) return;
+    const last = JSON.parse(raw);
+    if (!/^[a-f0-9-]{36}$/i.test(last.id) || !['scenario','schedule'].includes(last.kind)
+        || !Number.isSafeInteger(last.base) || last.base > snapshot.revision) throw new Error('前回の要求と版を確認してください');
+    const sent = await read(dir,'meldex-' + last.id + '.json');
+    if (sent.request_id !== last.id || sent.base_revision !== last.base || sent.kind !== last.kind
+        || sent.workspace_id !== snapshot.workspace_id || sent.work_id !== snapshot.work_id)
+      throw new Error('前回の送信先が一致しません');
+    let state = 'unconfirmed';
+    if (last.receipt && supports(snapshot,'receipt-v1')) {
+      let reply;
+      try { reply = await read(dir,'receipt-' + last.id + '.json'); }
+      catch (e) { if (e.name !== 'NotFoundError') throw e; }
+      if (!reply) throw new Error('Paintの受理通知を待っています。原稿を保存し、Paintで同期してください');
+      if (reply.protocol_version !== 2 || reply.request_id !== last.id || reply.kind !== last.kind
+          || reply.base_revision !== last.base || reply.work_id !== snapshot.work_id || reply.workspace_id !== snapshot.workspace_id
+          || !['pending','accepted','conflict','rejected'].includes(reply.status))
+        throw new Error('受理通知の対象または版が異なります');
+      state = reply.status;
+      if (state === 'pending' || (state === 'accepted' && (reply.saved !== true ||
+          !Number.isSafeInteger(reply.revision) || reply.revision <= last.base || reply.revision > snapshot.revision)))
+        throw new Error('Paintの保存と確定版の発行を待っています');
+    }
+    if (state === 'unconfirmed' && last.base === snapshot.revision)
+      throw new Error('同じ版に送信済みです。Paintで反映・保存して再同期してください。受理は未確認です');
+    if (state === 'accepted') {
+      if (typeof showStatus === 'function') showStatus('Paintで前回の変更が保存されました');
+    } else {
+      const label = state === 'conflict' ? '前回の要求が競合しました' : state === 'rejected' ? '前回の要求は拒否されました' : '旧版のため前回の受理は未確認です';
+      const message = label + '（基準版 ' + last.base + ' → 最新版 ' + snapshot.revision + '）\n'
+        + comparison(last.kind,sent.data,snapshot) + '\n最新の内容で再照合しますか？ 競合する変更は上書きしません。';
+      if (!await cfConfirm(message)) throw new DOMException('中止しました','AbortError');
+    }
+    if (window.localStorage.getItem(journal) === raw) window.localStorage.removeItem(journal);
+  }
+
+  // Paint marks a previously verified team unavailable before making the
+  // snapshot read-only. Drop the matching local permission cache even then.
+  async function checkRoster(data, workspace, work) {
+    if (!supports(data,'roster-v1') || data.roster_status === 'verified') return;
+    if (data.protocol_version === 2 && data.workspace_id === workspace && (!work || data.work_id === work)
+        && typeof data.work_id === 'string' && /^[\w-]{1,128}$/.test(data.work_id)
+        && Number.isSafeInteger(data.revision) && data.revision > 0 && await workspaceId() === workspace) {
+      await window.MeldexProductionApi?.importPaintTasks?.({
+        current_user:typeof getUsername === 'function' ? getUsername() : '',
+        roster_unavailable:true, work_id:data.work_id, workspace_id:workspace, revision:data.revision
+      });
+    }
+    throw new Error('Paintの名簿と共有フォルダの権限を再確認し、予定を同期してください');
+  }
+
+  async function connect(key, workspace, work, select = false, existingOnly = false) {
+    if (!workspace || !window.showDirectoryPicker || window.MeldexRuntimeAdapter?.isBrowserDataMode?.())
+      throw new Error('この環境では連携フォルダを使用できません。JSONの入出力をご利用ください');
+    const slot = JSON.stringify([workspace, key]);
+    let dir = !select && await handleFor(slot);
+    if (!dir && existingOnly) return null;
+    if (!dir || await dir.requestPermission({mode:'readwrite'}) !== 'granted')
+      dir = await window.showDirectoryPicker({mode:'readwrite', id:'meldpaint-exchange'});
+    let snapshot;
+    try { snapshot = await read(dir, 'paint.json'); }
+    catch (error) {
+      if (error.name !== 'NotFoundError' || key !== 'schedule') throw error;
+      throw new Error('先にPaintで連携用ワークスペースIDを指定し、予定を連携フォルダに保存してください');
+    }
+    await checkRoster(snapshot, workspace, work);
+    if (snapshot?.protocol_version !== 2 || snapshot.workspace_id !== workspace
+        || typeof snapshot.work_id !== 'string' || !/^[\w-]{1,128}$/.test(snapshot.work_id) || (work && snapshot.work_id !== work)
+        || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 1
+        || snapshot.dirty !== false || snapshot.writable !== true)
+      throw new Error('作品、ワークスペース、編集権限とPaintの保存状態を確認してください');
+    const journal = 'meldex.paint.request.' + JSON.stringify([workspace,snapshot.work_id]);
+    async function review() {
+      await reviewRequest(dir,snapshot,journal);
+      await check();
+    }
+    async function check() {
+      const latest = await read(dir, 'paint.json');
+      await checkRoster(latest, workspace, snapshot.work_id);
+      if (JSON.stringify(latest) !== JSON.stringify(snapshot))
+        throw new Error('Paintで変更がありました。再度同期してください');
+    }
+    async function remember() {
+      await handleFor(slot, dir, JSON.stringify([workspace, 'work:' + snapshot.work_id]));
+    }
+    async function publish(kind, data, valid) {
+      if (kind !== 'preview' && window.localStorage?.getItem(journal))
+        throw new Error('送信済みの要求があります。Paintで保存後に再同期してください');
+      const request_id = crypto.randomUUID();
+      const common = capabilities.filter(name => supports(snapshot,name));
+      const body = JSON.stringify({protocol_version:2, kind, request_id, workspace_id:workspace,
+        work_id:snapshot.work_id, base_revision:snapshot.revision, data,
+        ...(kind !== 'preview' && common.length ? {capabilities:common} : {})});
+      if (new Blob([body]).size > limit) throw new Error('連携データが16MBを超えています');
+      await check();
+      if (!valid()) throw new Error('同期先が変わりました');
+      const file = await dir.getFileHandle('meldex-' + request_id + '.json', {create:true});
+      const stream = await file.createWritable({mode:'exclusive'});
+      try {
+        if ((await file.getFile()).size) throw new Error('同期要求が重複しています');
+        await stream.write(body);
+        await check();
+        if (!valid()) throw new Error('同期先が変わりました');
+        await stream.close();
+        if (kind !== 'preview') window.localStorage?.setItem(journal,JSON.stringify({id:request_id,kind,base:snapshot.revision,receipt:supports(snapshot,'receipt-v1')}));
+      } catch (error) {
+        await stream.abort().catch(() => {});
+        throw error;
+      }
+      return request_id;
+    }
+    function send(kind,data,valid) {
+      return window.navigator?.locks ? window.navigator.locks.request(journal,()=>publish(kind,data,valid)) : publish(kind,data,valid);
+    }
+    async function refresh() {
+      const fresh = await read(dir,'paint.json');
+      await checkRoster(fresh, workspace, snapshot.work_id);
+      if (fresh.work_id !== snapshot.work_id || fresh.workspace_id !== workspace || fresh.protocol_version !== 2
+          || !Number.isSafeInteger(fresh.revision) || fresh.revision < snapshot.revision || fresh.dirty !== false || fresh.writable !== true)
+        throw new Error('再取得した対象の作品と保存状態を確認してください');
+      return fresh;
+    }
+    return {snapshot, check, remember, send, review, refresh, dir};
+  }
+
+  async function previewReply(dir, name, valid) {
+    // Wake on the requested JSON only. Keep timed reads for unsupported file
+    // systems, missed events and handles published before their data is closed.
+    let observer, wake, signals = 0;
+    try {
+      if (typeof window.FileSystemObserver === 'function') {
+        try {
+          observer = new window.FileSystemObserver(records => {
+            if (records.some(r => r.relativePathComponents?.[0] === name)) wake?.();
+          });
+          await observer.observe(dir, {recursive:false});
+        } catch { observer?.disconnect(); observer = null; }
+      }
+      for (let remaining = 60000, delay = 16; remaining > 0 && valid(); delay *= 2) {
+        const wait = Math.min(remaining > 58000 ? 64 : 500, delay, remaining);
+        const early = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(false), wait);
+          wake = () => { clearTimeout(timer); resolve(true); };
+        });
+        wake = null;
+        if (early) {
+          // A new handle may first appear with zero bytes. Also accept the
+          // close notification, but bound spurious wakeups before falling back.
+          if (++signals >= 3) {
+            observer.disconnect();
+            observer = null;
+          }
+        } else remaining -= wait;
+        if (!valid()) break;
+        try {
+          const file = await (await dir.getFileHandle(name)).getFile();
+          if (!file.size) continue;
+          if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
+          return JSON.parse(await file.text());
+        } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+      }
+    } finally { observer?.disconnect(); }
+    return null;
+  }
+
+  async function preview(link, percent, valid) {
+    const query = new URL(link).searchParams;
+    const work = query.get('work_id');
+    const workspace = await workspaceId();
+    if (!workspace || !window.indexedDB || !window.showDirectoryPicker) return null;
+    const channel = await connect('work:' + work, workspace, work, false, true);
+    if (!channel) return null;
+    const target = {page_uid:query.get('page_id'), panel_uid:query.get('panel_id'),
+      file_layer_id:query.get('file_layer_id'), preview_percent:Number(percent)};
+    const request = await channel.send('preview', target, valid);
+    window.MeldPaintExchange.launch(link + '&preview_percent=' + percent + '&request_id=' + request);
+    const stem = 'preview-' + request;
+    const reply = await previewReply(channel.dir, stem + '.json', valid);
+    if (reply && valid()) {
+      if (reply.status !== 'ok' || reply.request_id !== request || reply.workspace_id !== workspace
+          || reply.work_id !== work || reply.composite !== 'parent-page'
+          || Object.keys(target).some(k => reply[k] !== target[k]))
+        throw new Error('依頼したページの統合画像を取得できませんでした');
+      const file = await (await channel.dir.getFileHandle(stem + '.png')).getFile();
+      if (!file.size || file.size > 32*1024*1024 || await digest(await file.arrayBuffer()) !== reply.sha256)
+        throw new Error('画像の照合に失敗しました');
+      const header = new DataView(await file.slice(0,24).arrayBuffer());
+      if (header.byteLength !== 24 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a
+          || header.getUint32(16) * header.getUint32(20) > 64000000)
+        throw new Error('画像形式または寸法を確認してください');
+      const bitmap = await createImageBitmap(file);
+      const sizeMatches = bitmap.width === reply.width && bitmap.height === reply.height;
+      bitmap.close();
+      if (!sizeMatches) throw new Error('統合画像の寸法が一致しません');
+      await channel.check();
+      if (!valid()) throw new Error('画像の取得を中止しました。タスクを確認して再試行してください');
+      return new File([file], stem + '.png', {type:'image/png'});
+    }
+    throw new Error('画像の取得を中止しました。タスクを確認して再試行してください');
+  }
+  function launch(uri) {
+    if (!/^meldpaint:\/\/open\?protocol_v=2&/.test(uri)) throw new Error('担当原稿のリンクが不正です');
+    window.location.assign(uri);
+  }
+
+  window.MeldPaintExchange = {connect, scope, workspaceId, preview, comparison, capabilities, launch};
+})();
+
+;
+
 /* === gb-scriptnote-print-layout.js === */
 ;
 /* gb-scriptnote-print-layout.js: シナリオの論理ページ表示と印刷DOM。 */
@@ -70483,7 +70824,14 @@ function _sn2StopSep() {
     let revision = Number(current?.revision);
     const entryId = String(current?.entry_id || current?.id || '');
     for (const name of names) {
-      const live = xReimportStored(current?.properties?.[name]).map(item => ({ ...item }));
+      const live = xReimportStored(current?.properties?.[name]).map((item, idx) => ({
+        ...item,
+        file: item?.file || path,
+        entry_path: item?.entry_path || path,
+        property: item?.property || name,
+        candidate_index: item?.candidate_index ?? idx,
+        ...(entryId && !item?.entry_id ? { entry_id: entryId } : {}),
+      }));
       const want = target?.[name] || [];
       const guard = () => ({
         cell_base: live.map(item => ({ value: item.value == null ? '' : String(item.value), status: String(item.status || '採用') })),
@@ -70508,7 +70856,16 @@ function _sn2StopSep() {
           ...(Number.isInteger(revision) && revision >= 0 ? { baseRevision: revision } : {}),
         });
         stamp(created);
-        live.push({ value: next.value, status: next.status });
+        live.push({
+          file: created?.path || created?.file || path,
+          entry_path: created?.new_path || created?.path || path,
+          property: name,
+          candidate_index: created?.candidate_index ?? index,
+          ...(created?.candidate_id ? { candidate_id: created.candidate_id } : {}),
+          ...(entryId ? { entry_id: entryId } : {}),
+          value: next.value,
+          status: next.status,
+        });
       }
     }
   }
@@ -71372,7 +71729,7 @@ function _sn2StopSep() {
       let valuesRefreshSeq = 0;
       // Submitting disables the input (and can move focus to an error notice).
       // The unsaved editor still owns its contents until it succeeds/cancels.
-      const editingHere = () => !!root.querySelector('.entry-prop-inline-add')
+      const editingHere = () => !!root.querySelector('.entry-prop-inline-add, .gb-inline-error, .value-input, [data-value-saving="1"]')
         || root.contains(document.activeElement) && document.activeElement !== document.body;
       const redrawProps = () => {
         if (typeof renderEntityPropsGridInto === 'function') {
@@ -110914,6 +111271,8 @@ function bindPublishSettingsPanel(root, options) {
       const cfg = getPublishConfigForContext(ctx);
       const pathInput = panel.querySelector('#publish-html-path');
       if (pathInput) pathInput.value = cfg.html_path || '';
+      const tokenInput = panel.querySelector('#publish-form-token');
+      if (tokenInput) tokenInput.value = cfg.form_submit_token || '';
     } catch (error) {
       if (typeof showStatus === 'function') showStatus('公開設定を保存できませんでした: ' + (error?.message || error), true);
     } finally {
@@ -116530,6 +116889,7 @@ async function resetLayoutToDefault() {
     const zipPath = document.getElementById('notion-migration-path').value;
     if (!commit && !zipPath) { setStatus('Notionから書き出したZIPを選んでください。', true, 'notion'); return; }
     notionMigrationBusy = true;
+    const historyScope = typeof _historyActiveScope !== 'undefined' ? _historyActiveScope : '';
     const buttons = ['notion-migration-choose', 'notion-migration-prepare', 'notion-migration-commit', 'notion-migration-resume'];
     buttons.forEach(id => { document.getElementById(id).disabled = true; });
     reviewed.disabled = true;
@@ -116542,6 +116902,9 @@ async function resetLayoutToDefault() {
       });
       renderNotionMigration(result);
       setStatus(result.committed ? 'Notionの一括取り込みが完了しました。確認項目と移行レポートをご確認ください。' : '確認が終わりました。内容を確認して「一括取り込み」を押してください。', false, 'notion');
+      if (commit && result?.committed && result?.save_dir && typeof pushCreatedOutlinerItemHistory === 'function') {
+        pushCreatedOutlinerItemHistory({ path: result.save_dir, kind: 'folder' }, 'Notionの一括取り込み', { scope: historyScope });
+      }
       if (result.committed && typeof loadOutliner === 'function') {
         try { await loadOutliner(); }
         catch (err) { setStatus('一括取り込みは保存済みですが、フォルダツリーを更新できませんでした。画面を再読み込みしてください。', true, 'notion'); }
@@ -135772,11 +136135,13 @@ async function _saveGlobalPropertyLayoutTemplates(templates) {
   const normalized = Array.isArray(templates) ? templates : [];
   try {
     await apiPut('/property-layout-templates', { templates: normalized });
+    try { localStorage.setItem(_PROPERTY_LAYOUT_GLOBAL_TEMPLATES_KEY, JSON.stringify(normalized)); } catch {}
+    return true;
   } catch (err) {
-    console.warn('property_layout_templates 全体保存失敗。ローカル保存に切り替えます:', err);
+    console.warn('property_layout_templates 全体保存失敗:', err);
+    showStatus('レイアウトテンプレートを保存できませんでした', true);
+    return false;
   }
-  try { localStorage.setItem(_PROPERTY_LAYOUT_GLOBAL_TEMPLATES_KEY, JSON.stringify(normalized)); } catch {}
-  return true;
 }
 
 function _sheetPropertyLayoutTemplates(dbPath) {
@@ -135855,15 +136220,30 @@ function renderPropertyLayoutToolbar(grid, data, entityPath, opts, appendTarget)
     toolbar.appendChild(btn('テンプレート保存', 'save', async () => {
       const layout = await getPropertyLayoutForEdit(dbPath, Object.keys(data.properties || {}), { ctx: opts?.ctx });
       const now = new Date().toISOString();
-      if (scope.value === 'global') {
-        const list = await _loadGlobalPropertyLayoutTemplates();
-        list.push({ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(list), scope: 'global', ...layout, created_at: now, modified_at: now });
-        await _saveGlobalPropertyLayoutTemplates(list);
+      const targetScope = scope.value === 'global' ? 'global' : 'sheet';
+      const histScope = (typeof opts?.historyScope === 'function' ? opts.historyScope() : opts?.historyScope)
+        || (typeof _dbViewConfigHistoryScope === 'function' ? _dbViewConfigHistoryScope(dbPath) : '');
+      if (targetScope === 'global') {
+        const prevList = (await _loadGlobalPropertyLayoutTemplates()).map(item => ({ ...item }));
+        const nextList = prevList.concat([{ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(prevList), scope: 'global', ...layout, created_at: now, modified_at: now }]);
+        if (!await _saveGlobalPropertyLayoutTemplates(nextList)) return;
+        if (typeof historyPush === 'function') {
+          historyPush('列レイアウトテンプレート保存',
+            async () => { if (!await _saveGlobalPropertyLayoutTemplates(prevList)) throw new Error('レイアウトテンプレートを元に戻せませんでした'); },
+            async () => { if (!await _saveGlobalPropertyLayoutTemplates(nextList)) throw new Error('レイアウトテンプレートをやり直せませんでした'); },
+            histScope);
+        }
       } else {
         await _loadPropertyLayoutMetadata(dbPath, { force: !_propertyLayoutIsCurrentDb(dbPath) });
-        const list = _sheetPropertyLayoutTemplates(dbPath).slice();
-        list.push({ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(list), scope: 'sheet', ...layout, created_at: now, modified_at: now });
-        if (!await _saveSheetPropertyLayoutTemplates(dbPath, list)) return;
+        const prevList = _sheetPropertyLayoutTemplates(dbPath).map(item => ({ ...item }));
+        const nextList = prevList.concat([{ id: 'plt_' + Date.now(), name: _nextLayoutTemplateName(prevList), scope: 'sheet', ...layout, created_at: now, modified_at: now }]);
+        if (!await _saveSheetPropertyLayoutTemplates(dbPath, nextList)) return;
+        if (typeof historyPush === 'function') {
+          historyPush('列レイアウトテンプレート保存',
+            async () => { if (!await _saveSheetPropertyLayoutTemplates(dbPath, prevList)) throw new Error('レイアウトテンプレートを元に戻せませんでした'); },
+            async () => { if (!await _saveSheetPropertyLayoutTemplates(dbPath, nextList)) throw new Error('レイアウトテンプレートをやり直せませんでした'); },
+            histScope);
+        }
       }
       showStatus('レイアウトテンプレートを保存しました');
     }));
@@ -169021,6 +169401,152 @@ function hideBoardNoteTab() {
     return true;
   }
 
+  function importPaintTasks(component, exporting = false) {
+    const generation = window.MeldexProductionApi.contextGeneration?.();
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.json,application/json';
+    input.setAttribute('aria-label', 'Meld Paintの担当範囲を選択');
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        if (file.size > 8 * 1024 * 1024) throw new Error('担当範囲のJSONは8MBまでです');
+        const source = JSON.parse(await file.text());
+        if (source?.kind !== 'meldpaint.tasks' || source.schema_version !== 1 || !Array.isArray(source.tasks)) {
+          throw new Error('Meld Paintの進行管理から書き出したJSONを選んでください');
+        }
+        if (exporting) {
+          if (!Number.isSafeInteger(source.schedule_revision)) throw new Error('Paintの最新版の担当範囲を選択してください');
+          const current_user = typeof getUsername === 'function' ? String(getUsername() || '').trim() : '';
+          if (!await cfConfirm('「' + String(source.work_title || '').slice(0,64) + '」の担当範囲と照合し、予定をJSONに書き出しますか？ 担当者のアカウントIDが含まれます。')) return;
+          const api = window.MeldexProductionApi;
+          if (generation !== api.contextGeneration?.()) throw new Error('ワークスペースが変わりました');
+          const result = await api.importPaintTasks({source, current_user, assign_local_to_self:true,
+            export_schedule:true, prepare_dialog:MeldexExportSave.usesNativeSaveDialog?.() === true});
+          if (generation !== api.contextGeneration?.()) throw new Error('ワークスペースが変わりました');
+          await MeldexExportSave.saveText(JSON.stringify(result.schedule), {title:'Meldex予定-' + source.work_id,
+            extension:'.json', dialogTitle:'Meld Paint用に予定を書き出す', paintTicket:result.paint_ticket});
+          return;
+        }
+        const first = new Date();
+        first.setHours(first.getHours() + 1, 0, 0, 0);
+        const two = number => String(number).padStart(2, '0');
+        const suggested = first.getFullYear() + '-' + two(first.getMonth() + 1) + '-' + two(first.getDate()) + ' ' + two(first.getHours()) + ':00';
+        const start = await cfPrompt('担当範囲を並べる開始日時（YYYY-MM-DD HH:MM）', suggested);
+        if (!start) return;
+        const minutes = await cfPrompt('1件あたりの作業時間（分）', '60');
+        if (!minutes) return;
+        if (!/^\d{1,4}$/.test(minutes) || +minutes < 1 || +minutes > 1440) throw new Error('作業時間は1～1440分で指定してください');
+        const current_user = typeof getUsername === 'function' ? String(getUsername() || '').trim() : '';
+        const assign_local_to_self = !!current_user && source.tasks.some(task => !task?.account_id);
+        const local = assign_local_to_self ? '単独利用時は、アカウントIDのない担当範囲を自分に割り当てます。' : '';
+        if (!await cfConfirm('「' + String(source.work_title || '無題作品').slice(0, 64) + '」の担当範囲をこのワークスペースに取り込みますか？\n' +
+          source.tasks.length + '件のうち、新しい担当範囲を ' + start + ' から各' + minutes + '分で並べます。共有時は担当者を照合できない項目を除きます。' + local)) return;
+        if (generation !== window.MeldexProductionApi.contextGeneration?.()) throw new Error('ワークスペースが変わりました。取り込み先を確認してください');
+        const result = await window.MeldexProductionApi.importPaintTasks({ source, start, minutes: +minutes, current_user, assign_local_to_self, date_history:true });
+        rememberPaintDates(component, generation, current_user, result);
+        if (result.created || result.updated) {
+          window.MeldexProductionApi.invalidateReady();
+          _pmRunCalendarToolbarAction(component, 'reload');
+        }
+        _pmStatus('担当範囲を' + result.created + '件追加しました。更新' + (result.updated || 0) + '件、登録済み' + result.existing + '件、担当者を確認できないため除外' + result.unmapped + '件', result.unmapped > 0);
+      } catch (error) {
+        _pmStatus(error instanceof SyntaxError ? '担当範囲のJSONを読み込めませんでした' : error?.message || '担当範囲を取り込めませんでした', true);
+      }
+    }, { once: true });
+    input.click();
+  }
+
+  async function showPaintWorkspaceId() {
+    const exchange = window.MeldPaintExchange;
+    const generation = window.MeldexProductionApi.contextGeneration();
+    try {
+      const id = await exchange.workspaceId();
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error('Paintで使用できるワークスペースIDを確認できません');
+      const message = 'Meld Paintの予定連携用ワークスペースID\n' + id
+        + '\n\nPaintで対象作品を確認し、「連携フォルダーと同期…」でこのIDを入力してください。';
+      if (!await cfConfirm(message, {okLabel:'IDをコピー',cancelLabel:'閉じる'})) return;
+      if (id !== await exchange.workspaceId() || generation !== window.MeldexProductionApi.contextGeneration()
+          || window.MeldexProductionUiAvailability?.current?.()?.blocked)
+        throw new Error('ワークスペースが変わりました。もう一度確認してください');
+      try { await navigator.clipboard.writeText(id); }
+      catch { await cfPrompt('連携用ワークスペースIDを選択してコピーしてください', id); return; }
+      _pmStatus('Meld Paintの予定連携用ワークスペースIDをコピーしました');
+    } catch (error) { _pmStatus(error.message, true); }
+  }
+
+  async function syncPaintTasks(component) {
+    const api = window.MeldexProductionApi;
+    const generation = api.contextGeneration();
+    const scope = window.MeldPaintExchange.scope();
+    const valid = () => generation === api.contextGeneration() && scope === window.MeldPaintExchange.scope()
+      && !window.MeldexProductionUiAvailability?.current?.()?.blocked;
+    let saved = false, opened;
+    try {
+      const workspace = scope || await window.MeldPaintExchange.workspaceId();
+      const channel = await window.MeldPaintExchange.connect('schedule', workspace, '', true);
+      opened = channel;
+      const source = channel.snapshot;
+      await channel.review?.();
+      const delta = Array.isArray(source.capabilities) && source.capabilities.includes('schedule-delta-v1');
+      if (source.kind !== 'meldpaint.tasks' || !Array.isArray(source.tasks) || (!source.tasks.length && source.complete !== true)
+          || !source.tasks.every(t => (delta && t?.timing === 'pending') || (t?.start && t?.end && Number.isInteger(t.order))))
+        throw new Error('Paintで担当範囲と日程・順序を保存してください');
+      if (!await cfConfirm('「' + source.work_title + '」（作品ID ' + source.work_id + '）の予定・担当範囲を同期しますか？\nワークスペースID　' + workspace + '\n'
+        + ((delta ? source.schedule_scope === 'all' : source.complete === true) ? ' 一覧にない担当範囲の割り当てを解除します。' : '')
+        + (delta ? ' 日時未定の担当に予定は作成しません。' : '')
+        + ' 共有時はワークスペースのDropbox会員IDと役割も選択した連携フォルダへ書き出します。')) return;
+      await channel.check();
+      if (!valid()) throw new Error('同期先を確認してください');
+      const current_user = typeof getUsername === 'function' ? getUsername() : '';
+      const result = await api.importPaintTasks({source, current_user, exchange:true, date_history:true,
+        start:source.tasks[0]?.start?.slice(0,16).replace('T',' ') || '2000-01-01 00:00', minutes:60, assign_local_to_self:true});
+      saved = true;
+      if (!valid()) throw new Error('同期先が変わりました');
+      rememberPaintDates(component, generation, current_user, result);
+      if (result.created || result.updated) {
+        api.invalidateReady();
+        _pmRunCalendarToolbarAction(component, 'reload');
+      }
+      await channel.remember();
+      if (delta && !result.sync.tasks.length) {
+        _pmStatus('担当範囲を確認しました。日時未定 ' + result.pending + '件。送信する予定はありません。');
+        return;
+      }
+      await channel.send('schedule',result.sync,valid);
+      _pmStatus('予定を反映し、Paintに更新を依頼しました。担当者未確認 ' + result.unmapped + '件', !!result.unmapped);
+    } catch (error) {
+      if (error.message?.includes('予定が両方で変更') && await cfConfirm(error.message + '\nPaintから最新版を再取得して比較しますか？')) {
+        if (valid() && opened?.refresh) {
+          try {
+            const fresh = await opened.refresh();
+            if (valid()) await cfConfirm('再取得した版 ' + fresh.revision + '（初回取得との比較）\n' +
+              window.MeldPaintExchange.comparison('schedule', opened.snapshot, fresh) +
+              '\n書き込みは中止しました。双方の内容を確認し、保存後に再同期してください。');
+          } catch (readError) { _pmStatus(readError.message,true); }
+          return;
+        }
+      }
+      if (error.name !== 'AbortError' || saved) _pmStatus((saved ? 'Meldexには保存済みです。同期を再試行してください。' : '') + error.message,true);
+    }
+  }
+
+  function rememberPaintDates(component, generation, current_user, result) {
+    const api = window.MeldexProductionApi;
+    if (!result.paint_history || generation !== api.contextGeneration?.() || typeof historyPush !== 'function') return;
+    let ticket = result.paint_history;
+    const restore = async () => {
+      if (generation !== api.contextGeneration?.()) throw new Error('ワークスペースが変わりました');
+      const restored = await api.importPaintTasks({paint_history:ticket, current_user});
+      ticket = restored.paint_history;
+      if (generation !== api.contextGeneration?.()) return;
+      api.invalidateReady();
+      _pmRunCalendarToolbarAction(component, 'reload');
+    };
+    historyPush('Meld Paintから反映した予定日時（Meldexのみ）', restore, restore, 'schedule:' + (component?.tabId || ''));
+  }
+
   function _pmToolMenuItems() {
     const component = _pmFindCalendarComponent();
     if (!component) return [];
@@ -169052,7 +169578,25 @@ function hideBoardNoteTab() {
         action: () => selectTab(tab.key),
       });
     });
-    // 通常のカレンダー面では各シートへの入口だけに絞る。
+    // 取り込みAPIは本体のローカル保存先でのみ利用できる。
+    if (!window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) items.push({
+      id: 'production-import-meldpaint', label: 'Meld Paintの担当範囲を取り込む…', icon: 'download',
+      disabled: !!writeAvailability.blocked,
+      action: () => importPaintTasks(component),
+    }, {
+      id: 'production-export-meldpaint', label: 'Meld Paint用に予定を書き出す…', icon: 'upload',
+      disabled: !!writeAvailability.blocked,
+      action: () => importPaintTasks(component, true),
+    }, {
+      id: 'production-workspace-meldpaint', label: 'Meld Paintの連携用ワークスペースID…', icon: 'copy',
+      disabled: !!writeAvailability.blocked || !window.MeldPaintExchange,
+      action: showPaintWorkspaceId,
+    }, {
+      id: 'production-sync-meldpaint', label: 'Meld Paintと予定を同期…', icon: 'refreshCw',
+      disabled: !!writeAvailability.blocked || !window.MeldPaintExchange,
+      action: () => syncPaintTasks(component),
+    });
+    // 通常のカレンダー面ではシートと取り込みの入口だけに絞る。
     if (!taskListSurface) return items;
     items.push(
       {
@@ -169181,6 +169725,8 @@ function hideBoardNoteTab() {
     if (window.__MeldexSuppressCalendarTabAutoRender) return;
     const component = _pmFindCalendarComponent();
     if (component && typeof component._showProductionManagementPanel === 'function') {
+      // 復元時の遅延通知で、行を選んだ直後の詳細フォームを作り直さない。
+      if (window.MeldexProductionSidebar?.hasSelectedTask?.(component)) return;
       component._showProductionManagementPanel({ select: false });
     }
   });
@@ -185659,11 +186205,46 @@ function showPropertyTypeModal(propName, dbPathOverride, ctxOverride) {
 // DB一覧から選択するピッカー（relation参照先DB・MSRソース用）
 let _dbListCache = null;
 let _dbListCacheAt = 0;
+async function _scanDatabasesViaBrowse() {
+  let rootName = 'シート';
+  try {
+    const roots = await apiFetch('/outliner-roots', { skipBrowseCache: true });
+    if (Array.isArray(roots) && roots[0]?.name) rootName = String(roots[0].name);
+  } catch {}
+  const found = [];
+  const visited = new Set(['']);
+  const queue = [{ dir: '', depth: 0 }];
+  while (queue.length && visited.size <= 500) {
+    const { dir, depth } = queue.shift();
+    let res;
+    try {
+      res = await apiFetch('/browse?path=' + encodeURIComponent(dir), { skipBrowseCache: true });
+    } catch {
+      continue;
+    }
+    const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+    for (const item of items) {
+      if (!item || !item.path) continue;
+      const rel = String(item.path).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!rel) continue;
+      if (item.type === 'database') {
+        found.push({ name: item.name || rel.split('/').pop(), path: rel, relPath: rel, rootName });
+      } else if (item.type === 'folder' && depth < 8 && !visited.has(rel)) {
+        visited.add(rel);
+        queue.push({ dir: rel, depth: depth + 1 });
+      }
+    }
+  }
+  return found;
+}
 async function _getAllDatabases(force) {
   // ピッカーを開くたびに最新化する（新規作成したシートが再読込まで候補に出ない問題を防ぐ）。
   if (!force && _dbListCache && (Date.now() - _dbListCacheAt < 4000)) return _dbListCache;
   try { _dbListCache = await apiFetch('/databases', { skipBrowseCache: true }); }
-  catch { _dbListCache = _dbListCache || []; }
+  catch {
+    try { _dbListCache = await _scanDatabasesViaBrowse(); }
+    catch { _dbListCache = _dbListCache || []; }
+  }
   _dbListCacheAt = Date.now();
   return _dbListCache;
 }
@@ -185997,8 +186578,10 @@ function _openDbTreePicker(anchorBtn, dbs, input, dbPath) {
         const isCur = _dbPickerNormAbs(d.path) === curAbs;
         sheetEl.className = 'db-picker-tree-row db-picker-tree-sheet' + (isCur ? ' is-current' : '');
         sheetEl.style.paddingLeft = (6 + (depth + 1) * 14) + 'px';
+        let iconHtml = null;
+        try { iconHtml = window.MeldexFileIcons?.itemIconHtml?.({ type: 'database', path: d.path }, 13); } catch {}
         sheetEl.innerHTML = `<span class="db-picker-tw-caret"></span>`
-          + `<span class="db-picker-tw-icon">${window.MeldexFileIcons?.itemIconHtml?.({ type: 'database', path: d.path }, 13) ?? lucide('database', 13)}</span>`
+          + `<span class="db-picker-tw-icon">${iconHtml ?? lucide('database', 13)}</span>`
           + `<span class="db-picker-tw-name">${esc(d.name)}</span>`;
         sheetEl.addEventListener('click', () => selectSheet(d));
         host.appendChild(sheetEl);
@@ -187740,6 +188323,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   let saving = false;
   let queued = false;
   const schedule = (delay = 450) => {
+    if ((typeof _historyIsBusy === 'function' && _historyIsBusy())
+      || (typeof isLocalStorageSettingsHistorySuppressed === 'function' && isLocalStorageSettingsHistorySuppressed())) {
+      return;
+    }
     _ptApplyFastLocalSettings(root);
     const status = root.querySelector('.pt-autosave-status');
     if (status && !saving) status.textContent = '保存待ち...';
@@ -187751,6 +188338,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
     // force=true はパネルを閉じる直前の確定保存。root が DOM から外れていても保存する
     // （切り離された入力欄も値は保持されるため、編集内容を取りこぼさない）。
     if (!force && !root.isConnected) return;
+    if (!force && document.querySelector('.pt-formula-picker, .pt-formula-picker-body')) {
+      timer = setTimeout(run, 350);
+      return;
+    }
     if (saving) {
       queued = true;
       return;
@@ -187801,7 +188392,10 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   root._ptFlushAutosave = flushPending;
   root.addEventListener('focusout', (e) => {
     // フォーカスがパネルの外へ移ったら（別の場所をクリック／閉じるなど）確定保存する。
+    if ((typeof _historyIsBusy === 'function' && _historyIsBusy())
+      || (typeof isLocalStorageSettingsHistorySuppressed === 'function' && isLocalStorageSettingsHistorySuppressed())) return;
     if (root.contains(e.relatedTarget)) return;
+    if (e.relatedTarget?.closest?.('.pt-formula-picker, .pt-formula-picker-body, .meldex-input-suggest, .db-picker-popup, .gb-folder-picker-modal, .gb-palette-popup, .db-chip-format-popup')) return;
     flushPending();
   });
   // 列メモ・AI自動生成・ビューの基準列の切替（data-pt-independent）は専用に保存するため、
@@ -187810,10 +188404,16 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   // 個々の欄の change やボタンの click でも予約すると、拒否した変更を後から再送してしまう。
   const isIndependent = (e) => !!e.target?.closest?.('.pt-select-option-input, .pt-select-option-action, #pt-select-option-add')
     || (typeof _ptIsIndependentFieldEvent === 'function' && _ptIsIndependentFieldEvent(e));
+  root.addEventListener('pointerdown', (e) => {
+    if (timer && e.target?.closest?.('[data-e2e-id="pt-formula-insert-fn"], [data-e2e-id="pt-formula-insert-prop"]')) {
+      clearTimeout(timer);
+      timer = setTimeout(run, 800);
+    }
+  });
   root.addEventListener('input', (e) => {
     if (e.target?.closest?.('.db-picker-popup')) return;
     if (isIndependent(e)) return;
-    schedule();
+    schedule(e.target?.id === 'pt-formula-src' ? 800 : 450);
   });
   root.addEventListener('change', (e) => {
     if (isIndependent(e)) return;
@@ -187822,7 +188422,7 @@ function _bindDbPropertySettingsAutosave(root, initialPropName) {
   });
   root.addEventListener('click', (e) => {
     // アイコンはピッカーの確定時に専用保存する。開く・取り消すだけでは列を保存しない。
-    if (e.target?.closest?.('#pt-icon-btn')) return;
+    if (e.target?.closest?.('#pt-icon-btn, [data-e2e-id="pt-formula-insert-fn"], [data-e2e-id="pt-formula-insert-prop"], .db-picker-btn')) return;
     if (isIndependent(e) || e.target?.closest?.('[data-pt-view-context]')) return;
     if (e.target?.closest?.('button')) setTimeout(() => schedule(120), 0);
   });
@@ -188752,6 +189352,20 @@ function _ptBindAiAutofillSection(root, section, dbPath, propName, ctx) {
           const saved = await apiPut('/sheet-ai-column/settings', { auto_enabled: wanted });
           _ptAiSettingsCache = { ...(_ptAiSettingsCache || {}), settings: saved?.settings || { auto_enabled: wanted } };
           _ptAiSettingsLoadedAt = Date.now();
+          if (typeof historyPush === 'function') {
+            const prev = !wanted;
+            const applyAutoSetting = async nextVal => {
+              const res = await apiPut('/sheet-ai-column/settings', { auto_enabled: nextVal });
+              _ptAiSettingsCache = { ...(_ptAiSettingsCache || {}), settings: res?.settings || { auto_enabled: nextVal } };
+              _ptAiSettingsLoadedAt = Date.now();
+              const liveToggle = document.getElementById('pt-ai-app-auto');
+              if (liveToggle) liveToggle.checked = nextVal;
+            };
+            const histScope = typeof _dbViewConfigHistoryScope === 'function'
+              ? _dbViewConfigHistoryScope(dbPath)
+              : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
+            historyPush('列設定: 自動生成を許可（全シート共通）', () => applyAutoSetting(prev), () => applyAutoSetting(wanted), histScope);
+          }
           if (typeof showStatus === 'function') showStatus(wanted ? '全シート共通の自動生成を許可しました' : '全シート共通の自動生成をオフにしました');
         } catch (error) {
           appToggle.checked = !wanted;
@@ -197775,6 +198389,7 @@ function _dbHandleHeaderNavigation(e, table) {
   const th = e.target?.closest?.('thead th.db-keyboard-header') || document.activeElement?.closest?.('thead th.db-keyboard-header');
   if (!th || !table.contains(th)) return false;
   if (e.target?.closest?.('input,select,textarea,[contenteditable="true"]')) return false;
+  if (e.target?.closest?.('.col-resize-handle, .th-more-btn') || document.activeElement?.closest?.('.col-resize-handle, .th-more-btn')) return false;
   const headers = [...table.querySelectorAll('thead th.db-keyboard-header:not(.col-add-prop)')];
   const index = headers.indexOf(th);
   if (index < 0) return false;
@@ -198054,6 +198669,7 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (_dbKeyActivatesControlOutsideTable(e)) return;
+  if (e.target?.closest?.('.col-resize-handle, .th-more-btn') || document.activeElement?.closest?.('.col-resize-handle, .th-more-btn')) return;
   if (_dbForeignTextSelectionOwnsCopy(e)) {
     setNavDebug({ phase: 'before-table', reason: 'foreign-text-selection-copy' });
     return;
@@ -200917,9 +201533,11 @@ function _startNumberValueEdit(span, val, entityPath, propName, dbPath, options 
     restoreEditedCellSelection();
     const saveRef = { ...val };
     val.value = nv;
+    if (!editedTd) span.dataset.valueSaving = '1';
     const save = async () => {
       try {
         await _apiPutValue(saveRef, { new_value: nv });
+        delete span.dataset.valueSaving;
         window.MeldexSheetCellRecovery?.clear({ entryPath: entityPath, property: propName,
           candidateIndex: saveRef.candidate_index, value: nv });
         if (failedDraft) window.MeldexSheetCellRecovery?.clear(failedDraft);
@@ -200932,6 +201550,7 @@ function _startNumberValueEdit(span, val, entityPath, propName, dbPath, options 
           restoreEditedCellSelection(true);
         }
       } catch (e) {
+        delete span.dataset.valueSaving;
         failedDraft = window.MeldexSheetCellRecovery?.keep({ dbPath, entryPath: entityPath, property: propName,
           candidateIndex: saveRef.candidate_index, before: old, value: nv });
         if (editedTd) window.MeldexSheetCellRecovery?.render(editedTd, entityPath, propName, valueCtx);
@@ -207502,7 +208121,7 @@ const MeldexMapRelations = (() => {
     const {w,h,data}=m.field;
     const cubic=(a,b,c,d,t)=>b+.5*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
     const derivative=(a,b,c,d,t)=>.5*(c-a+t*(2*(2*a-5*b+4*c-d)+3*t*(3*(b-c)+d-a)));
-    const row=(x,y,u,gradient=false)=>{const at=clamp(y,0,h-1)*w,read=i=>data[(at+clamp(i,0,w-1))*6];return (gradient?derivative:cubic)(read(x-1),read(x),read(x+1),read(x+2),u);};
+    const row=(x,y,u,gradient=false)=>{const at=(y<0?0:y>=h?h-1:y)*w,x0=x<=0?0:x-1>=w?w-1:x-1,x1=x<0?0:x>=w?w-1:x,x2=x+1<0?0:x+1>=w?w-1:x+1,x3=x+2<0?0:x+2>=w?w-1:x+2,a0=data[(at+x0)*6],a1=data[(at+x1)*6],a2=data[(at+x2)*6],a3=data[(at+x3)*6];return gradient?derivative(a0,a1,a2,a3,u):cubic(a0,a1,a2,a3,u);};
     return (x,y,out)=>{const gx=clamp(x/width*w-.5,0,w-1),gy=clamp(y/height*h-.5,0,h-1),ix=Math.min(w-2,Math.floor(gx)),iy=Math.min(h-2,Math.floor(gy)),u=gx-ix,v=gy-iy,a=(iy*w+ix)*6,b=a+6,c=a+w*6,d=c+6;
       for(let ch=0;ch<6;ch++)out[ch]=data[a+ch]*(1-u)*(1-v)+data[b+ch]*u*(1-v)+data[c+ch]*(1-u)*v+data[d+ch]*u*v;
       const r0=row(ix,iy-1,u),r1=row(ix,iy,u),r2=row(ix,iy+1,u),r3=row(ix,iy+2,u);
@@ -207563,9 +208182,12 @@ const MeldexMapRelations = (() => {
        if(e.kind==='wasteland')out[2]=out[2]*(1-f)+5*f;
        if(e.kind==='river'&&delta<0&&height<45&&out[1]>2)for(let ch=0;ch<3;ch++)out[3+ch]=out[3+ch]*(1-f)+[132,174,118][ch]*f;
      }
-     const high=clamp((height-32)/42),amplitude=3.6*high*detail;let fine=0,nx=0,ny=0,total=0;
-     for(let octave=0,frequency=48/Math.max(w,h),weight=1;octave<5;octave++,frequency*=3,weight*=.48){const n=noise(x*frequency,y*frequency,seed+octave*31),ridge=1-Math.abs(n[0]*2-1),sign=n[0]>.5?-2:2;fine+=(ridge-.6)*weight;nx+=sign*n[1]*frequency*weight;ny+=sign*n[2]*frequency*weight;total+=weight;}
-     height+=fine/total*amplitude;gx+=nx/total*amplitude;gy+=ny/total*amplitude;
+     const high=clamp((height-32)/42),amplitude=3.6*high*detail;
+     if(amplitude){
+       let fine=0,nx=0,ny=0,total=0;
+       for(let octave=0,frequency=48/Math.max(w,h),weight=1;octave<5;octave++,frequency*=3,weight*=.48){const n=noise(x*frequency,y*frequency,seed+octave*31),ridge=1-Math.abs(n[0]*2-1),sign=n[0]>.5?-2:2;fine+=(ridge-.6)*weight;nx+=sign*n[1]*frequency*weight;ny+=sign*n[2]*frequency*weight;total+=weight;}
+       height+=fine/total*amplitude;gx+=nx/total*amplitude;gy+=ny/total*amplitude;
+     }
      out[0]=clamp(height,0,100);out[6]=gx;out[7]=gy;out[8]=detail;return out;
    };
    const result={key,sample};scenes.set(key,result);while(scenes.size>2)scenes.delete(scenes.keys().next().value);return result;
@@ -207575,14 +208197,15 @@ const MeldexMapRelations = (() => {
    const data=new Uint8ClampedArray(width*height*4),s=scene(atlas),v=new Float64Array(9),exaggeration=Math.max(atlas.width,atlas.height)*.025;
    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
      s.sample(bounds[0]+(x+.5)/width*bounds[2],bounds[1]+(y+.5)/height*bounds[3],v);const h=v[0],temp=v[1],rain=clamp(v[2]/160),at=(y*width+x)*4;
-     let color=[v[3],v[4],v[5]],shade=1;
-     if(mode==='temperature'){const f=clamp((temp+35)/65);color=[92+f*144,152+30*Math.sin(f*Math.PI)-f*60,203-f*132];}
-     else if(mode==='rain')color=[214-rain*134,192-rain*58,137+rain*48];
-     else if(mode==='elevation'||display.vegetation===false){const f=clamp((h-20)/80);color=[181+f*47,199-f*30+f*f*62,148+f*80];}
+     let c0=v[3],c1=v[4],c2=v[5],shade=1;
+     if(mode==='temperature'){const f=clamp((temp+35)/65);c0=92+f*144;c1=152+30*Math.sin(f*Math.PI)-f*60;c2=203-f*132;}
+     else if(mode==='rain'){c0=214-rain*134;c1=192-rain*58;c2=137+rain*48;}
+     else if(mode==='elevation'||display.vegetation===false){const f=clamp((h-20)/80);c0=181+f*47;c1=199-f*30+f*f*62;c2=148+f*80;}
      if(['biomes','elevation','political'].includes(mode)&&display.terrain!==false){const dh=h>20?1.6/80*Math.pow((h-20)/80,.6):0,gx=v[6]*dh*exaggeration,gy=v[7]*dh*exaggeration,normal=Math.hypot(gx,gy,1),light=(gx*.55+gy*.65+.7)/normal;shade=clamp(.64+light*.5,.4,1.2);
-       if(mode==='biomes'){const rock=clamp((h-55)/35)*.6,snow=clamp((-temp-7)/15)*clamp((h-50)/30);color=color.map((c,k)=>(c*(1-rock)+[164,158,141][k]*rock)*(1-snow)+[238,243,239][k]*snow);}
+       if(mode==='biomes'){const rock=clamp((h-55)/35)*.6,snow=clamp((-temp-7)/15)*clamp((h-50)/30),ir=1-rock,is=1-snow;
+         c0=(c0*ir+164*rock)*is+238*snow;c1=(c1*ir+158*rock)*is+243*snow;c2=(c2*ir+141*rock)*is+239*snow;}
      }
-     for(let ch=0;ch<3;ch++)data[at+ch]=color[ch]*shade;
+     data[at]=c0*shade;data[at+1]=c1*shade;data[at+2]=c2*shade;
      data[at+3]=255;
      if(mode==='political'){data[at]=data[at+1]=data[at+2]=shade>1?255:0;data[at+3]=Math.abs(shade-1)*(shade>1?160:210);}
    }
@@ -207863,6 +208486,9 @@ const MeldexMapRelations = (() => {
   function parse(text) {
     if (typeof text === 'string' && text.length > 24 * 1024 * 1024) throw new Error('マップが大きすぎます（最大24MB）');
     const doc = typeof text === 'string' ? JSON.parse(text.replace(/^\uFEFF/, '')) : clone(text);
+    return validateDoc(doc);
+  }
+  function validateDoc(doc) {
     const fail = message => { throw new Error(message || 'マップの定義が不正です'); };
     if (!object(doc) || doc.fileType !== 'meldex-map') fail('マップファイルではありません');
     if (![1,2].includes(doc.schema_version)) fail('未対応のマップ形式です。対応するMeldexで開いてください');
@@ -208018,11 +208644,20 @@ const MeldexMapRelations = (() => {
     update(mutator, history = true) {
       const next = clone(this.doc);
       if (mutator(next) === false) return false;
-      parse(next);
-      if (JSON.stringify(next) === JSON.stringify(this.doc)) return false;
+      validateDoc(next);
+      const sameFeatures = JSON.stringify(next.features) === JSON.stringify(this.doc.features);
+      let changed = !sameFeatures;
+      if (!changed) {
+        const keys = new Set([...Object.keys(next), ...Object.keys(this.doc)]);
+        for (const k of keys) {
+          if (k === 'features') continue;
+          if (next[k] !== this.doc[k] && JSON.stringify(next[k]) !== JSON.stringify(this.doc[k])) { changed = true; break; }
+        }
+      }
+      if (!changed) return false;
       // Gestures carry the feature-array identity as their stale-edit guard.
       // Camera/options-only updates must retain it; geometry edits still replace it.
-      if (JSON.stringify(next.features) === JSON.stringify(this.doc.features)) next.features = this.doc.features;
+      if (sameFeatures) next.features = this.doc.features;
       if (history) { this.undoStack.push(clone(this.doc)); if (this.undoStack.length > 40) this.undoStack.shift(); this.redoStack = []; }
       this.doc = next; this.revision++; this.error = null; this.changed(this); return true;
     }
@@ -208038,9 +208673,11 @@ const MeldexMapRelations = (() => {
     async save() {
       if (this.pending) { await this.pending; return !this.error && (!this.dirty || this.save()); }
       if (!this.dirty) return true;
-      const revision = this.revision, content = JSON.stringify(this.doc, null, 2), etag = this.etag;
+      const revision = this.revision, docSnap = this.doc, etag = this.etag;
       this.pending = (async () => {
         try {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          const content = JSON.stringify(docSnap, null, 2);
           const result = await this.write(content, etag);
           if (!result?.etag) throw new Error('保存結果を確認できませんでした');
           this.etag = result.etag; this.savedRevision = revision; this.error = null;
@@ -208900,6 +209537,8 @@ const MeldexMapRelations = (() => {
       this.interaction = new root.MeldexMapInteraction.Controller(this);
       this._pointer = event => this._paintPointer(event);
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => container.addEventListener(type, this._pointer, true));
+      this._noteUserInput = () => { this._userInputUntil = (root.performance?.now?.() ?? Date.now()) + 140; };
+      ['pointerdown', 'keydown', 'wheel'].forEach(type => root.document?.addEventListener?.(type, this._noteUserInput, { capture: true, passive: true }));
       this._observer = new ResizeObserver(() => this._resize());
       this._observer.observe(container);
     }
@@ -208964,9 +209603,14 @@ const MeldexMapRelations = (() => {
       else if (features.length) this._fitPoints(features.flatMap(f => f.points), this.map.getZoom());
     }
     setDocument(doc, readOnly = false) {
-      const rebuild = !this.map || this.doc?.coordinate_system !== doc.coordinate_system;
-      const projectionChanged = this.doc && (this.doc.coordinate_system !== doc.coordinate_system || this.doc.canvas.width !== doc.canvas.width || this.doc.canvas.height !== doc.canvas.height || !!this.doc.atlas !== !!doc.atlas || this.doc.atlas?.width !== doc.atlas?.width || this.doc.atlas?.height !== doc.atlas?.height || this.doc.background?.data_url !== doc.background?.data_url);
-      if (projectionChanged || this.doc?.features !== doc.features || readOnly || doc.atlas?.locked) { this.interaction.cancel(); if(this._atlasPainting)this.cancel(); }
+      const prev = this.doc;
+      const rebuild = !this.map || prev?.coordinate_system !== doc.coordinate_system;
+      const projectionChanged = prev && (prev.coordinate_system !== doc.coordinate_system || prev.canvas.width !== doc.canvas.width || prev.canvas.height !== doc.canvas.height || !!prev.atlas !== !!doc.atlas || prev.atlas?.width !== doc.atlas?.width || prev.atlas?.height !== doc.atlas?.height || prev.background?.data_url !== doc.background?.data_url);
+      const scaleSame = !rebuild && !projectionChanged && prev
+        && prev.scale?.distance_per_unit === doc.scale?.distance_per_unit
+        && prev.scale?.unit === doc.scale?.unit
+        && prev.scale?.north_degrees === doc.scale?.north_degrees;
+      if (projectionChanged || prev?.features !== doc.features || readOnly || doc.atlas?.locked) { this.interaction.cancel(); if(this._atlasPainting)this.cancel(); }
       this.doc = doc; this.readOnly = readOnly;
       this.container.classList.toggle('gb-map-native-atlas',!!doc.atlas);
       if (rebuild) this._create();
@@ -208986,7 +209630,7 @@ const MeldexMapRelations = (() => {
           });
         }
       }
-      this._terrain(); this._features(); this._indicators();
+      this._terrain(); this._features(); if (!scaleSame) this._indicators();
       if (rebuild) {
         // 開いた時に保存済みの位置へ合わせる・全体を収めるのは自動の表示で、利用者の操作ではない。
         this._automaticView = (this._automaticView || 0) + 1;
@@ -209075,7 +209719,7 @@ const MeldexMapRelations = (() => {
       if (feature.points.length === 1) this.map.panTo(this.latlng(feature.points[0]), { animate: false });
       else this._fitPoints(feature.points, this.doc.coordinate_system === 'local' ? 2 : 14);
       if (!this.selectedIds.has(feature.id)) this.select(feature.id);
-      else { this.selectedId = feature.id; this._features(); }
+      else if (this.selectedId !== feature.id) { this.selectedId = feature.id; this._features(); }
     }
     select(id) { this.selectedId = id; this.selectedIds = new Set(id ? [id] : []); this._features(); }
     setTool(tool, symbol = 'pin') {
@@ -209087,7 +209731,11 @@ const MeldexMapRelations = (() => {
     _terrain(override) {
       const doc = this.doc;
       // 地図のスタイル（羊皮紙の質感）と地名の書体は、地図の外枠の属性からCSSで切り替える。
-      if (this.container) { this.container.dataset.mapTheme = doc.map_style?.theme || 'standard'; this.container.dataset.mapLabelFont = doc.map_style?.label_font || 'standard'; }
+      if (this.container) {
+        const theme = doc.map_style?.theme || 'standard', labelFont = doc.map_style?.label_font || 'standard';
+        if (this.container.dataset.mapTheme !== theme) this.container.dataset.mapTheme = theme;
+        if (this.container.dataset.mapLabelFont !== labelFont) this.container.dataset.mapLabelFont = labelFont;
+      }
       if (doc.coordinate_system !== 'local') return;
       const bounds = [[-doc.canvas.height, 0], [0, doc.canvas.width]];
       if (!this.paper) this.paper = L.rectangle(bounds, { pane: 'map-paper', interactive: false, stroke: false, fillColor: '#ecede2', fillOpacity: 1 }).addTo(this.map);
@@ -209107,8 +209755,8 @@ const MeldexMapRelations = (() => {
         this.background?.remove();this.background=null;this._backgroundData=null;this.overlay?.remove();this.overlay=null;this.atlasTiles?.remove();
         const view=this,tileSize=256,pixelRatio=Math.min(2,root.devicePixelRatio||1),cw=doc.canvas.width,ch=doc.canvas.height;
         this._atlasTileAtlas=doc.atlas;this._atlasTileDisplay=baseDisplay;this._atlasTileStyle=doc.map_style||{};this._atlasTileGeometry={tileSize,pixelRatio,cw,ch};
-        const Tiles=L.GridLayer.extend({createTile(coords,done){const tile=document.createElement('img');tile.alt='';tile.setAttribute('role','presentation');const layer=this;
-          setTimeout(()=>{if(!layer._map)return;try{let ready=false;tile.onload=()=>{if(ready)return;ready=true;done(null,tile);};tile.onerror=()=>done(new Error('地形タイルを表示できません'),tile);view._paintAtlasTile(tile,coords);}catch(error){done(error,tile);view.callbacks.message?.(error.message);}},0);return tile;}});
+        const Tiles=L.GridLayer.extend({createTile(coords,done){const tile=document.createElement('img');tile.alt='';tile.setAttribute('role','presentation');
+          view._enqueueAtlasTile(this,tile,coords,done);return tile;}});
         this.atlasTiles=new Tiles({tileSize,minZoom:-5,maxZoom:3,pane:'map-background',zIndex:1,bounds:L.latLngBounds(bounds),noWrap:true,keepBuffer:1,updateWhenIdle:true}).addTo(this.map);this._atlasTileKey=baseKey;this._atlasEdits=JSON.parse(editsKey);this._atlasEditsKey=editsKey;return;
       }
       this.atlasTiles?.remove();this.atlasTiles=null;this._atlasTileKey=null;
@@ -209126,38 +209774,72 @@ const MeldexMapRelations = (() => {
       if (terrain) this.overlay = L.imageOverlay(terrainCanvas(terrain).toDataURL('image/png'), bounds, { interactive: false, pane: 'map-background', zIndex: 2, opacity: doc.background ? 0.7 : 1 }).addTo(this.map);
       this.background?.bringToBack();
     }
-    _visible(feature) {
-      const layer = this.doc.layers.find(l => l.id === feature.layer_id);
-      return !!layer && root.MeldexMapDisplay.visible(feature,root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility})) && (this.layerVisibility?.[layer.id] ?? layer.visible) && D().visibleInPeriod(feature, this.periodId)
+    _visible(feature, eff = null, layer = null) {
+      layer ||= this.doc.layers.find(l => l.id === feature.layer_id);
+      eff ||= root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility});
+      return !!layer && root.MeldexMapDisplay.visible(feature,eff) && (this.layerVisibility?.[layer.id] ?? layer.visible) && D().visibleInPeriod(feature, this.periodId)
         && (!this.featureKind || feature.kind === this.featureKind)
         && (!this.filter || (feature.label + ' ' + feature.tags.join(' ') + ' ' + feature.description).toLocaleLowerCase().includes(this.filter));
+    }
+    _removeFeatureItem(item) {
+      if (!item || !this.features) return;
+      if (item._mapArrow) { this.features.removeLayer(item._mapArrow); item._mapArrow = null; }
+      if (item._mapHandles) { for (const h of item._mapHandles) this.features.removeLayer(h); item._mapHandles = null; }
+      this.features.removeLayer(item);
     }
     _features() {
       if (!this.features) return;
       // 地点・図形と表示条件が前回と同じなら作り直さない（地形を1筆描くたびに全件を作り直し、0.8秒以上固まっていた）。
-      const doc = this.doc, featuresKey = JSON.stringify([doc.features, doc.layers, doc.display, this.elementVisibility, this.layerVisibility, this.periodId,
-        this.featureKind, this.filter, [...(this.selectedIds || [])], this.selectedId, this.readOnly, this.tool, this.editVertices, doc.coordinate_system, doc.canvas, !!doc.atlas]);
+      const doc = this.doc, hasSelected = !!(this.selectedIds?.size || this.selectedId);
+      const featuresKey = JSON.stringify([doc.features, doc.layers, doc.display, this.elementVisibility, this.layerVisibility, this.periodId,
+        this.featureKind, this.filter, [...(this.selectedIds || [])], this.selectedId, hasSelected && this.editVertices ? [this.readOnly, this.tool, true] : false,
+        doc.coordinate_system, doc.canvas, !!doc.atlas]);
       if (this._featuresKey === featuresKey && this._featuresKeyGroup === this.features && this._featuresKeyMap === this.map) return;
       this._featuresKey = featuresKey; this._featuresKeyGroup = this.features; this._featuresKeyMap = this.map;
-      // A large local point map must not recreate every marker for a rename or
-      // selection change. Keep the full renderer for atlases and line geometry.
-      const pointOnly = doc.coordinate_system === 'local' && !doc.atlas && doc.layers.length === 1 && doc.features.every(f => ['pin','label'].includes(f.kind));
-      const reusable = pointOnly && this._pointCacheGroup === this.features && this._pointCacheMap === this.map;
+      const reusable = this._pointCacheGroup === this.features && this._pointCacheMap === this.map;
       const previous = reusable ? new Map(this.items) : null;
-      const wanted = new Set(doc.features.filter(f => this._visible(f)).map(f => f.id));
+      const effDisplay = root.MeldexMapDisplay.effective({...doc.display,...this.elementVisibility});
+      const ordered = [], wanted = new Set();
+      for (const layer of [...doc.layers].reverse()) {
+        for (const feature of doc.features) {
+          if (feature.layer_id === layer.id && this._visible(feature, effDisplay, layer)) { ordered.push([layer, feature]); wanted.add(feature.id); }
+        }
+      }
+      const pointContext = JSON.stringify([doc.coordinate_system, doc.canvas, doc.display, this.elementVisibility, !!doc.atlas]);
+      const vectorContext = JSON.stringify([doc.coordinate_system, doc.canvas, !!doc.atlas, this.rotation]);
+      const vectorSpecs = [];
+      for (const [layer, feature] of ordered) {
+        if (feature.kind === 'pin' || feature.kind === 'label') continue;
+        const selected = this.selectedIds.has(feature.id) || feature.id === this.selectedId;
+        const editable = !this.readOnly && !layer.locked && this.tool === 'select';
+        vectorSpecs.push([feature.id, JSON.stringify([feature, layer.opacity, selected, selected && editable && !!this.editVertices, vectorContext])]);
+      }
+      const prevVectors = reusable ? (this._vectorSpecs || []) : [];
+      const allVectorsSame = reusable && vectorSpecs.length === prevVectors.length
+        && vectorSpecs.every(([id, key], idx) => prevVectors[idx][0] === id && prevVectors[idx][1] === key && previous?.get(id)?._mapRenderKey === key);
       if (previous) {
-        for (const [id,item] of previous) if (!wanted.has(id)) { this.features.removeLayer(item); this.items.delete(id); }
-      } else { this.features.clearLayers(); this.items.clear(); }
-      this._pointCacheGroup = pointOnly ? this.features : null; this._pointCacheMap = pointOnly ? this.map : null;
-      const renderContext = pointOnly ? JSON.stringify([doc.canvas,doc.display,this.elementVisibility,this.readOnly,this.tool]) : '';
-      for (const layer of [...this.doc.layers].reverse()) for (const feature of this.doc.features.filter(f => f.layer_id === layer.id && this._visible(f))) {
-        const selected = this.selectedIds.has(feature.id) || feature.id === this.selectedId, editable = !this.readOnly && !layer.locked && this.tool === 'select';
-        const renderKey = pointOnly ? JSON.stringify([feature,layer,selected,feature.id === this.selectedId,renderContext]) : '';
+        for (const [id, item] of previous) {
+          if (!wanted.has(id) || (!allVectorsSame && !item._mapIsPoint)) this._removeFeatureItem(item);
+        }
+      } else { this.features.clearLayers(); }
+      this._pointCacheGroup = this.features; this._pointCacheMap = this.map; this._vectorSpecs = vectorSpecs;
+      const nextItems = new Map();
+      let vectorIdx = 0;
+      for (const [layer, feature] of ordered) {
+        const isPoint = feature.kind === 'pin' || feature.kind === 'label';
+        const selected = this.selectedIds.has(feature.id) || feature.id === this.selectedId;
+        const editable = !this.readOnly && !layer.locked && this.tool === 'select';
+        const renderKey = isPoint
+          ? JSON.stringify([feature, layer.opacity, selected, feature.id === this.selectedId, pointContext])
+          : vectorSpecs[vectorIdx++][1];
         const retained = previous?.get(feature.id);
-        if (retained?._mapRenderKey === renderKey) continue;
-        if (retained) this.features.removeLayer(retained);
+        if (retained && (isPoint || allVectorsSame) && retained._mapRenderKey === renderKey) {
+          nextItems.set(feature.id, retained);
+          continue;
+        }
+        if (retained && isPoint) this._removeFeatureItem(retained);
         const points = D().drawPoints(feature, this.doc).map(p => this.latlng(p)), cart = root.MeldexMapTerrainRender.style(feature), marker = root.MeldexMapTerrainRender.marker(feature); let item;
-        if (['pin', 'label'].includes(feature.kind)) {
+        if (isPoint) {
           const el = document.createElement('span'); el.className = 'gb-map-pin' + (selected ? ' selected' : '') + (feature.id === this.selectedId ? ' gb-map-active-feature' : '') + (feature.kind === 'label' ? ' text-only' : '');
           el.style.color = feature.color; el.dataset.mapFeatureId = feature.id; el.dataset.mapRole = cart.role;
           el.dataset.mapRank = feature.cartography?.rank === 'minor' ? 'minor' : 'major';
@@ -209189,8 +209871,9 @@ const MeldexMapRelations = (() => {
           item = feature.kind === 'region' ? L.polygon(points, options) : L.polyline(points, options);
           if (feature.label) { const tip = document.createElement('span'); tip.textContent = feature.label; item.bindTooltip(tip); }
         }
-        this.items.set(feature.id, item);
-        if (pointOnly) item._mapRenderKey = renderKey;
+        item._mapIsPoint = isPoint;
+        item._mapRenderKey = renderKey;
+        nextItems.set(feature.id, item);
         item.addTo(this.features);
         item.on('keypress', event => {
           if (event.originalEvent?.key === 'Enter') { this.choose([feature.id], feature.id); this.container.focus({ preventScroll: true }); }
@@ -209210,13 +209893,26 @@ const MeldexMapRelations = (() => {
           });
         }
       }
+      this.items = nextItems;
+      const owner = this.container.closest?.('.gb-map-app')?._gbMapApp;
+      if (owner) root.MeldexMapChrome?.identifyControls(owner, [[this.container, 'surface']]);
       this._layoutLabels();
     }
     _layoutLabels(){
       if(!this.doc?.atlas||!this.map)return;
+      const eff=root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility});
+      const visibleLayers=new Set(this.doc.layers.filter(l=>l.opacity>0).map(l=>l.id));
+      const features=this.doc.features.filter(f=>this.items.has(f.id)&&visibleLayers.has(f.layer_id)&&root.MeldexMapDisplay.labels(f,eff));
+      if(!features.some(f=>f.cartography?.role&&['pin','label'].includes(f.kind))){this._labelPlan=new Map();return;}
       this._labelMeasure||=document.createElement('canvas').getContext('2d');
-      const measure=(text,cart)=>{this._labelMeasure.font=`${cart.fontWeight||400} ${cart.fontSize}px sans-serif`;return this._labelMeasure.measureText(text).width;};
-      const features=this.doc.features.filter(f=>this.items.has(f.id)&&root.MeldexMapDisplay.labels(f,root.MeldexMapDisplay.effective({...this.doc.display,...this.elementVisibility}))&&this.doc.layers.some(l=>l.id===f.layer_id&&l.opacity>0)),size=this.map.getSize();
+      this._labelWidthCache||=new Map();
+      const measure=(text,cart)=>{
+        const font=`${cart.fontWeight||400} ${cart.fontSize}px sans-serif`,key=font+'\0'+text;
+        let w=this._labelWidthCache.get(key);
+        if(w===undefined){this._labelMeasure.font=font;w=this._labelMeasure.measureText(text).width;if(this._labelWidthCache.size>4096)this._labelWidthCache.clear();this._labelWidthCache.set(key,w);}
+        return w;
+      };
+      const size=this.map.getSize();
       this._labelPlan=root.MeldexMapTerrainRender.labelLayout(features,p=>{const q=this.map.latLngToContainerPoint(this.latlng(p));return [q.x,q.y];},measure,{selected:this.selectedIds,bounds:[4,4,size.x-4,size.y-4]});
       for(const f of features){const role=f.cartography?.role;if(!role||!['pin','label'].includes(f.kind))continue;
         const el=this.items.get(f.id)?.getElement()?.querySelector('.gb-map-pin'),text=el?.querySelector(':scope>span'),plan=this._labelPlan.get(f.id),cart=root.MeldexMapTerrainRender.style(f);if(!el||!text)continue;
@@ -209357,6 +210053,24 @@ const MeldexMapRelations = (() => {
     }
     _atlasTileBox(coords){const g=this._atlasTileGeometry,a=this._atlasTileAtlas,size=g.tileSize/(2**coords.z);return [coords.x*size/g.cw*a.width,coords.y*size/g.ch*a.height,size/g.cw*a.width,size/g.ch*a.height];}
     _paintAtlasTile(tile,coords,resolution){const g=this._atlasTileGeometry;tile.src=root.MeldexMapAzgaar.url(this._atlasTileAtlas,{bounds:this._atlasTileBox(coords),resolution:resolution||g.tileSize*g.pixelRatio,display:this._atlasTileDisplay,style:this._atlasTileStyle?.theme,contours:!!this._atlasTileStyle?.contours,contourInterval:this._atlasTileStyle?.contour_interval||10});}
+    _enqueueAtlasTile(layer,tile,coords,done){
+      (this._atlasCreateQueue||=[]).push({layer,tile,coords,done});
+      if(this._atlasCreateScheduled)return;
+      this._atlasCreateScheduled=true;
+      const schedule=fn=>root.document?.hidden?setTimeout(fn,0):root.requestAnimationFrame(()=>setTimeout(fn,0));
+      const step=()=>{
+        const q=this._atlasCreateQueue,wait=(this._userInputUntil||0)-(root.performance?.now?.()??Date.now());
+        if(q?.length&&(wait>0||this.interaction?.drag||this._atlasPainting||this._painting)){setTimeout(step,Math.max(16,Math.ceil(wait)));return;}
+        while(q?.length){
+          const {layer:l,tile:t,coords:c,done:cb}=q.shift();
+          if(!l?._map||!t.isConnected||this._destroyed){continue;}
+          try{let ready=false;t.onload=()=>{if(ready)return;ready=true;cb(null,t);};t.onerror=()=>cb(new Error('地形タイルを表示できません'),t);this._paintAtlasTile(t,c);}catch(error){cb(error,t);this.callbacks.message?.(error.message);}
+          if(q.length){schedule(step);return;}
+        }
+        this._atlasCreateScheduled=false;
+      };
+      schedule(step);
+    }
     // 描き込みの範囲に掛かるタイルだけを、まず粗く・すぐに、続けて本来の細かさで描き直す。
     // 1枚ずつ別の処理単位に分け、描いている間も画面操作を止めない。
     _redrawAtlasTiles(box){
@@ -209468,6 +210182,7 @@ const MeldexMapRelations = (() => {
       this.interaction.destroy();
       this._observer.disconnect();
       if (this._dismissTooltips) document.removeEventListener('gb:tooltips-dismiss', this._dismissTooltips);
+      if (this._noteUserInput) ['pointerdown', 'keydown', 'wheel'].forEach(type => root.document?.removeEventListener?.(type, this._noteUserInput, true));
       const map = this.map; this.map = null; removeMap(map);
       ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture'].forEach(type => this.container.removeEventListener(type, this._pointer, true));
     }
@@ -210412,7 +211127,7 @@ const MeldexMapRelations = (() => {
     const values=()=>Object.fromEntries(Object.entries(controls).map(([k,c])=>[k,c.type==='number'?Number(c.value):c.value]));
     const conditions=()=>JSON.stringify(Object.values(controls).map(c=>c.value));
     const current=()=>panel.isConnected&&canEdit()&&app.store===store&&app.path===path&&app._active!==false;
-    const cleanup=()=>{controller?.abort();controller=null;MeldexMapChrome.closePanel(panel);preview?.destroy();preview=null;prepared=null;panel.remove();if(app._worldPreview?.panel===panel)app._worldPreview=null;};
+    const cleanup=closeOptions=>{controller?.abort();controller=null;MeldexMapChrome.closePanel(panel,closeOptions);preview?.destroy();preview=null;prepared=null;panel.remove();if(app._worldPreview?.panel===panel)app._worldPreview=null;};
     const generate=app._button('世界地図をプレビュー',async()=>{
       if(pending||!current()||!Object.values(controls).every(c=>c.reportValidity()))return;
       clear();controller=new AbortController();pending=true;generate.disabled=true;status.textContent='Azgaarで地形・水系・都市と交通を生成しています…';
@@ -210436,12 +211151,12 @@ const MeldexMapRelations = (() => {
         const access=await MeldexEntityDetail.resolveReadOnly(path,false);if(!valid())return;if(access.readOnly){status.textContent=access.reason||'編集ロック中のため採用できません';return;}
         // Generation retains the local canvas and projection. Fit its existing
         // light view first so the new vector layers are projected only once.
-        if(app.update(d=>Object.assign(d,candidate.doc))){for(const id of candidate.previousLayers)if(app.state.mapLayerVisibility)delete app.state.mapLayerVisibility[id];app.state.mapSearch='';app.state.mapFeatureKind='';app.search.value='';app.kindFilter.value='';app._selection=new Set();app._selected=null;app._activeLayer=candidate.layers.cities.id;cleanup();app._buildSettingsRefresh();app.view.fit();app._render();app._saveViewState();}
+        if(app.update(d=>Object.assign(d,candidate.doc))){for(const id of candidate.previousLayers)if(app.state.mapLayerVisibility)delete app.state.mapLayerVisibility[id];app.state.mapSearch='';app.state.mapFeatureKind='';app.search.value='';app.kindFilter.value='';app._selection=new Set();app._selected=null;app._activeLayer=candidate.layers.cities.id;cleanup({animate:false});app._buildSettingsRefresh();app.view.fit();app._render();app._saveViewState();}
       };
       // Acceptance is final when clicked. Complete the same guarded adoption
       // while the confirmation closes instead of adding its animation delay.
       // Handle rejection immediately, then surface it after the dialog closes.
-      const start=()=>{if(!adoption)adoption=apply().then(()=>null,error=>({error}));};
+      const start=()=>{const confirmOverlay=document.getElementById('_gb-ok')?.closest('.gb-modal-overlay');if(confirmOverlay)confirmOverlay.dataset.mobileDialogCloseAnimation='off';if(!adoption)adoption=apply().then(()=>null,error=>({error}));};
       try{if((source.terrain||source.background)&&!await cfConfirm('背景・縮尺・北方向（上）を生成した世界地図へ更新します。手描き図形を保持し、以前の世界生成レイヤーは非表示にします。採用しますか？',{onAccept:start}))return;
         start();const result=await adoption;if(result?.error)throw result.error;
       }finally{
@@ -210449,7 +211164,7 @@ const MeldexMapRelations = (() => {
         pending=false;generate.disabled=false;adopt.disabled=!prepared;
       }
     },{disabled:true});
-    panel.append(generate,adopt,app._button('閉じる',cleanup));app._worldPreview={panel,kind:'world',destroy:cleanup};MeldexMapChrome.openPanel(panel);
+    panel.append(generate,adopt,app._button('閉じる',()=>cleanup()));app._worldPreview={panel,kind:'world',destroy:cleanup};MeldexMapChrome.openPanel(panel);
   }
   return Object.freeze({defaults,scales,presentations,parameters,adopt,prepare,show});
 });
@@ -210666,7 +211381,9 @@ const MeldexMapControls = (() => {
     });
   }
   function places(app) {
-    const features = app.store.doc.features.filter(f => app.view._visible(f));
+    const doc = app.store.doc, eff = globalThis.MeldexMapDisplay.effective({ ...doc.display, ...app.view.elementVisibility });
+    const layersById = new Map(doc.layers.map(l => [l.id, l]));
+    const features = doc.features.filter(f => app.view._visible(f, eff, layersById.get(f.layer_id)));
     const rows = new Map([...app.placeList.children].filter(row=>row.dataset.mapFeatureId).map(row => [row.dataset.mapFeatureId,row]));
     const wanted = new Set(features.map(f => f.id));
     for (const [id,row] of rows) if (!wanted.has(id)) row.remove();
@@ -210679,7 +211396,10 @@ const MeldexMapControls = (() => {
         if (current) { app._select(id); app.view.focus(current); }
       });
       if (row.textContent !== (f.label || '名前なし')) row.textContent = f.label || '名前なし';
-      row.setAttribute('aria-pressed', String(app._selection?.has(id) || id === app._selected)); row.dataset.mapFeatureId = id;
+      const pressed = String(!!(app._selection?.has(id) || id === app._selected));
+      if (row.getAttribute('aria-pressed') !== pressed) row.setAttribute('aria-pressed', pressed);
+      if (row.dataset.mapFeatureId !== id) row.dataset.mapFeatureId = id;
+      if (!row.dataset.e2eId && app.tabId) row.dataset.e2eId = ['map', app.tabId, 'surface', 'navigator-', id].join(':');
       if (row !== anchor) app.placeList.insertBefore(row,anchor);
       anchor = row.nextElementSibling;
     }
@@ -211061,9 +211781,10 @@ const MeldexMapControls = (() => {
   'use strict';
   const icon = name => typeof lucide === 'function' ? lucide(name, 16) : '';
   const dialogs = new WeakMap();
-  function closePanel(panel) {
+  function closePanel(panel, closeOptions) {
     const modal = dialogs.get(panel); if (!modal) return;
-    dialogs.delete(panel); modal.close();
+    const opts = closeOptions && typeof closeOptions === 'object' && 'animate' in closeOptions ? closeOptions : undefined;
+    dialogs.delete(panel); modal.close('close', opts);
   }
   function openPanel(panel) {
     const actions = [...panel.children].filter(el => el.tagName === 'BUTTON');
@@ -211162,6 +211883,12 @@ const MeldexMapControls = (() => {
       const id = MeldexMapDocument.id(); if (app.update(d => { d.layers.push({ id, name: '新しいレイヤー', visible: true, locked: false, opacity: 1 }); })) { app._activeLayer = id; app._renderLayers(); }
     }, { disabled: app.editingDisabled });
     layers.append(addLayer, app.layerList); places.append(app.search, app.kindFilter, app.placeList);
+    const syncPlaceFocus = () => app.el.classList.toggle('gb-map-place-focused', !!app.placeList.querySelector('.gb-btn:focus-visible'));
+    app.placeList.addEventListener('focusin', syncPlaceFocus);
+    app.placeList.addEventListener('focusout', event => {
+      if (!app.placeList.contains(event.relatedTarget)) app.el.classList.remove('gb-map-place-focused');
+      else syncPlaceFocus();
+    });
     const pages = { layers, places }, tabs = new Map();
     app._mapNavigatorTab = id => { for (const [key, page] of Object.entries(pages)) { page.hidden = key !== id; tabs.get(key).setAttribute('aria-selected', String(key === id)); tabs.get(key).classList.toggle('gb-inner-tab-active', key === id); } };
     for (const [id, label] of [['layers', 'レイヤー'], ['places', '地点・図形']]) {
@@ -211209,16 +211936,20 @@ const MeldexMapControls = (() => {
     app.finishButton.hidden = app._contextCancel.hidden = !draft;
     for (const [id, b] of app.toolButtons) b.classList.toggle('active', id === tool);
     if (app._mapTitle && app._mapTitle.textContent !== (app.state.label || 'マップ')) { app._mapTitle.textContent = app.state.label || 'マップ'; app._mapTitle.title = app._mapTitle.textContent; }
-    app.el.querySelectorAll('.gb-toolbar').forEach(el => root.MeldexToolbarOverflow?.refresh(el));
+    const toolbarKey = [tool, draft, app.editingDisabled, app.state.label || 'マップ', app.store.doc.coordinate_system].join('|');
+    if (app._lastToolbarRefreshKey !== toolbarKey) {
+      app._lastToolbarRefreshKey = toolbarKey;
+      app.el.querySelectorAll('.gb-toolbar').forEach(el => root.MeldexToolbarOverflow?.refresh(el));
+    }
     identifyControls(app);
   }
+  const UNIDENTIFIED_CONTROLS = ':is(button,input,select,textarea,a[href],[role=button],[role=tab]):not([id]):not([data-e2e-id])';
   // Stable semantic identities survive repaint, option remount and multiple MAP tabs.
-  function identifyControls(app) {
-    const groups = [[app.el, 'surface'], [app.optionsRoot, 'settings'], [app.inspector, 'selection']];
+  function identifyControls(app, groups = null) {
+    groups ||= [[app.el, 'surface'], [app.optionsRoot, 'settings'], [app.inspector, 'selection']];
     for (const [host, area] of groups) {
       if (!host) continue;
-      for (const el of host.querySelectorAll('button,input,select,textarea,a[href],[role=button],[role=tab]')) {
-        if (el.id || el.dataset.e2eId) continue;
+      for (const el of host.querySelectorAll(UNIDENTIFIED_CONTROLS)) {
         if (area === 'surface' && (app.optionsRoot?.contains(el) || app.inspector?.contains(el))) continue;
         const key = el.dataset.mapFeatureId || el.querySelector('[data-map-feature-id]')?.dataset.mapFeatureId || el.dataset.mapAction || el.getAttribute('aria-label') || el.title || el.labels?.[0]?.textContent?.trim() || el.textContent?.trim();
         if (!key) continue;
@@ -211231,12 +211962,13 @@ const MeldexMapControls = (() => {
     }
   }
   function details(app, tab = null) {
+    identifyControls(app, [[app.el, 'surface']]);
     if (app._active === false || !app._isDetailOwner() || !app.view?.map || !app.store || !app.optionsRoot || !app.inspector) return;
     const settings = document.getElementById('detail-tab-map-settings'), selection = document.getElementById('detail-tab-map-selection');
     if (!settings || !selection) return;
     if (settings.firstElementChild !== app.optionsRoot) settings.replaceChildren(app.optionsRoot);
     if (selection.firstElementChild !== app.inspector) selection.replaceChildren(app.inspector);
-    document.querySelectorAll('.detail-tab-map').forEach(el => { el.hidden = false; });
+    document.querySelectorAll('.detail-tab-map').forEach(el => { if (el.hidden) el.hidden = false; });
     const chosen = tab || (typeof _resolveDetailTabForType === 'function' ? _resolveDetailTabForType('map', app._selected ? 'map-selection' : 'map-settings') : 'map-settings');
     if (typeof switchDetailTab === 'function' && _currentDetailTab !== chosen) switchDetailTab(chosen);
     identifyControls(app);
@@ -211304,11 +212036,12 @@ class MapAppComponent extends ToolComponent {
     const path = this._tab()?.path || this.state.mapPath;
     if (path && path !== this.path) this.ready = this.load(path);
     else if (!path && !this.store) {
+      const creating = !!(this._tab()?.state?.pendingCreate || this._tab()?.state?.mapCreating);
       this.el.replaceChildren();
-      const message = document.createElement('p'); message.textContent = this._tab()?.state?.pendingCreate ? 'マップを作成しています…' : 'マップを作成するか、フォルダツリーから開いてください。';
+      const message = document.createElement('p'); message.textContent = creating ? 'マップを作成しています…' : 'マップを作成するか、フォルダツリーから開いてください。';
       this.el.append(message);
-      if (!this._tab()?.state?.pendingCreate) {
-        this.el.append(this._button('マップを作成', () => addPanelMenuTool('map', { paneId: this.paneId })));
+      if (!creating) {
+        this.el.append(this._button('マップを作成', () => this._createNewMap()));
         this.el.append(this._button('既存のマップを開く', async () => {
           let path = '';
           if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
@@ -211334,6 +212067,64 @@ class MapAppComponent extends ToolComponent {
     this.view?._resize();
     this._syncDetailPanel();
     if (this.paneId === GBLayout.activePane && typeof historySetScope === 'function') historySetScope(this._historyScope());
+  }
+  async _createNewMap() {
+    const paneId = this.paneId || GBLayout.activePane;
+    const paneNode = paneId ? GBLayout.findNode?.(GBLayout.root, paneId)?.node : null;
+    if (!paneNode || paneNode.meldexRole === 'subpanel-workspace' || paneNode.meldexRole === 'chat-sidebar'
+        || (typeof GBLayout.isPaneLocked === 'function' && GBLayout.isPaneLocked(paneId))) {
+      return addPanelMenuTool('map', { paneId });
+    }
+    if (typeof MeldexMapDocument === 'undefined' || !MeldexMapDocument.isAvailable()) {
+      if (typeof showStatus === 'function') showStatus('マップ初期版はデスクトップ版本体で開いてください。', true);
+      return null;
+    }
+    const title = '無題';
+    let pendingTabId = null;
+    try {
+      pendingTabId = GBTabs.addTab(paneId, title, 'map', '', { label: title, mapPath: '', mapCreating: true }, { forceNewToolTab: true });
+      if (pendingTabId && typeof GBLayout.setActivePane === 'function') GBLayout.setActivePane(paneId);
+      await new Promise(resolve => typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => setTimeout(resolve, 0)) : setTimeout(resolve, 0));
+      let parent = '';
+      try { if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath) parent = _homeFolderPath; } catch (_) {}
+      if (!parent) {
+        const homeRes = await apiFetch('/home-folder').catch(() => null);
+        parent = homeRes?.path || '';
+        try { if (parent && typeof _homeFolderPath !== 'undefined') _homeFolderPath = parent; } catch (_) {}
+      }
+      if (!parent) {
+        if (pendingTabId) await GBTabs.closeTab(paneId, pendingTabId, { skipHistory: true });
+        if (typeof showStatus === 'function') showStatus('ホームフォルダが見つからないため作成できません', true);
+        return null;
+      }
+      const res = await apiPost('/outliner/add', { type: 'map', label: title, parent });
+      const node = res?.node || {}, path = node.path || '';
+      if (!path) throw new Error('created node path is empty');
+      const name = node.name || node.label || title;
+      const state = { label: name, mapPath: path };
+      const tabId = pendingTabId || GBTabs.addTab(paneId, name, 'map', path, state, { forceNewToolTab: true });
+      if (pendingTabId && typeof GBTabs.updateTab === 'function') {
+        const updated = GBTabs.updateTab(paneId, pendingTabId, { label: name, type: 'map', path, state }, { activate: true });
+        if (updated && typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.refreshPaneAfterTabSwitch === 'function') {
+          GBPaneBridge.refreshPaneAfterTabSwitch(paneId);
+        }
+      } else if (!pendingTabId && tabId && typeof GBLayout.setActivePane === 'function') {
+        GBLayout.setActivePane(paneId);
+      }
+      const defer = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : fn => setTimeout(fn, 0);
+      defer(() => setTimeout(() => {
+        if (typeof renderHomeFolderTree === 'function') Promise.resolve().then(() => renderHomeFolderTree()).catch(() => {});
+        if (typeof loadOutliner === 'function') Promise.resolve().then(() => loadOutliner()).catch(() => {});
+        if (typeof highlightOutlinerNode === 'function') { try { highlightOutlinerNode(path); } catch (_) {} }
+      }, 0));
+      try { if (typeof addRecent === 'function') addRecent(name, path, 'map'); } catch (_) {}
+      if (typeof showStatus === 'function') showStatus('作成しました: ' + name);
+      return tabId;
+    } catch (err) {
+      if (pendingTabId) await GBTabs.closeTab(paneId, pendingTabId, { skipHistory: true });
+      if (typeof showStatus === 'function') showStatus(err.userMessage || '作成に失敗しました', true);
+      return null;
+    }
   }
   async load(path, options = {}) {
     if (!MeldexMapDocument.isAvailable()) { this.el.textContent = 'マップ初期版はデスクトップ版本体で開いてください。'; return false; }
@@ -211490,23 +212281,29 @@ class MapAppComponent extends ToolComponent {
     const store = this.store;
     if (!store || !this.el) return;
     if (store.dirty) {
-      const draft={doc:store.doc,etag:store.etag,time:Date.now(),key:this._draftKey(),scope:this._draftStorageScope,documentId:this._draftIdentity()};
-      (this._draftKeys ||= new Set()).add(draft.key);
-      // Avoid serializing a known-large atlas into the small synchronous store
-      // only to hit its quota. The durable transaction is still awaited by flush.
-      const atlas = store.doc.atlas;
-      const large = (store.doc.background?.data_url?.length || 0) + (atlas ?
-        Object.values(atlas.modes || {}).reduce((sum, shapes) => sum + shapes.reduce((n, shape) => n + shape.path.length, 0), 0) : 0) > 1024 * 1024;
-      let written = false;
-      if (!large) try { localStorage.setItem(draft.key, JSON.stringify(draft)); this._draftFailed = false; written = true; } catch (_) {}
-      if (!written) {
-        // Serialize writes and deletes so an older in-flight copy cannot
-        // overwrite a newer edit or reappear after a successful file save.
-        this._draftPending=(this._draftPending || Promise.resolve()).then(()=>MeldexMapDocument.drafts.put(draft.key,draft))
-          .then(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=false;try{localStorage.setItem(draft.key,JSON.stringify({indexedDB:true,time:draft.time}));}catch(_){};})
-          .catch(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=true;if(this.saveStatus)this.saveStatus.textContent+='（下書きの保全にも失敗しました。マップを書き出してください）';});
+      if (this._lastDraftDoc !== store.doc || this._lastDraftEtag !== store.etag) {
+        this._lastDraftDoc = store.doc; this._lastDraftEtag = store.etag;
+        const draft={doc:store.doc,etag:store.etag,time:Date.now(),key:this._draftKey(),scope:this._draftStorageScope,documentId:this._draftIdentity()};
+        (this._draftKeys ||= new Set()).add(draft.key);
+        // Avoid serializing a known-large atlas into the small synchronous store
+        // only to hit its quota. The durable transaction is still awaited by flush.
+        const atlas = store.doc.atlas;
+        const large = (store.doc.background?.data_url?.length || 0)
+          + (atlas ? Object.values(atlas.modes || {}).reduce((sum, shapes) => sum + shapes.reduce((n, shape) => n + shape.path.length, 0), 0)
+            + Object.values(atlas.surface || {}).reduce((sum, v) => sum + (typeof v === 'string' ? v.length : 0), 0) : 0)
+          + (store.doc.features?.length || 0) * 256 > 256 * 1024;
+        let written = false;
+        if (!large) try { localStorage.setItem(draft.key, JSON.stringify(draft)); this._draftFailed = false; written = true; } catch (_) {}
+        if (!written) {
+          // Serialize writes and deletes so an older in-flight copy cannot
+          // overwrite a newer edit or reappear after a successful file save.
+          this._draftPending=(this._draftPending || Promise.resolve()).then(()=>MeldexMapDocument.drafts.put(draft.key,draft))
+            .then(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=false;try{localStorage.setItem(draft.key,JSON.stringify({indexedDB:true,time:draft.time}));}catch(_){};})
+            .catch(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=true;if(this.saveStatus)this.saveStatus.textContent+='（下書きの保全にも失敗しました。マップを書き出してください）';});
+        }
       }
     } else {
+      this._lastDraftDoc = null; this._lastDraftEtag = null;
       const keys=[...new Set([this._draftKey(),this._recoveredKey,...(this._draftKeys || [])])].filter(key=>key&&!this._ignoredDraftKeys?.has(key));
       try { keys.forEach(key=>localStorage.removeItem(key)); } catch (_) {}
       this._draftPending=(this._draftPending || Promise.resolve()).then(()=>Promise.all(keys.map(key=>MeldexMapDocument.drafts.remove(key)))).catch(()=>{});
@@ -211557,16 +212354,17 @@ class MapAppComponent extends ToolComponent {
   _historyLabel(before, after) {
     const same = key => JSON.stringify(before?.[key] ?? null) === JSON.stringify(after?.[key] ?? null);
     const beforeFeatures = before?.features || [], afterFeatures = after?.features || [];
+    const beforeById = new Map(beforeFeatures.map(b => [b.id, b]));
     const name = feature => feature?.label ? '「' + String(feature.label).slice(0, 20) + '」' : '';
     if (afterFeatures.length > beforeFeatures.length) {
-      const added = afterFeatures.find(f => !beforeFeatures.some(b => b.id === f.id));
+      const added = afterFeatures.find(f => !beforeById.has(f.id));
       return 'マップ: ' + (({ pin: '地点', route: '経路', region: '領域', label: '地名' })[added?.kind] || '地点・図形') + 'を追加';
     }
     if (afterFeatures.length < beforeFeatures.length) return 'マップ: 地点・図形を削除';
     if (!same('features')) {
-      const changed = afterFeatures.filter(f => JSON.stringify(f) !== JSON.stringify(beforeFeatures.find(b => b.id === f.id)));
+      const changed = afterFeatures.filter(f => JSON.stringify(f) !== JSON.stringify(beforeById.get(f.id)));
       if (changed.length > 1) return 'マップ: ' + changed.length + '件の地点・図形を変更';
-      const previous = beforeFeatures.find(b => b.id === changed[0]?.id);
+      const previous = beforeById.get(changed[0]?.id);
       if (changed[0] && previous && JSON.stringify(changed[0].points) !== JSON.stringify(previous.points)) return 'マップ: ' + name(changed[0]) + '位置を変更';
       return 'マップ: ' + name(changed[0]) + '内容を変更';
     }
@@ -211627,8 +212425,7 @@ class MapAppComponent extends ToolComponent {
     this._selection = new Set(ids.filter(id => this.store.doc.features.some(f => f.id === id)));
     this._selected = active && this._selection.has(active) ? active : [...this._selection].at(-1) || null;
     this._inspectorShown = !!this._selected;
-    this.view.selectedIds = new Set(this._selection); this.view.selectedId = this._selected; this.view._features(); this._renderPlaces(); this._renderInspector();
-    MeldexMapChrome.details(this, this._selected ? 'map-selection' : 'map-settings');
+    this.view.selectedIds = new Set(this._selection); this.view.selectedId = this._selected; this.view._features(); this._renderPlaces(); this._renderInspector(this._selected ? 'map-selection' : 'map-settings');
   }
   _editName(id) {
     this._select(id); if (!id || !this._editGuard(id)()) return;
@@ -211671,8 +212468,14 @@ class MapAppComponent extends ToolComponent {
   _editFeature(mutator) {
     const id = this._selected, layer = this.store.doc.layers.find(l => l.id === this.store.doc.features.find(f => f.id === id)?.layer_id);
     if (!layer || layer.locked) { this._message('編集ロック中のレイヤーは変更できません'); return; }
+    const active = document.activeElement;
+    const keepInspector = !!(active && this.inspector?.contains(active) && ['名前', '説明'].includes(active.getAttribute('aria-label')));
     this.update(doc => { const feature = doc.features.find(f => f.id === id); if (feature) mutator(feature); });
-    this._inputDirty = false; this._render();
+    this._inputDirty = false;
+    if (!keepInspector) { this._render(); return; }
+    const origRenderInspector = this._renderInspector;
+    this._renderInspector = () => MeldexMapChrome.details(this, this._selected ? 'map-selection' : 'map-settings');
+    try { this._render(); } finally { this._renderInspector = origRenderInspector; }
   }
   _setTool(tool) {
     if(this.store.doc.atlas&&(!this.store.doc.atlas.surface||this.store.doc.atlas.locked)&&['land','sea'].includes(tool)){this._message('Azgaarの地形は「世界地図を生成」で更新してください。地点・図形は通常どおり編集できます。');return;}
@@ -211720,7 +212523,7 @@ class MapAppComponent extends ToolComponent {
     const toolbar = document.createElement('div'); toolbar.className = 'gb-map-toolbar'; this.el.appendChild(toolbar);
     this.browseButton = this._button('閲覧モード', () => this._toggleBrowseMode()); this.browseButton.setAttribute('aria-pressed', String(!!this.state.mapBrowseMode)); toolbar.appendChild(this.browseButton);
     this.breadcrumbs = document.createElement('nav'); this.breadcrumbs.setAttribute('aria-label', '親子地図'); toolbar.appendChild(this.breadcrumbs);
-    toolbar.append(this._button('新規', () => addPanelMenuTool('map', { paneId: this.paneId })), this._button('保存', () => this.flush(), { disabled: this.readOnly }),
+    toolbar.append(this._button('新規', () => this._createNewMap()), this._button('保存', () => this.flush(), { disabled: this.readOnly }),
       this._button('再読込', () => this.reload()), this._button('マップを書き出す', () => this.exportDocument()),
       this._button('データ入出力', () => MeldexMapControls.interchange(this)));
     this.undoButton = this._button('元に戻す', () => this.restore('undo')); this.undoButton.setAttribute('data-undo-button', '');
@@ -211872,16 +212675,23 @@ class MapAppComponent extends ToolComponent {
     this._select(feature.id); this.view?.focus?.(feature);
     return true;
   }
-  _renderInspector() {
+  _renderInspector(tab = null) {
     MeldexMapControls.inspector(this);
     this.inspector.hidden = false;
-    MeldexMapChrome.details(this);
+    MeldexMapChrome.details(this, tab);
   }
   _syncDetailPanel() {
     const path = this.path || this._tab()?.path || this.state.mapPath;
     if (this._skipDetailSync || !this._isDetailOwner()) return;
     // 作成途中（まだファイルが無い）の時は、前に開いたファイルのプロパティを出し続けない。
     if (!path) { window.GBOptionTargetContext?.clear?.('map-new'); return; }
+    const settings = document.getElementById('detail-tab-map-settings'), selection = document.getElementById('detail-tab-map-selection');
+    if (settings?.firstElementChild === this.optionsRoot && selection?.firstElementChild === this.inspector && !document.querySelector('.detail-tab-map[hidden]')) {
+      window.GBOptionTargetContext?.set?.({ path, kind: 'map' }, 'map-open');
+      const keep = typeof _currentDetailTab === 'string' && ['map-settings', 'map-selection'].includes(_currentDetailTab) ? _currentDetailTab : null;
+      MeldexMapChrome.details(this, keep);
+      return Promise.resolve(true);
+    }
     if (typeof _syncDetailPanel === 'function') return Promise.resolve(_syncDetailPanel(this.state.label || 'マップ', path, 'map')).then(() => MeldexMapChrome.details(this));
     window.GBOptionTargetContext?.set({ path, kind: 'map', fileType: 'map' }, 'map-open');
   }
@@ -229706,6 +230516,7 @@ async function _showDbConfigModal(dbPath, ctx) {
     migrateMediaBtn.disabled = true;
     let migrated = 0;
     let failed = 0;
+    const changes = [];
     try {
       const data = pivotData || await apiFetch('/pivot?path=' + encodeURIComponent(dbPath));
       const propertyTypes = getPropertyTypes(dbPath, localCtx) || {};
@@ -229714,6 +230525,7 @@ async function _showDbConfigModal(dbPath, ctx) {
         for (const [propName, values] of Object.entries(entity || {})) {
           if (!Array.isArray(values) || propertyTypes[propName]?.type !== 'image') continue;
           for (const candidate of values) {
+            const oldRaw = String(candidate?.value ?? '');
             const original = parseImagePropertyValue(candidate?.value);
             let changed = false;
             const next = [];
@@ -229739,14 +230551,29 @@ async function _showDbConfigModal(dbPath, ctx) {
             }
             if (changed) {
               const newValue = stringifyImagePropertyValue(next);
-              await _apiPutValue(candidate, { new_value: newValue });
+              const ref = { ...candidate, entry_path: candidate?.entry_path || entityPath, property: candidate?.property || propName };
+              await _apiPutValue(ref, { new_value: newValue });
               candidate.value = newValue;
+              changes.push({ ref, oldValue: oldRaw, newValue });
             }
           }
         }
       }
       const browserDataMode = window.MeldexRuntimeAdapter?.isBrowserDataMode?.() === true;
       if (migrated && !browserDataMode && typeof apiPost === 'function') await apiPost('/media/rebuild-refs', {});
+      if (changes.length && typeof historyPush === 'function') {
+        const histScope = typeof _dbViewConfigHistoryScope === 'function'
+          ? _dbViewConfigHistoryScope(dbPath)
+          : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '');
+        const applyValues = async useNew => {
+          for (const item of changes) {
+            await _apiPutValue(item.ref, { new_value: useNew ? item.newValue : item.oldValue });
+          }
+          if (!browserDataMode && typeof apiPost === 'function') await apiPost('/media/rebuild-refs', {});
+          if (typeof selectDatabase === 'function') await selectDatabase(dbPath, localCtx, { silent: true, forceReload: true });
+        };
+        historyPush('シート設定: 古い画像参照を移行', () => applyValues(false), () => applyValues(true), histScope);
+      }
       showStatus(failed ? `${migrated}件を移行し、${failed}件は元ファイルが見つからず残しました` : `${migrated}件の画像参照を移行しました`, failed > 0);
       if (migrated) await selectDatabase(dbPath, undefined, { silent: true, forceReload: true });
     } catch (error) {
@@ -234276,7 +235103,14 @@ async function embedDbTemplateEntityLayoutImages(template, selectedCellIds) {
   for (const item of listDbTemplateEntityLayoutUploadImages(template)) {
     if (!selected.has(item.cellId)) continue;
     try {
-      const url = (typeof fileRawUrl === 'function' && item.path) ? fileRawUrl(item.path) : (item.cell.image.url || '');
+      const rawPath = item.path ? String(item.path) : '';
+      const url = rawPath
+        ? (typeof fileRawUrl === 'function'
+          ? fileRawUrl(rawPath)
+          : (/^(?:https?:|data:|blob:|\/api\/)/i.test(rawPath)
+            ? rawPath
+            : (globalThis.MeldexResourceUrl?.fileRaw?.(rawPath) || ('/api/file-raw?path=' + encodeURIComponent(rawPath)))))
+        : (item.cell.image.url || '');
       if (!url) { result.skipped += 1; continue; }
       const res = await fetch(url);
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -236764,9 +237598,22 @@ function _elRestoreOption(grid, rerender, dbPath) {
   const scope = typeof grid?._elHistoryScope === 'string' ? grid._elHistoryScope : undefined;
   return {
     onRestore: () => {
-      if (grid?.isConnected && typeof rerender === 'function') return rerender();
-      // A Form reload replaces the grid while keeping its document history.
-      if (dbPath) return window.MeldexEntityDetail?.refreshViewConfigHistory?.(dbPath, scope);
+      const hasWindow = typeof window !== 'undefined';
+      if (hasWindow) window.__meldexSuppressLocalStorageSettingsHistory = Number(window.__meldexSuppressLocalStorageSettingsHistory || 0) + 1;
+      const done = () => {
+        if (hasWindow) window.__meldexSuppressLocalStorageSettingsHistory = Math.max(0, Number(window.__meldexSuppressLocalStorageSettingsHistory || 0) - 1);
+      };
+      try {
+        const result = (grid?.isConnected && typeof rerender === 'function')
+          ? rerender()
+          : (dbPath ? window.MeldexEntityDetail?.refreshViewConfigHistory?.(dbPath, scope) : undefined);
+        if (result && typeof result.then === 'function') return result.finally(done);
+        done();
+        return result;
+      } catch (err) {
+        done();
+        throw err;
+      }
     },
     // トピックの画面がシートの横（サブパネル・ドロワー）で開いている時は、そのシートの履歴の範囲に積む
     // （統合タブからの操作。シートで Ctrl+Z を押すと届く。2026-11-21）。単独のタブでは共通の範囲のまま。
@@ -237772,6 +238619,7 @@ if (typeof window !== 'undefined') {
     },
     // 追加・複製・テンプレートからの追加で選んだレイアウト（統合タブの描き直しで選択を合わせるため）。
     sessionTab: (grid, entityPath) => (grid ? _elSessionByGrid.get(grid)?.entityPath === entityPath ? _elSessionByGrid.get(grid).tab : null : null),
+    reorderTabs: _elReorderTabs,
     getState: _elGetState,
     mutateState: _elMutateState,
     session: _elSession,
@@ -237837,7 +238685,7 @@ function _elRenderLayoutBody(grid, data, entityPath, options, dbPath, layoutId, 
         const target = st.layouts.find(l => l.id === layoutId);
         if (!target) return false;
         return mutator(target, st, cfg);
-      }, { onRestore: safeRerender });
+      }, typeof _elRestoreOption === 'function' ? _elRestoreOption(grid, rerender, dbPath) : { onRestore: safeRerender });
     },
   };
 
@@ -238768,7 +239616,16 @@ function _elBuildImageCellContent(cell, ctx, canvasEl) {
     // テンプレートへ同梱された画像（gb-db-template-entity-layouts.js）。パスが無くてもそのまま表示できる
     src = image.dataUri;
   } else if (image.path || image.url) {
-    src = (typeof fileRawUrl === 'function' && image.path) ? fileRawUrl(image.path) : (image.url || '');
+    if (image.path) {
+      const rawPath = String(image.path);
+      src = typeof fileRawUrl === 'function'
+        ? fileRawUrl(rawPath)
+        : (/^(?:https?:|data:|blob:|\/api\/)/i.test(rawPath)
+          ? rawPath
+          : (globalThis.MeldexResourceUrl?.fileRaw?.(rawPath) || ('/api/file-raw?path=' + encodeURIComponent(rawPath))));
+    } else {
+      src = image.url || '';
+    }
   }
   if (!src) {
     const empty = document.createElement('div');
@@ -309251,7 +310108,12 @@ const GBPaneBridge = (() => {
       const params = new URLSearchParams(location.search || '');
       const subwindow = params.get('subwindow') === '1';
       const openType = params.get('open');
-      const openPath = params.get('path') || '';
+      const requested = params.get('path') || '';
+      const openPath = requested.startsWith('~mp2~') ? (typeof MeldexDnD !== 'undefined' && MeldexDnD.resolvePaintPath?.(requested)) : requested;
+      if (requested && !openPath) {
+        window.showStatus?.('Meld Paintのリンク元を確認できません。元のワークスペースからリンクを作り直してください。', true);
+        return { subwindow, openType: null, openPath: '', openLabel: '' };
+      }
       const openLabel = params.get('label') || '';
       if (subwindow) {
         document.body.classList.add('gb-subwindow-mode');
@@ -325547,6 +326409,70 @@ ${bodyHtml}
     }
   }
 
+  function _normPublishPath(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  }
+
+  async function _waitFormIntakeIdle(app) {
+    const deadline = Date.now() + 10000;
+    while (app?._formIntakeBusy && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+
+  async function _retirePreviousPublishedHtml({ browserData, kind, prevHtmlPath, prevHtmlEtag, prevVaultPath, mergedCfg, publishCtx }) {
+    if (browserData && prevVaultPath) {
+      let provider = null;
+      const purgeDeletedMeta = () => {
+        if (typeof provider?._findCachedMeta !== 'function' || typeof provider?.invalidateReadCache !== 'function') return;
+        for (let guard = 0; guard < 8; guard += 1) {
+          const { hit, meta, key: alias } = provider._findCachedMeta(prevVaultPath) || {};
+          if (!hit || meta == null || typeof alias !== 'string') break;
+          provider.invalidateReadCache(alias);
+        }
+      };
+      try {
+        provider = await globalThis.MeldexStorageAdapter?.getProvider?.();
+        if (typeof provider?.deletePath === 'function') {
+          await provider.deletePath(prevVaultPath);
+          purgeDeletedMeta();
+          return;
+        }
+      } catch (error) {
+        if (Number(error?.status) === 404 || /not_found/i.test(String(error?.code || error?.message || ''))) {
+          provider?.invalidateReadCache?.(prevVaultPath);
+          purgeDeletedMeta();
+          return;
+        }
+      }
+    }
+    let stoppedPkg = null;
+    try {
+      const stoppedCfg = { ...mergedCfg, form_submit_enabled: false, form_submit_token: '', intake: null };
+      stoppedPkg = typeof MeldexPublicRuntime.buildPublishPackage === 'function'
+        ? await MeldexPublicRuntime.buildPublishPackage(kind, stoppedCfg)
+        : { html: await MeldexPublicRuntime.buildPublishHtml(kind, stoppedCfg), assets: [] };
+    } catch { return; }
+    if (!stoppedPkg?.html) return;
+    if (browserData && prevVaultPath) {
+      try {
+        await apiPut('/file?path=' + encodeURIComponent(prevVaultPath), {
+          content: '\uFEFF' + stoppedPkg.html,
+          ...(prevHtmlEtag ? { if_match_etag: prevHtmlEtag } : {}),
+        }, { silentError: true });
+      } catch { /* 旧公開ファイルの削除・停止反映失敗時も新トークンで拒否される */ }
+    } else if (!browserData && prevHtmlPath && prevHtmlEtag) {
+      try {
+        await apiPost('/save-file-direct', {
+          path: prevHtmlPath,
+          content: '\uFEFF' + stoppedPkg.html,
+          if_match_etag: prevHtmlEtag,
+          publish_context: _publishSaveContext(publishCtx),
+        }, { silentError: true });
+      } catch { /* 旧公開ファイルの停止反映失敗時も新トークンで拒否される */ }
+    }
+  }
+
   async function publishCurrentView(viewType, opts) {
     const publishOpts = opts || {};
     let publishCtx = publishOpts.contextSnapshot
@@ -325578,28 +326504,63 @@ ${bodyHtml}
       return false;
     }
     const browserData = typeof MeldexExportSave !== 'undefined' && !!MeldexExportSave.isBrowserDataContext?.();
+    const prevHtmlPath = String(cfg?.html_path || '');
+    const prevHtmlEtag = String(cfg?.html_etag || '');
+    const prevVaultPath = String(cfg?.html_vault_path || (browserData ? prevHtmlPath : '') || '');
+    const hadPreviousPublication = Boolean(prevHtmlPath || prevVaultPath);
+    const hasFormSubmission = (kind === 'form-app' || kind === 'database') && Boolean(cfg?.form_submit_enabled);
+    let effectiveToken = String(cfg?.form_submit_token || '');
     let formTargetPath = '';
     let formIntake = null;
     if (kind === 'form-app' && browserData) {
       formTargetPath = String(publishOpts.targetPath || (!publishOpts.changePath && (cfg.html_vault_path || cfg.html_path)) || '');
-      if (!formTargetPath) formTargetPath = await pickPublishTargetPath(publishCtx, cfg);
+      if (!formTargetPath) formTargetPath = await MeldexExportHtml.pickPublishTargetPath(publishCtx, cfg);
       if (!formTargetPath || !isPublishContextSnapshotCurrent(publishCtx, true)) return false;
       const app = _publishFormAppForPath(publishCtx.path);
+      const isCloudPathChange = Boolean(prevVaultPath && _normPublishPath(formTargetPath) !== _normPublishPath(prevVaultPath));
+      if (isCloudPathChange && cfg.form_submit_enabled && cfg.intake_channel && typeof MeldexCloudFormRelay?.drainApp === 'function') {
+        await _waitFormIntakeIdle(app);
+        const drained = await MeldexCloudFormRelay.drainApp(app);
+        if (drained && (drained.failed > 0 || drained.queued > 0)) {
+          showStatus('変更前の公開先に未取り込みの回答があるため、公開先の変更を中止しました', true);
+          return false;
+        }
+      }
       const channel = cfg.intake_channel || await MeldexCloudFormRelay.createChannel();
-      app._update(doc => { doc.publish = { ...doc.publish, intake_channel: channel }; }, { history: false });
-      if (!await app.flush()) return false;
-      cfg = getPublishConfigForContext(publishCtx);
+      if (!cfg.intake_channel) {
+        app._update(doc => { doc.publish = { ...doc.publish, intake_channel: channel }; }, { history: false });
+        if (!await app.flush()) return false;
+        cfg = getPublishConfigForContext(publishCtx);
+      }
+      effectiveToken = String(cfg?.form_submit_token || '');
+      if (isCloudPathChange && hasFormSubmission && typeof _publishToken === 'function') {
+        effectiveToken = _publishToken();
+      }
       const folderPath = formTargetPath.includes('/') ? formTargetPath.slice(0, formTargetPath.lastIndexOf('/')) : '';
-      const folder = await MeldexStorageAdapter.getProvider().getMetadata(folderPath);
+      const provider = await MeldexStorageAdapter.getProvider();
+      let folder = await provider.getMetadata(folderPath);
+      if (!folder?.id) {
+        folder = await provider.getMetadata(folderPath, { bypassMetaCache: true, skipMissingGuard: true });
+      }
       if (!folder?.id) throw new Error('公開先フォルダの識別番号を確認できません');
       formIntake = { channel_id: channel.id, public_key: channel.publicKey, artifact_path: formTargetPath,
         folder_id: folder.id,
-        generation: await MeldexCloudFormRelay.generation(cfg.form_source_id, cfg.form_submit_token),
+        generation: await MeldexCloudFormRelay.generation(cfg.form_source_id, effectiveToken),
         cloud_url: new URL(location.pathname, location.origin).href };
+    } else if (!browserData && hadPreviousPublication && hasFormSubmission && typeof _publishToken === 'function') {
+      const explicitTarget = String(publishOpts.targetPath || '');
+      const sameExplicit = Boolean(explicitTarget) && (
+        _normPublishPath(explicitTarget) === _normPublishPath(prevVaultPath)
+        || _normPublishPath(explicitTarget) === _normPublishPath(prevHtmlPath)
+      );
+      if (publishOpts.changePath ? !sameExplicit : Boolean(explicitTarget && !sameExplicit)) {
+        effectiveToken = _publishToken();
+      }
     }
     // 公開設定にコンテキスト由来の値を合成してランタイムへ渡す
     const mergedCfg = {
       ...cfg,
+      form_submit_token: effectiveToken,
       title: _getViewTitle(kind),
       db_path: kind === 'board' ? '' : (publishCtx.path || cfg.db_path || ''),
       board_snapshot: publishCtx.board || null,
@@ -325638,7 +326599,7 @@ ${bodyHtml}
     }
     if (!targetPath && browserData) {
       // Cloud版にはOSの保存ダイアログが無い。フォルダツリーで保存先フォルダを選ぶ。
-      targetPath = publishOpts.changePath ? await pickPublishTargetPath(publishCtx, cfg) : String(cfg.html_path || '');
+      targetPath = publishOpts.changePath ? await MeldexExportHtml.pickPublishTargetPath(publishCtx, cfg) : String(cfg.html_path || '');
       if (!targetPath) return false;
     }
     if (targetPath) {
@@ -325668,12 +326629,19 @@ ${bodyHtml}
       && typeof savePublishConfigForContext === 'function') {
       const next = {
         ...(cfg || {}),
+        ...(effectiveToken ? { form_submit_token: effectiveToken } : {}),
         html_path: result.path,
         html_etag: result.etag || '',
         html_vault_path: result.vault_relative_path || (browserData ? result.path : ''),
         last_published_at: new Date().toISOString(),
       };
       await savePublishConfigForContext(publishCtx, next);
+      const newVaultPath = String(next.html_vault_path || '');
+      const movedCloud = browserData && prevVaultPath && _normPublishPath(prevVaultPath) !== _normPublishPath(newVaultPath);
+      const movedDesktop = !browserData && prevHtmlPath && _normPublishPath(prevHtmlPath) !== _normPublishPath(result.path);
+      if ((kind === 'form-app' || kind === 'database') && (movedCloud || movedDesktop)) {
+        await _retirePreviousPublishedHtml({ browserData, kind, prevHtmlPath, prevHtmlEtag, prevVaultPath, mergedCfg, publishCtx });
+      }
       if (kind === 'form-app') _publishFormAppForPath(publishCtx.path)?._scheduleResponseIntake?.();
     }
     if (result?.path) _reportPublishedLocation(result, browserData);
@@ -328007,6 +328975,10 @@ function buildToolMenuItems(toolType, component) {
           if (typeof importXlsxToOutliner === 'function') importXlsxToOutliner();
           else _showUnavailableToolMenuAction('Excelからシナリオを作成');
         } }] : []),
+        ...(!window.MeldexRuntimeAdapter?.isBrowserDataMode?.() ? [
+          { label: 'Meld Paintと同期...', action: () => window.MeldexBManga.syncPaintScenario(), disabled: !hasFile || !window.MeldPaintExchange },
+        ] : []),
+        { label: 'Meld Paintの変更を反映...', action: () => window.MeldexBManga.importPaintScenario(), disabled: !hasFile },
         { label: '旧シナリオからインポート...', action: context => showScriptNoteImportModal({ trigger: context?.trigger }) },
       ],
       export: [
@@ -328015,6 +328987,7 @@ function buildToolMenuItems(toolType, component) {
           if (editor?.doc && window.MeldexScriptNotePrint?.open) window.MeldexScriptNotePrint.open(editor);
           else _showUnavailableToolMenuAction('シナリオ印刷');
         }, disabled: !hasFile },
+        { label: 'Meld Paint用に書き出す...', action: () => window.MeldexBManga.exportPaintScenario(), disabled: !hasFile },
         { label: 'シナリオ形式として保存...', action: () => { if (typeof promptSaveCurrentScriptNoteAs === 'function') promptSaveCurrentScriptNoteAs(); }, disabled: !hasFile },
         { label: '画像（PNG）として保存...', action: () => { if (typeof MeldexExportImage !== 'undefined') MeldexExportImage.exportCurrentView('scriptnote'); }, disabled: !hasFile },
         { label: 'HTMLとして保存...', action: () => { if (typeof exportCurrentScriptNoteAsHtml === 'function') exportCurrentScriptNoteAsHtml(); }, disabled: !hasFile },

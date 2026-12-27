@@ -98,7 +98,7 @@
     const {w,h,data}=m.field;
     const cubic=(a,b,c,d,t)=>b+.5*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
     const derivative=(a,b,c,d,t)=>.5*(c-a+t*(2*(2*a-5*b+4*c-d)+3*t*(3*(b-c)+d-a)));
-    const row=(x,y,u,gradient=false)=>{const at=clamp(y,0,h-1)*w,read=i=>data[(at+clamp(i,0,w-1))*6];return (gradient?derivative:cubic)(read(x-1),read(x),read(x+1),read(x+2),u);};
+    const row=(x,y,u,gradient=false)=>{const at=(y<0?0:y>=h?h-1:y)*w,x0=x<=0?0:x-1>=w?w-1:x-1,x1=x<0?0:x>=w?w-1:x,x2=x+1<0?0:x+1>=w?w-1:x+1,x3=x+2<0?0:x+2>=w?w-1:x+2,a0=data[(at+x0)*6],a1=data[(at+x1)*6],a2=data[(at+x2)*6],a3=data[(at+x3)*6];return gradient?derivative(a0,a1,a2,a3,u):cubic(a0,a1,a2,a3,u);};
     return (x,y,out)=>{const gx=clamp(x/width*w-.5,0,w-1),gy=clamp(y/height*h-.5,0,h-1),ix=Math.min(w-2,Math.floor(gx)),iy=Math.min(h-2,Math.floor(gy)),u=gx-ix,v=gy-iy,a=(iy*w+ix)*6,b=a+6,c=a+w*6,d=c+6;
       for(let ch=0;ch<6;ch++)out[ch]=data[a+ch]*(1-u)*(1-v)+data[b+ch]*u*(1-v)+data[c+ch]*(1-u)*v+data[d+ch]*u*v;
       const r0=row(ix,iy-1,u),r1=row(ix,iy,u),r2=row(ix,iy+1,u),r3=row(ix,iy+2,u);

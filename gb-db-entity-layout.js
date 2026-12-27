@@ -165,9 +165,22 @@ function _elRestoreOption(grid, rerender, dbPath) {
   const scope = typeof grid?._elHistoryScope === 'string' ? grid._elHistoryScope : undefined;
   return {
     onRestore: () => {
-      if (grid?.isConnected && typeof rerender === 'function') return rerender();
-      // A Form reload replaces the grid while keeping its document history.
-      if (dbPath) return window.MeldexEntityDetail?.refreshViewConfigHistory?.(dbPath, scope);
+      const hasWindow = typeof window !== 'undefined';
+      if (hasWindow) window.__meldexSuppressLocalStorageSettingsHistory = Number(window.__meldexSuppressLocalStorageSettingsHistory || 0) + 1;
+      const done = () => {
+        if (hasWindow) window.__meldexSuppressLocalStorageSettingsHistory = Math.max(0, Number(window.__meldexSuppressLocalStorageSettingsHistory || 0) - 1);
+      };
+      try {
+        const result = (grid?.isConnected && typeof rerender === 'function')
+          ? rerender()
+          : (dbPath ? window.MeldexEntityDetail?.refreshViewConfigHistory?.(dbPath, scope) : undefined);
+        if (result && typeof result.then === 'function') return result.finally(done);
+        done();
+        return result;
+      } catch (err) {
+        done();
+        throw err;
+      }
     },
     // トピックの画面がシートの横（サブパネル・ドロワー）で開いている時は、そのシートの履歴の範囲に積む
     // （統合タブからの操作。シートで Ctrl+Z を押すと届く。2026-11-21）。単独のタブでは共通の範囲のまま。
@@ -1173,6 +1186,7 @@ if (typeof window !== 'undefined') {
     },
     // 追加・複製・テンプレートからの追加で選んだレイアウト（統合タブの描き直しで選択を合わせるため）。
     sessionTab: (grid, entityPath) => (grid ? _elSessionByGrid.get(grid)?.entityPath === entityPath ? _elSessionByGrid.get(grid).tab : null : null),
+    reorderTabs: _elReorderTabs,
     getState: _elGetState,
     mutateState: _elMutateState,
     session: _elSession,

@@ -3,9 +3,10 @@
   'use strict';
   const icon = name => typeof lucide === 'function' ? lucide(name, 16) : '';
   const dialogs = new WeakMap();
-  function closePanel(panel) {
+  function closePanel(panel, closeOptions) {
     const modal = dialogs.get(panel); if (!modal) return;
-    dialogs.delete(panel); modal.close();
+    const opts = closeOptions && typeof closeOptions === 'object' && 'animate' in closeOptions ? closeOptions : undefined;
+    dialogs.delete(panel); modal.close('close', opts);
   }
   function openPanel(panel) {
     const actions = [...panel.children].filter(el => el.tagName === 'BUTTON');
@@ -104,6 +105,12 @@
       const id = MeldexMapDocument.id(); if (app.update(d => { d.layers.push({ id, name: '新しいレイヤー', visible: true, locked: false, opacity: 1 }); })) { app._activeLayer = id; app._renderLayers(); }
     }, { disabled: app.editingDisabled });
     layers.append(addLayer, app.layerList); places.append(app.search, app.kindFilter, app.placeList);
+    const syncPlaceFocus = () => app.el.classList.toggle('gb-map-place-focused', !!app.placeList.querySelector('.gb-btn:focus-visible'));
+    app.placeList.addEventListener('focusin', syncPlaceFocus);
+    app.placeList.addEventListener('focusout', event => {
+      if (!app.placeList.contains(event.relatedTarget)) app.el.classList.remove('gb-map-place-focused');
+      else syncPlaceFocus();
+    });
     const pages = { layers, places }, tabs = new Map();
     app._mapNavigatorTab = id => { for (const [key, page] of Object.entries(pages)) { page.hidden = key !== id; tabs.get(key).setAttribute('aria-selected', String(key === id)); tabs.get(key).classList.toggle('gb-inner-tab-active', key === id); } };
     for (const [id, label] of [['layers', 'レイヤー'], ['places', '地点・図形']]) {
@@ -151,16 +158,20 @@
     app.finishButton.hidden = app._contextCancel.hidden = !draft;
     for (const [id, b] of app.toolButtons) b.classList.toggle('active', id === tool);
     if (app._mapTitle && app._mapTitle.textContent !== (app.state.label || 'マップ')) { app._mapTitle.textContent = app.state.label || 'マップ'; app._mapTitle.title = app._mapTitle.textContent; }
-    app.el.querySelectorAll('.gb-toolbar').forEach(el => root.MeldexToolbarOverflow?.refresh(el));
+    const toolbarKey = [tool, draft, app.editingDisabled, app.state.label || 'マップ', app.store.doc.coordinate_system].join('|');
+    if (app._lastToolbarRefreshKey !== toolbarKey) {
+      app._lastToolbarRefreshKey = toolbarKey;
+      app.el.querySelectorAll('.gb-toolbar').forEach(el => root.MeldexToolbarOverflow?.refresh(el));
+    }
     identifyControls(app);
   }
+  const UNIDENTIFIED_CONTROLS = ':is(button,input,select,textarea,a[href],[role=button],[role=tab]):not([id]):not([data-e2e-id])';
   // Stable semantic identities survive repaint, option remount and multiple MAP tabs.
-  function identifyControls(app) {
-    const groups = [[app.el, 'surface'], [app.optionsRoot, 'settings'], [app.inspector, 'selection']];
+  function identifyControls(app, groups = null) {
+    groups ||= [[app.el, 'surface'], [app.optionsRoot, 'settings'], [app.inspector, 'selection']];
     for (const [host, area] of groups) {
       if (!host) continue;
-      for (const el of host.querySelectorAll('button,input,select,textarea,a[href],[role=button],[role=tab]')) {
-        if (el.id || el.dataset.e2eId) continue;
+      for (const el of host.querySelectorAll(UNIDENTIFIED_CONTROLS)) {
         if (area === 'surface' && (app.optionsRoot?.contains(el) || app.inspector?.contains(el))) continue;
         const key = el.dataset.mapFeatureId || el.querySelector('[data-map-feature-id]')?.dataset.mapFeatureId || el.dataset.mapAction || el.getAttribute('aria-label') || el.title || el.labels?.[0]?.textContent?.trim() || el.textContent?.trim();
         if (!key) continue;
@@ -173,12 +184,13 @@
     }
   }
   function details(app, tab = null) {
+    identifyControls(app, [[app.el, 'surface']]);
     if (app._active === false || !app._isDetailOwner() || !app.view?.map || !app.store || !app.optionsRoot || !app.inspector) return;
     const settings = document.getElementById('detail-tab-map-settings'), selection = document.getElementById('detail-tab-map-selection');
     if (!settings || !selection) return;
     if (settings.firstElementChild !== app.optionsRoot) settings.replaceChildren(app.optionsRoot);
     if (selection.firstElementChild !== app.inspector) selection.replaceChildren(app.inspector);
-    document.querySelectorAll('.detail-tab-map').forEach(el => { el.hidden = false; });
+    document.querySelectorAll('.detail-tab-map').forEach(el => { if (el.hidden) el.hidden = false; });
     const chosen = tab || (typeof _resolveDetailTabForType === 'function' ? _resolveDetailTabForType('map', app._selected ? 'map-selection' : 'map-settings') : 'map-settings');
     if (typeof switchDetailTab === 'function' && _currentDetailTab !== chosen) switchDetailTab(chosen);
     identifyControls(app);

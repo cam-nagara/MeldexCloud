@@ -53,7 +53,7 @@ function _elRenderLayoutBody(grid, data, entityPath, options, dbPath, layoutId, 
         const target = st.layouts.find(l => l.id === layoutId);
         if (!target) return false;
         return mutator(target, st, cfg);
-      }, { onRestore: safeRerender });
+      }, typeof _elRestoreOption === 'function' ? _elRestoreOption(grid, rerender, dbPath) : { onRestore: safeRerender });
     },
   };
 

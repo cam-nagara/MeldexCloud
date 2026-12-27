@@ -1497,11 +1497,46 @@ function showPropertyTypeModal(propName, dbPathOverride, ctxOverride) {
 // DB一覧から選択するピッカー（relation参照先DB・MSRソース用）
 let _dbListCache = null;
 let _dbListCacheAt = 0;
+async function _scanDatabasesViaBrowse() {
+  let rootName = 'シート';
+  try {
+    const roots = await apiFetch('/outliner-roots', { skipBrowseCache: true });
+    if (Array.isArray(roots) && roots[0]?.name) rootName = String(roots[0].name);
+  } catch {}
+  const found = [];
+  const visited = new Set(['']);
+  const queue = [{ dir: '', depth: 0 }];
+  while (queue.length && visited.size <= 500) {
+    const { dir, depth } = queue.shift();
+    let res;
+    try {
+      res = await apiFetch('/browse?path=' + encodeURIComponent(dir), { skipBrowseCache: true });
+    } catch {
+      continue;
+    }
+    const items = Array.isArray(res?.items) ? res.items : (Array.isArray(res) ? res : []);
+    for (const item of items) {
+      if (!item || !item.path) continue;
+      const rel = String(item.path).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!rel) continue;
+      if (item.type === 'database') {
+        found.push({ name: item.name || rel.split('/').pop(), path: rel, relPath: rel, rootName });
+      } else if (item.type === 'folder' && depth < 8 && !visited.has(rel)) {
+        visited.add(rel);
+        queue.push({ dir: rel, depth: depth + 1 });
+      }
+    }
+  }
+  return found;
+}
 async function _getAllDatabases(force) {
   // ピッカーを開くたびに最新化する（新規作成したシートが再読込まで候補に出ない問題を防ぐ）。
   if (!force && _dbListCache && (Date.now() - _dbListCacheAt < 4000)) return _dbListCache;
   try { _dbListCache = await apiFetch('/databases', { skipBrowseCache: true }); }
-  catch { _dbListCache = _dbListCache || []; }
+  catch {
+    try { _dbListCache = await _scanDatabasesViaBrowse(); }
+    catch { _dbListCache = _dbListCache || []; }
+  }
   _dbListCacheAt = Date.now();
   return _dbListCache;
 }
@@ -1835,8 +1870,10 @@ function _openDbTreePicker(anchorBtn, dbs, input, dbPath) {
         const isCur = _dbPickerNormAbs(d.path) === curAbs;
         sheetEl.className = 'db-picker-tree-row db-picker-tree-sheet' + (isCur ? ' is-current' : '');
         sheetEl.style.paddingLeft = (6 + (depth + 1) * 14) + 'px';
+        let iconHtml = null;
+        try { iconHtml = window.MeldexFileIcons?.itemIconHtml?.({ type: 'database', path: d.path }, 13); } catch {}
         sheetEl.innerHTML = `<span class="db-picker-tw-caret"></span>`
-          + `<span class="db-picker-tw-icon">${window.MeldexFileIcons?.itemIconHtml?.({ type: 'database', path: d.path }, 13) ?? lucide('database', 13)}</span>`
+          + `<span class="db-picker-tw-icon">${iconHtml ?? lucide('database', 13)}</span>`
           + `<span class="db-picker-tw-name">${esc(d.name)}</span>`;
         sheetEl.addEventListener('click', () => selectSheet(d));
         host.appendChild(sheetEl);

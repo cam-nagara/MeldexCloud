@@ -130,9 +130,11 @@ function _startNumberValueEdit(span, val, entityPath, propName, dbPath, options 
     restoreEditedCellSelection();
     const saveRef = { ...val };
     val.value = nv;
+    if (!editedTd) span.dataset.valueSaving = '1';
     const save = async () => {
       try {
         await _apiPutValue(saveRef, { new_value: nv });
+        delete span.dataset.valueSaving;
         window.MeldexSheetCellRecovery?.clear({ entryPath: entityPath, property: propName,
           candidateIndex: saveRef.candidate_index, value: nv });
         if (failedDraft) window.MeldexSheetCellRecovery?.clear(failedDraft);
@@ -145,6 +147,7 @@ function _startNumberValueEdit(span, val, entityPath, propName, dbPath, options 
           restoreEditedCellSelection(true);
         }
       } catch (e) {
+        delete span.dataset.valueSaving;
         failedDraft = window.MeldexSheetCellRecovery?.keep({ dbPath, entryPath: entityPath, property: propName,
           candidateIndex: saveRef.candidate_index, before: old, value: nv });
         if (editedTd) window.MeldexSheetCellRecovery?.render(editedTd, entityPath, propName, valueCtx);

@@ -104,7 +104,14 @@
     let revision = Number(current?.revision);
     const entryId = String(current?.entry_id || current?.id || '');
     for (const name of names) {
-      const live = xReimportStored(current?.properties?.[name]).map(item => ({ ...item }));
+      const live = xReimportStored(current?.properties?.[name]).map((item, idx) => ({
+        ...item,
+        file: item?.file || path,
+        entry_path: item?.entry_path || path,
+        property: item?.property || name,
+        candidate_index: item?.candidate_index ?? idx,
+        ...(entryId && !item?.entry_id ? { entry_id: entryId } : {}),
+      }));
       const want = target?.[name] || [];
       const guard = () => ({
         cell_base: live.map(item => ({ value: item.value == null ? '' : String(item.value), status: String(item.status || '採用') })),
@@ -129,7 +136,16 @@
           ...(Number.isInteger(revision) && revision >= 0 ? { baseRevision: revision } : {}),
         });
         stamp(created);
-        live.push({ value: next.value, status: next.status });
+        live.push({
+          file: created?.path || created?.file || path,
+          entry_path: created?.new_path || created?.path || path,
+          property: name,
+          candidate_index: created?.candidate_index ?? index,
+          ...(created?.candidate_id ? { candidate_id: created.candidate_id } : {}),
+          ...(entryId ? { entry_id: entryId } : {}),
+          value: next.value,
+          status: next.status,
+        });
       }
     }
   }
@@ -993,7 +1009,7 @@
       let valuesRefreshSeq = 0;
       // Submitting disables the input (and can move focus to an error notice).
       // The unsaved editor still owns its contents until it succeeds/cancels.
-      const editingHere = () => !!root.querySelector('.entry-prop-inline-add')
+      const editingHere = () => !!root.querySelector('.entry-prop-inline-add, .gb-inline-error, .value-input, [data-value-saving="1"]')
         || root.contains(document.activeElement) && document.activeElement !== document.body;
       const redrawProps = () => {
         if (typeof renderEntityPropsGridInto === 'function') {

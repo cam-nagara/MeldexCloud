@@ -92,7 +92,7 @@
     const values=()=>Object.fromEntries(Object.entries(controls).map(([k,c])=>[k,c.type==='number'?Number(c.value):c.value]));
     const conditions=()=>JSON.stringify(Object.values(controls).map(c=>c.value));
     const current=()=>panel.isConnected&&canEdit()&&app.store===store&&app.path===path&&app._active!==false;
-    const cleanup=()=>{controller?.abort();controller=null;MeldexMapChrome.closePanel(panel);preview?.destroy();preview=null;prepared=null;panel.remove();if(app._worldPreview?.panel===panel)app._worldPreview=null;};
+    const cleanup=closeOptions=>{controller?.abort();controller=null;MeldexMapChrome.closePanel(panel,closeOptions);preview?.destroy();preview=null;prepared=null;panel.remove();if(app._worldPreview?.panel===panel)app._worldPreview=null;};
     const generate=app._button('世界地図をプレビュー',async()=>{
       if(pending||!current()||!Object.values(controls).every(c=>c.reportValidity()))return;
       clear();controller=new AbortController();pending=true;generate.disabled=true;status.textContent='Azgaarで地形・水系・都市と交通を生成しています…';
@@ -116,12 +116,12 @@
         const access=await MeldexEntityDetail.resolveReadOnly(path,false);if(!valid())return;if(access.readOnly){status.textContent=access.reason||'編集ロック中のため採用できません';return;}
         // Generation retains the local canvas and projection. Fit its existing
         // light view first so the new vector layers are projected only once.
-        if(app.update(d=>Object.assign(d,candidate.doc))){for(const id of candidate.previousLayers)if(app.state.mapLayerVisibility)delete app.state.mapLayerVisibility[id];app.state.mapSearch='';app.state.mapFeatureKind='';app.search.value='';app.kindFilter.value='';app._selection=new Set();app._selected=null;app._activeLayer=candidate.layers.cities.id;cleanup();app._buildSettingsRefresh();app.view.fit();app._render();app._saveViewState();}
+        if(app.update(d=>Object.assign(d,candidate.doc))){for(const id of candidate.previousLayers)if(app.state.mapLayerVisibility)delete app.state.mapLayerVisibility[id];app.state.mapSearch='';app.state.mapFeatureKind='';app.search.value='';app.kindFilter.value='';app._selection=new Set();app._selected=null;app._activeLayer=candidate.layers.cities.id;cleanup({animate:false});app._buildSettingsRefresh();app.view.fit();app._render();app._saveViewState();}
       };
       // Acceptance is final when clicked. Complete the same guarded adoption
       // while the confirmation closes instead of adding its animation delay.
       // Handle rejection immediately, then surface it after the dialog closes.
-      const start=()=>{if(!adoption)adoption=apply().then(()=>null,error=>({error}));};
+      const start=()=>{const confirmOverlay=document.getElementById('_gb-ok')?.closest('.gb-modal-overlay');if(confirmOverlay)confirmOverlay.dataset.mobileDialogCloseAnimation='off';if(!adoption)adoption=apply().then(()=>null,error=>({error}));};
       try{if((source.terrain||source.background)&&!await cfConfirm('背景・縮尺・北方向（上）を生成した世界地図へ更新します。手描き図形を保持し、以前の世界生成レイヤーは非表示にします。採用しますか？',{onAccept:start}))return;
         start();const result=await adoption;if(result?.error)throw result.error;
       }finally{
@@ -129,7 +129,7 @@
         pending=false;generate.disabled=false;adopt.disabled=!prepared;
       }
     },{disabled:true});
-    panel.append(generate,adopt,app._button('閉じる',cleanup));app._worldPreview={panel,kind:'world',destroy:cleanup};MeldexMapChrome.openPanel(panel);
+    panel.append(generate,adopt,app._button('閉じる',()=>cleanup()));app._worldPreview={panel,kind:'world',destroy:cleanup};MeldexMapChrome.openPanel(panel);
   }
   return Object.freeze({defaults,scales,presentations,parameters,adopt,prepare,show});
 });

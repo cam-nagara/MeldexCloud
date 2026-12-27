@@ -100,6 +100,10 @@ function buildToolMenuItems(toolType, component) {
           if (typeof importXlsxToOutliner === 'function') importXlsxToOutliner();
           else _showUnavailableToolMenuAction('Excelからシナリオを作成');
         } }] : []),
+        ...(!window.MeldexRuntimeAdapter?.isBrowserDataMode?.() ? [
+          { label: 'Meld Paintと同期...', action: () => window.MeldexBManga.syncPaintScenario(), disabled: !hasFile || !window.MeldPaintExchange },
+        ] : []),
+        { label: 'Meld Paintの変更を反映...', action: () => window.MeldexBManga.importPaintScenario(), disabled: !hasFile },
         { label: '旧シナリオからインポート...', action: context => showScriptNoteImportModal({ trigger: context?.trigger }) },
       ],
       export: [
@@ -108,6 +112,7 @@ function buildToolMenuItems(toolType, component) {
           if (editor?.doc && window.MeldexScriptNotePrint?.open) window.MeldexScriptNotePrint.open(editor);
           else _showUnavailableToolMenuAction('シナリオ印刷');
         }, disabled: !hasFile },
+        { label: 'Meld Paint用に書き出す...', action: () => window.MeldexBManga.exportPaintScenario(), disabled: !hasFile },
         { label: 'シナリオ形式として保存...', action: () => { if (typeof promptSaveCurrentScriptNoteAs === 'function') promptSaveCurrentScriptNoteAs(); }, disabled: !hasFile },
         { label: '画像（PNG）として保存...', action: () => { if (typeof MeldexExportImage !== 'undefined') MeldexExportImage.exportCurrentView('scriptnote'); }, disabled: !hasFile },
         { label: 'HTMLとして保存...', action: () => { if (typeof exportCurrentScriptNoteAsHtml === 'function') exportCurrentScriptNoteAsHtml(); }, disabled: !hasFile },

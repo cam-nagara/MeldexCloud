@@ -31,11 +31,12 @@ class MapAppComponent extends ToolComponent {
     const path = this._tab()?.path || this.state.mapPath;
     if (path && path !== this.path) this.ready = this.load(path);
     else if (!path && !this.store) {
+      const creating = !!(this._tab()?.state?.pendingCreate || this._tab()?.state?.mapCreating);
       this.el.replaceChildren();
-      const message = document.createElement('p'); message.textContent = this._tab()?.state?.pendingCreate ? 'マップを作成しています…' : 'マップを作成するか、フォルダツリーから開いてください。';
+      const message = document.createElement('p'); message.textContent = creating ? 'マップを作成しています…' : 'マップを作成するか、フォルダツリーから開いてください。';
       this.el.append(message);
-      if (!this._tab()?.state?.pendingCreate) {
-        this.el.append(this._button('マップを作成', () => addPanelMenuTool('map', { paneId: this.paneId })));
+      if (!creating) {
+        this.el.append(this._button('マップを作成', () => this._createNewMap()));
         this.el.append(this._button('既存のマップを開く', async () => {
           let path = '';
           if (window.MeldexRuntimeAdapter?.isBrowserDataMode?.()) {
@@ -61,6 +62,64 @@ class MapAppComponent extends ToolComponent {
     this.view?._resize();
     this._syncDetailPanel();
     if (this.paneId === GBLayout.activePane && typeof historySetScope === 'function') historySetScope(this._historyScope());
+  }
+  async _createNewMap() {
+    const paneId = this.paneId || GBLayout.activePane;
+    const paneNode = paneId ? GBLayout.findNode?.(GBLayout.root, paneId)?.node : null;
+    if (!paneNode || paneNode.meldexRole === 'subpanel-workspace' || paneNode.meldexRole === 'chat-sidebar'
+        || (typeof GBLayout.isPaneLocked === 'function' && GBLayout.isPaneLocked(paneId))) {
+      return addPanelMenuTool('map', { paneId });
+    }
+    if (typeof MeldexMapDocument === 'undefined' || !MeldexMapDocument.isAvailable()) {
+      if (typeof showStatus === 'function') showStatus('マップ初期版はデスクトップ版本体で開いてください。', true);
+      return null;
+    }
+    const title = '無題';
+    let pendingTabId = null;
+    try {
+      pendingTabId = GBTabs.addTab(paneId, title, 'map', '', { label: title, mapPath: '', mapCreating: true }, { forceNewToolTab: true });
+      if (pendingTabId && typeof GBLayout.setActivePane === 'function') GBLayout.setActivePane(paneId);
+      await new Promise(resolve => typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => setTimeout(resolve, 0)) : setTimeout(resolve, 0));
+      let parent = '';
+      try { if (typeof _homeFolderPath !== 'undefined' && _homeFolderPath) parent = _homeFolderPath; } catch (_) {}
+      if (!parent) {
+        const homeRes = await apiFetch('/home-folder').catch(() => null);
+        parent = homeRes?.path || '';
+        try { if (parent && typeof _homeFolderPath !== 'undefined') _homeFolderPath = parent; } catch (_) {}
+      }
+      if (!parent) {
+        if (pendingTabId) await GBTabs.closeTab(paneId, pendingTabId, { skipHistory: true });
+        if (typeof showStatus === 'function') showStatus('ホームフォルダが見つからないため作成できません', true);
+        return null;
+      }
+      const res = await apiPost('/outliner/add', { type: 'map', label: title, parent });
+      const node = res?.node || {}, path = node.path || '';
+      if (!path) throw new Error('created node path is empty');
+      const name = node.name || node.label || title;
+      const state = { label: name, mapPath: path };
+      const tabId = pendingTabId || GBTabs.addTab(paneId, name, 'map', path, state, { forceNewToolTab: true });
+      if (pendingTabId && typeof GBTabs.updateTab === 'function') {
+        const updated = GBTabs.updateTab(paneId, pendingTabId, { label: name, type: 'map', path, state }, { activate: true });
+        if (updated && typeof GBPaneBridge !== 'undefined' && typeof GBPaneBridge.refreshPaneAfterTabSwitch === 'function') {
+          GBPaneBridge.refreshPaneAfterTabSwitch(paneId);
+        }
+      } else if (!pendingTabId && tabId && typeof GBLayout.setActivePane === 'function') {
+        GBLayout.setActivePane(paneId);
+      }
+      const defer = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : fn => setTimeout(fn, 0);
+      defer(() => setTimeout(() => {
+        if (typeof renderHomeFolderTree === 'function') Promise.resolve().then(() => renderHomeFolderTree()).catch(() => {});
+        if (typeof loadOutliner === 'function') Promise.resolve().then(() => loadOutliner()).catch(() => {});
+        if (typeof highlightOutlinerNode === 'function') { try { highlightOutlinerNode(path); } catch (_) {} }
+      }, 0));
+      try { if (typeof addRecent === 'function') addRecent(name, path, 'map'); } catch (_) {}
+      if (typeof showStatus === 'function') showStatus('作成しました: ' + name);
+      return tabId;
+    } catch (err) {
+      if (pendingTabId) await GBTabs.closeTab(paneId, pendingTabId, { skipHistory: true });
+      if (typeof showStatus === 'function') showStatus(err.userMessage || '作成に失敗しました', true);
+      return null;
+    }
   }
   async load(path, options = {}) {
     if (!MeldexMapDocument.isAvailable()) { this.el.textContent = 'マップ初期版はデスクトップ版本体で開いてください。'; return false; }
@@ -217,23 +276,29 @@ class MapAppComponent extends ToolComponent {
     const store = this.store;
     if (!store || !this.el) return;
     if (store.dirty) {
-      const draft={doc:store.doc,etag:store.etag,time:Date.now(),key:this._draftKey(),scope:this._draftStorageScope,documentId:this._draftIdentity()};
-      (this._draftKeys ||= new Set()).add(draft.key);
-      // Avoid serializing a known-large atlas into the small synchronous store
-      // only to hit its quota. The durable transaction is still awaited by flush.
-      const atlas = store.doc.atlas;
-      const large = (store.doc.background?.data_url?.length || 0) + (atlas ?
-        Object.values(atlas.modes || {}).reduce((sum, shapes) => sum + shapes.reduce((n, shape) => n + shape.path.length, 0), 0) : 0) > 1024 * 1024;
-      let written = false;
-      if (!large) try { localStorage.setItem(draft.key, JSON.stringify(draft)); this._draftFailed = false; written = true; } catch (_) {}
-      if (!written) {
-        // Serialize writes and deletes so an older in-flight copy cannot
-        // overwrite a newer edit or reappear after a successful file save.
-        this._draftPending=(this._draftPending || Promise.resolve()).then(()=>MeldexMapDocument.drafts.put(draft.key,draft))
-          .then(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=false;try{localStorage.setItem(draft.key,JSON.stringify({indexedDB:true,time:draft.time}));}catch(_){};})
-          .catch(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=true;if(this.saveStatus)this.saveStatus.textContent+='（下書きの保全にも失敗しました。マップを書き出してください）';});
+      if (this._lastDraftDoc !== store.doc || this._lastDraftEtag !== store.etag) {
+        this._lastDraftDoc = store.doc; this._lastDraftEtag = store.etag;
+        const draft={doc:store.doc,etag:store.etag,time:Date.now(),key:this._draftKey(),scope:this._draftStorageScope,documentId:this._draftIdentity()};
+        (this._draftKeys ||= new Set()).add(draft.key);
+        // Avoid serializing a known-large atlas into the small synchronous store
+        // only to hit its quota. The durable transaction is still awaited by flush.
+        const atlas = store.doc.atlas;
+        const large = (store.doc.background?.data_url?.length || 0)
+          + (atlas ? Object.values(atlas.modes || {}).reduce((sum, shapes) => sum + shapes.reduce((n, shape) => n + shape.path.length, 0), 0)
+            + Object.values(atlas.surface || {}).reduce((sum, v) => sum + (typeof v === 'string' ? v.length : 0), 0) : 0)
+          + (store.doc.features?.length || 0) * 256 > 256 * 1024;
+        let written = false;
+        if (!large) try { localStorage.setItem(draft.key, JSON.stringify(draft)); this._draftFailed = false; written = true; } catch (_) {}
+        if (!written) {
+          // Serialize writes and deletes so an older in-flight copy cannot
+          // overwrite a newer edit or reappear after a successful file save.
+          this._draftPending=(this._draftPending || Promise.resolve()).then(()=>MeldexMapDocument.drafts.put(draft.key,draft))
+            .then(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=false;try{localStorage.setItem(draft.key,JSON.stringify({indexedDB:true,time:draft.time}));}catch(_){};})
+            .catch(()=>{if(this.store!==store||store.doc!==draft.doc||!store.dirty)return;this._draftFailed=true;if(this.saveStatus)this.saveStatus.textContent+='（下書きの保全にも失敗しました。マップを書き出してください）';});
+        }
       }
     } else {
+      this._lastDraftDoc = null; this._lastDraftEtag = null;
       const keys=[...new Set([this._draftKey(),this._recoveredKey,...(this._draftKeys || [])])].filter(key=>key&&!this._ignoredDraftKeys?.has(key));
       try { keys.forEach(key=>localStorage.removeItem(key)); } catch (_) {}
       this._draftPending=(this._draftPending || Promise.resolve()).then(()=>Promise.all(keys.map(key=>MeldexMapDocument.drafts.remove(key)))).catch(()=>{});
@@ -284,16 +349,17 @@ class MapAppComponent extends ToolComponent {
   _historyLabel(before, after) {
     const same = key => JSON.stringify(before?.[key] ?? null) === JSON.stringify(after?.[key] ?? null);
     const beforeFeatures = before?.features || [], afterFeatures = after?.features || [];
+    const beforeById = new Map(beforeFeatures.map(b => [b.id, b]));
     const name = feature => feature?.label ? '「' + String(feature.label).slice(0, 20) + '」' : '';
     if (afterFeatures.length > beforeFeatures.length) {
-      const added = afterFeatures.find(f => !beforeFeatures.some(b => b.id === f.id));
+      const added = afterFeatures.find(f => !beforeById.has(f.id));
       return 'マップ: ' + (({ pin: '地点', route: '経路', region: '領域', label: '地名' })[added?.kind] || '地点・図形') + 'を追加';
     }
     if (afterFeatures.length < beforeFeatures.length) return 'マップ: 地点・図形を削除';
     if (!same('features')) {
-      const changed = afterFeatures.filter(f => JSON.stringify(f) !== JSON.stringify(beforeFeatures.find(b => b.id === f.id)));
+      const changed = afterFeatures.filter(f => JSON.stringify(f) !== JSON.stringify(beforeById.get(f.id)));
       if (changed.length > 1) return 'マップ: ' + changed.length + '件の地点・図形を変更';
-      const previous = beforeFeatures.find(b => b.id === changed[0]?.id);
+      const previous = beforeById.get(changed[0]?.id);
       if (changed[0] && previous && JSON.stringify(changed[0].points) !== JSON.stringify(previous.points)) return 'マップ: ' + name(changed[0]) + '位置を変更';
       return 'マップ: ' + name(changed[0]) + '内容を変更';
     }
@@ -354,8 +420,7 @@ class MapAppComponent extends ToolComponent {
     this._selection = new Set(ids.filter(id => this.store.doc.features.some(f => f.id === id)));
     this._selected = active && this._selection.has(active) ? active : [...this._selection].at(-1) || null;
     this._inspectorShown = !!this._selected;
-    this.view.selectedIds = new Set(this._selection); this.view.selectedId = this._selected; this.view._features(); this._renderPlaces(); this._renderInspector();
-    MeldexMapChrome.details(this, this._selected ? 'map-selection' : 'map-settings');
+    this.view.selectedIds = new Set(this._selection); this.view.selectedId = this._selected; this.view._features(); this._renderPlaces(); this._renderInspector(this._selected ? 'map-selection' : 'map-settings');
   }
   _editName(id) {
     this._select(id); if (!id || !this._editGuard(id)()) return;
@@ -398,8 +463,14 @@ class MapAppComponent extends ToolComponent {
   _editFeature(mutator) {
     const id = this._selected, layer = this.store.doc.layers.find(l => l.id === this.store.doc.features.find(f => f.id === id)?.layer_id);
     if (!layer || layer.locked) { this._message('編集ロック中のレイヤーは変更できません'); return; }
+    const active = document.activeElement;
+    const keepInspector = !!(active && this.inspector?.contains(active) && ['名前', '説明'].includes(active.getAttribute('aria-label')));
     this.update(doc => { const feature = doc.features.find(f => f.id === id); if (feature) mutator(feature); });
-    this._inputDirty = false; this._render();
+    this._inputDirty = false;
+    if (!keepInspector) { this._render(); return; }
+    const origRenderInspector = this._renderInspector;
+    this._renderInspector = () => MeldexMapChrome.details(this, this._selected ? 'map-selection' : 'map-settings');
+    try { this._render(); } finally { this._renderInspector = origRenderInspector; }
   }
   _setTool(tool) {
     if(this.store.doc.atlas&&(!this.store.doc.atlas.surface||this.store.doc.atlas.locked)&&['land','sea'].includes(tool)){this._message('Azgaarの地形は「世界地図を生成」で更新してください。地点・図形は通常どおり編集できます。');return;}
@@ -447,7 +518,7 @@ class MapAppComponent extends ToolComponent {
     const toolbar = document.createElement('div'); toolbar.className = 'gb-map-toolbar'; this.el.appendChild(toolbar);
     this.browseButton = this._button('閲覧モード', () => this._toggleBrowseMode()); this.browseButton.setAttribute('aria-pressed', String(!!this.state.mapBrowseMode)); toolbar.appendChild(this.browseButton);
     this.breadcrumbs = document.createElement('nav'); this.breadcrumbs.setAttribute('aria-label', '親子地図'); toolbar.appendChild(this.breadcrumbs);
-    toolbar.append(this._button('新規', () => addPanelMenuTool('map', { paneId: this.paneId })), this._button('保存', () => this.flush(), { disabled: this.readOnly }),
+    toolbar.append(this._button('新規', () => this._createNewMap()), this._button('保存', () => this.flush(), { disabled: this.readOnly }),
       this._button('再読込', () => this.reload()), this._button('マップを書き出す', () => this.exportDocument()),
       this._button('データ入出力', () => MeldexMapControls.interchange(this)));
     this.undoButton = this._button('元に戻す', () => this.restore('undo')); this.undoButton.setAttribute('data-undo-button', '');
@@ -599,16 +670,23 @@ class MapAppComponent extends ToolComponent {
     this._select(feature.id); this.view?.focus?.(feature);
     return true;
   }
-  _renderInspector() {
+  _renderInspector(tab = null) {
     MeldexMapControls.inspector(this);
     this.inspector.hidden = false;
-    MeldexMapChrome.details(this);
+    MeldexMapChrome.details(this, tab);
   }
   _syncDetailPanel() {
     const path = this.path || this._tab()?.path || this.state.mapPath;
     if (this._skipDetailSync || !this._isDetailOwner()) return;
     // 作成途中（まだファイルが無い）の時は、前に開いたファイルのプロパティを出し続けない。
     if (!path) { window.GBOptionTargetContext?.clear?.('map-new'); return; }
+    const settings = document.getElementById('detail-tab-map-settings'), selection = document.getElementById('detail-tab-map-selection');
+    if (settings?.firstElementChild === this.optionsRoot && selection?.firstElementChild === this.inspector && !document.querySelector('.detail-tab-map[hidden]')) {
+      window.GBOptionTargetContext?.set?.({ path, kind: 'map' }, 'map-open');
+      const keep = typeof _currentDetailTab === 'string' && ['map-settings', 'map-selection'].includes(_currentDetailTab) ? _currentDetailTab : null;
+      MeldexMapChrome.details(this, keep);
+      return Promise.resolve(true);
+    }
     if (typeof _syncDetailPanel === 'function') return Promise.resolve(_syncDetailPanel(this.state.label || 'マップ', path, 'map')).then(() => MeldexMapChrome.details(this));
     window.GBOptionTargetContext?.set({ path, kind: 'map', fileType: 'map' }, 'map-open');
   }

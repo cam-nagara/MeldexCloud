@@ -361,10 +361,10 @@
     // 旧形式シートで添付フォルダが行として現れないよう、シート側へ名前を控える。
     // 失敗しても添付そのものは成立するので、保存を止めない。
     try {
-      if (typeof apiPost === 'function') {
-        await apiPost('/db-metadata?path=' + encodeURIComponent(target.sheetPath), {
+      if (typeof apiPut === 'function') {
+        await apiPut('/db-metadata?path=' + encodeURIComponent(target.sheetPath), {
           attachment_folder: target.folderName,
-        });
+        }, { silentError: true });
       }
     } catch (error) {
       console.warn('[sheet-attachment] 添付フォルダ名を控えられませんでした', error);

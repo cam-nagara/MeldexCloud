@@ -50,7 +50,14 @@ async function embedDbTemplateEntityLayoutImages(template, selectedCellIds) {
   for (const item of listDbTemplateEntityLayoutUploadImages(template)) {
     if (!selected.has(item.cellId)) continue;
     try {
-      const url = (typeof fileRawUrl === 'function' && item.path) ? fileRawUrl(item.path) : (item.cell.image.url || '');
+      const rawPath = item.path ? String(item.path) : '';
+      const url = rawPath
+        ? (typeof fileRawUrl === 'function'
+          ? fileRawUrl(rawPath)
+          : (/^(?:https?:|data:|blob:|\/api\/)/i.test(rawPath)
+            ? rawPath
+            : (globalThis.MeldexResourceUrl?.fileRaw?.(rawPath) || ('/api/file-raw?path=' + encodeURIComponent(rawPath)))))
+        : (item.cell.image.url || '');
       if (!url) { result.skipped += 1; continue; }
       const res = await fetch(url);
       if (!res.ok) throw new Error('HTTP ' + res.status);

@@ -388,6 +388,7 @@ const MeldexExportSave = (() => {
       defaultextension: extension,
       filetypes: options.filetypes || [['すべてのファイル', '*.*']],
       content: options.bom ? '\uFEFF' + String(content || '') : String(content || ''),
+      ...(options.paintTicket ? { paint_ticket: options.paintTicket } : {}),
       register_publish_path: !!options.registerPublishPath,
       ...(options.publishContext ? { publish_context: options.publishContext } : {}),
       ...(options.operationId ? { operation_id: String(options.operationId) } : {}),
@@ -706,6 +707,7 @@ const MeldexExportSave = (() => {
 
   return {
     isBrowserDataContext: _isBrowserDataContext,
+    usesNativeSaveDialog: () => !_isBrowserDataContext() && !_isStandaloneContext(),
     savePublicationToPath,
     sanitizeTitle,
     guessNameFromPath,
