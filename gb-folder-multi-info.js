@@ -222,9 +222,19 @@
     host.appendChild(panel);
   }
 
-  async function loadMetadata(item) {
+  const renderControllers = new WeakMap();
+
+  function cancel(host) {
+    if (!host) return;
+    renderTokens.set(host, (renderTokens.get(host) || 0) + 1);
+    renderControllers.get(host)?.abort();
+    renderControllers.delete(host);
+  }
+
+  async function loadMetadata(item, signal) {
     try {
-      const fetched = await apiFetch('/file-meta?path=' + encodeURIComponent(item.path), { silentError: true });
+      const fetched = await apiFetch('/file-meta?path=' + encodeURIComponent(item.path),
+        signal ? { silentError: true, signal } : { silentError: true });
       return { meta: { ...item, ...(fetched || {}) }, error: null };
     } catch (error) {
       return { meta: { ...item }, error };
@@ -234,11 +244,31 @@
   async function renderInto(host, items, options = {}) {
     const targets = (Array.isArray(items) ? items : []).filter(item => item?.path && (options.includeFolders || item.type !== 'folder'));
     if (!host || targets.length < 2) return false;
+    renderControllers.get(host)?.abort();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    if (controller) renderControllers.set(host, controller);
     const token = (renderTokens.get(host) || 0) + 1;
     renderTokens.set(host, token);
     host.innerHTML = '<div class="folder-multi-info-loading">共通情報を読み込んでいます...</div>';
-    const results = await Promise.all(targets.map(loadMetadata));
-    if (token !== renderTokens.get(host) || options.isCurrent?.() === false || !host.isConnected) return false;
+    const isActive = () => token === renderTokens.get(host) && options.isCurrent?.() !== false && host.isConnected;
+    const results = new Array(targets.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(2, targets.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (nextIndex < targets.length) {
+        if (!isActive()) {
+          controller?.abort();
+          return;
+        }
+        const index = nextIndex++;
+        results[index] = await loadMetadata(targets[index], controller?.signal);
+      }
+    }));
+    if (controller && renderControllers.get(host) === controller) renderControllers.delete(host);
+    if (!isActive()) {
+      controller?.abort();
+      return false;
+    }
     renderContent(
       host,
       targets,
@@ -260,5 +290,5 @@
     return renderInto(host, targets, options);
   }
 
-  window.MeldexFolderMultiInfo = { render, renderInto, commonRows };
+  window.MeldexFolderMultiInfo = { render, renderInto, commonRows, cancel };
 })();

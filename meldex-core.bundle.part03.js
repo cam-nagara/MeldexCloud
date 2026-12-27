@@ -1,3 +1,60 @@
+      ? manager.getDefaultThemeId()
+      : (localStorage.getItem('meldex-default-theme-id') || localStorage.getItem('editor-theme-name') || '');
+    manager.applyDefaultTheme(themeId, { silent: true, preserveStoredThemeUi: true, skipHistory: true });
+  } catch (error) {
+    try { console.warn('テーマを復元できませんでした', error); } catch {}
+  }
+}
+
+// 既定テーマと保存値の復元は gb-theme-manager が DOMContentLoaded で
+// 一度だけ行う。ここで同じテーマを重ねると全パネルの配色・配置が二度走る。
+document.addEventListener('DOMContentLoaded', () => {
+  if (window.parent !== window) inheritParentTheme();
+  // アイコン置換
+  replaceIcons();
+});
+
+
+/* === meldex-core.part02.js === */
+/* meldex-core.part02.js */
+function closeColHeaderMenu() {
+  document.querySelectorAll('.gb-context-menu').forEach(el => el.remove());
+}
+
+function _normalizeCoreAnnotationOpacity(value, fallback = 1) {
+  const opacity = Number(value);
+  if (!Number.isFinite(opacity)) return fallback;
+  return Math.max(0, Math.min(1, opacity));
+}
+
+function _coreAnnotationDistanceToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  if (!dx && !dy) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function _coreAnnotationElementHit(el, x, y, tolerance = 10) {
+  try {
+    const point = new DOMPoint(x, y);
+    if (typeof el.isPointInStroke === 'function' && el.isPointInStroke(point)) return true;
+    if (typeof el.isPointInFill === 'function' && el.isPointInFill(point)) return true;
+  } catch {}
+  if (el?.tagName?.toLowerCase?.() === 'rect') {
+    const rx = Number(el.getAttribute('x')) || 0;
+    const ry = Number(el.getAttribute('y')) || 0;
+    const rw = Number(el.getAttribute('width')) || 0;
+    const rh = Number(el.getAttribute('height')) || 0;
+    return x >= rx - tolerance && x <= rx + rw + tolerance && y >= ry - tolerance && y <= ry + rh + tolerance;
+  }
+  if (typeof el.getTotalLength === 'function' && typeof el.getPointAtLength === 'function') {
+    try {
+      const total = el.getTotalLength();
+      const step = Math.max(4, total / 80);
+      for (let pos = 0; pos <= total; pos += step) {
+        const a = el.getPointAtLength(pos);
+        const b = el.getPointAtLength(Math.min(total, pos + step));
         if (_coreAnnotationDistanceToSegment(x, y, a.x, a.y, b.x, b.y) <= tolerance) return true;
       }
     } catch {}
@@ -841,59 +898,3 @@ function initIframeMarkup(scrollContainer, options = {}) {
     header.appendChild(actions);
     note.tabIndex = -1;
     note.setAttribute('aria-haspopup', 'menu');
-    note.appendChild(header);
-
-    let saveTimer = null;
-    let editor = null;
-    // Blur and a tail drag can flush the same draft. A rejected draft must remain retryable.
-    let submitted = options.localSurface ? JSON.stringify(data) : null;
-    let confirmed = submitted;
-    let submissionId = 0, confirmedId = 0;
-    const tailState = value => JSON.stringify([value.tail, value.tailX, value.tailY]);
-    const persist = () => {
-      const next = _notePayload(data, editor, note);
-      Object.assign(data, next);
-      if ((boardMode || options.localSurface) && String(item.id || '').startsWith('pending-note-')) {
-        item._pendingData = next;
-        return;
-      }
-      if (options.localSurface && item.id && typeof apiPut === 'function') {
-        const snapshot = JSON.stringify(next);
-        if (snapshot === submitted) return;
-        submitted = snapshot;
-        const id = ++submissionId;
-        _updateBoardAnnotation(item.id, { data: next }, () => {
-          if (id > confirmedId) { confirmedId = id; confirmed = snapshot; }
-        }, () => {
-          if (id !== submissionId) return;
-          submitted = null;
-          // Roll back only this gesture. Keep later edits, including a drag in progress,
-          // and redraw without calling persist again or adding an undo entry.
-          if (!note.isConnected || note._annTailCtx?.data !== data) return;
-          const saved = JSON.parse(confirmed);
-          const current = tailState(data);
-          if (current === tailState(saved) || current !== tailState(JSON.parse(snapshot))) return;
-          if (saved.tail) AnnotationStickyTail.setTail(note, saved.tail, () => {});
-          else AnnotationStickyTail.removeTail(note, () => {});
-          for (const key of ['tailX', 'tailY']) {
-            if (Object.prototype.hasOwnProperty.call(saved, key)) data[key] = saved[key];
-          }
-        });
-        return;
-      }
-      if (_updateBoardAnnotation(item.id, { data: next })) return;
-      _postToParent({ type: 'ann-update-note', annId: item.id, data: next });
-    };
-    const flushNoteSave = () => {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-      pendingNoteSaves.delete(flushNoteSave);
-      persist();
-    };
-    const scheduleSave = () => {
-      clearTimeout(saveTimer);
-      pendingNoteSaves.add(flushNoteSave);
-      saveTimer = setTimeout(flushNoteSave, 400);
-    };
-    editor = _createNoteEditor(data, scheduleSave, item.id);
-    note.appendChild(editor);

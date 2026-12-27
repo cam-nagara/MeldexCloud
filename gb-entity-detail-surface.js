@@ -60,6 +60,80 @@
     return '';
   }
 
+  // Xからの再インポートは、本体（デスクトップ版）のサーバーが X を読み取って保存する（/x-bookmarks/reimport）。
+  // Cloud（ブラウザからDropboxへ直接保存する版）にはその読み取り口が無く、押しても必ず失敗するのでボタンを出さない。
+  function xReimportAvailable() {
+    return typeof window.reimportXBookmarkPost === 'function'
+      && window.MeldexRuntimeAdapter?.isBrowserDataMode?.() !== true;
+  }
+
+  // 再インポートの取り消し・やり直し用に、回答の値（列ごとの候補）を保存先の並び順で控える。
+  function xReimportCandidate(item) {
+    return { value: item?.value == null ? '' : String(item.value), status: String(item?.status || '採用'),
+      note: String(item?.note || ''), rich_html: String(item?.rich_html || ''),
+      link: item?.link && typeof item.link === 'object' ? { ...item.link } : null };
+  }
+
+  function xReimportStored(values) {
+    return (Array.isArray(values) ? values : []).filter(item => item && typeof item === 'object')
+      .map((item, order) => ({ item, order }))
+      .sort((a, b) => (Number(a.item.candidate_index ?? a.order) - Number(b.item.candidate_index ?? b.order)) || (a.order - b.order))
+      .map(row => row.item);
+  }
+
+  function xReimportSnapshot(data) {
+    const snapshot = {};
+    for (const [name, values] of Object.entries(data?.properties || {})) {
+      snapshot[name] = xReimportStored(values).map(xReimportCandidate);
+    }
+    return snapshot;
+  }
+
+  // 取り消しで戻すのは、利用者が編集できる列だけ。取り込み列（property_types の source 付き。ポスト本文・投稿者など）は
+  // 画面でも保存の入口（/value）でも編集を受け付けないので手直しが存在せず、書き戻そうとすると403で取り消し全体が失敗する。
+  function xReimportChangedProps(before, after, propertyTypes) {
+    return [...new Set([...Object.keys(before || {}), ...Object.keys(after || {})])]
+      .filter(name => !propertyTypes?.[name]?.source)
+      .filter(name => JSON.stringify(before?.[name] || []) !== JSON.stringify(after?.[name] || []));
+  }
+
+  // 控えた内容へ、変わった列だけを書き戻す。書き込みは回答の値の編集と同じ入口（_apiPutValue / _apiPostValue）を通す。
+  // 保存先をいま読み直した版と、その時のセルの中身を添えるので、画面が覚えている古い版で拒否されない。
+  async function applyXReimportSnapshot(path, names, target) {
+    const current = await apiFetch('/entity?path=' + encodeURIComponent(path), { cache: 'no-store', skipBrowseCache: true });
+    let revision = Number(current?.revision);
+    const entryId = String(current?.entry_id || current?.id || '');
+    for (const name of names) {
+      const live = xReimportStored(current?.properties?.[name]).map(item => ({ ...item }));
+      const want = target?.[name] || [];
+      const guard = () => ({
+        cell_base: live.map(item => ({ value: item.value == null ? '' : String(item.value), status: String(item.status || '採用') })),
+        ...(Number.isInteger(revision) && revision >= 0 ? { baseRevision: revision, __revisionFromRead: true } : {}),
+      });
+      const stamp = result => { if (result?.revision != null) revision = Number(result.revision); };
+      for (let index = 0; index < Math.min(live.length, want.length); index += 1) {
+        const next = want[index];
+        if (JSON.stringify(xReimportCandidate(live[index])) === JSON.stringify(next)) continue;
+        stamp(await _apiPutValue(live[index], { new_value: next.value, new_rich_html: next.rich_html,
+          new_status: next.status, new_note: next.note, new_link: next.link, ...guard() }));
+        live[index].value = next.value; live[index].status = next.status;
+      }
+      for (let index = live.length - 1; index >= want.length; index -= 1) {
+        stamp(await _apiPutValue(live[index], { _delete: true, ...guard() }));
+        live.pop();
+      }
+      for (let index = live.length; index < want.length; index += 1) {
+        const next = want[index];
+        const created = await _apiPostValue(path, name, next.value, next.status, next.note, next.rich_html || undefined, {
+          ...(entryId ? { entry_id: entryId } : {}), ...(next.link ? { link: next.link } : {}),
+          ...(Number.isInteger(revision) && revision >= 0 ? { baseRevision: revision } : {}),
+        });
+        stamp(created);
+        live.push({ value: next.value, status: next.status });
+      }
+    }
+  }
+
   function firstPropertyValue(data, name) {
     const values = data?.properties?.[name];
     for (const item of Array.isArray(values) ? values : []) {
@@ -329,7 +403,8 @@
     if (!root || !options.path) {
       return { ready: Promise.resolve(false), flush: async () => false, dispose: async () => false };
     }
-    const previousDispose = root._meldexEntityDetailController?.dispose?.();
+    const previous = root._meldexEntityDetailController || null;
+    const previousDispose = previous?.dispose?.();
     const id = 'entity-detail-' + (++instanceSeq);
     const state = {
       id,
@@ -395,6 +470,8 @@
 
     async function dispose() {
       if (state.disposed) return true;
+      // 片付けの時に保存待ちの入力があったか（次に同じトピックを描く側が、古い内容で描かないための印）。
+      if (state.dirty || state.saving || state.timer) controller.savedWhileClosing = true;
       if (!await flush().catch(() => false)) return false;
       if (await root.querySelector('.meldex-entity-attachments-section')?._linkedFiles?.dispose?.() === false) return false;
       state.disposed = true;
@@ -747,12 +824,31 @@
       // 2026-08-04）。列一覧内の文字選択に応じたコピーポップアップ（gb-entity-props-selection.js）
       // に置き換わったため、専用ボタンは不要になった。
       const postId = xPostId(data);
-      if (postId && typeof window.reimportXBookmarkPost === 'function') {
+      if (postId && xReimportAvailable()) {
         actions.appendChild(button('Xからこのポストを再インポート', 'refreshCw', async () => {
           try {
             await flush();
-            await window.reimportXBookmarkPost(postId);
-            const refreshed = await apiFetch('/entity?path=' + encodeURIComponent(state.path), { silentError: true });
+            const entityPath = state.path;
+            const entityUrl = '/entity?path=' + encodeURIComponent(entityPath);
+            // 再インポートは利用者の手直しを上書きする。取り消せるよう、上書き前の値を保存先から控える。
+            const before = xReimportSnapshot(await apiFetch(entityUrl, { silentError: true, cache: 'no-store', skipBrowseCache: true }));
+            const imported = await window.reimportXBookmarkPost(postId);
+            const refreshed = await apiFetch(entityUrl, { silentError: true });
+            const after = xReimportSnapshot(refreshed);
+            const changed = imported ? xReimportChangedProps(before, after, meta?.property_types || options.propTypes) : [];
+            if (changed.length && typeof historyPush === 'function') {
+              // 履歴の入り先は、同じ画面での回答の値の編集（_dbUndoValue）と同じ範囲にそろえる。
+              const owner = typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope;
+              const sheetPath = (typeof _dbPathFromEntityPath === 'function' ? _dbPathFromEntityPath(entityPath) : '') || parent;
+              const scope = typeof options.historyScope === 'function' || typeof owner === 'string' ? owner
+                : (typeof _dbScope === 'function' ? _dbScope(sheetPath) : '');
+              const restore = async target => {
+                await applyXReimportSnapshot(entityPath, changed, target);
+                if (typeof owner === 'string') await refreshValueHistory(owner, entryId, entityPath);
+                else if (!state.disposed && root.isConnected && state.path === entityPath) await rerender();
+              };
+              historyPush('Xから再インポート: ' + entityName(refreshed, entityPath), () => restore(before), () => restore(after), scope);
+            }
             if (!state.disposed) {
               state.data = refreshed;
               options.data = refreshed;
@@ -1117,7 +1213,10 @@
         state.changeSeq += 1;
         clearTimeout(state.timer);
         state.timer = setTimeout(() => {
-          save().catch(() => {
+          save().then(saved => {
+            // 保存されなかった（版の食い違いなど）時も黙らない。入力は画面に残っている。
+            if (saved === false && !state.disposed && typeof showStatus === 'function') showStatus('トピック本文を保存できませんでした。入力は画面に残っています', true);
+          }).catch(() => {
             if (typeof showStatus === 'function') showStatus('トピック本文の自動保存に失敗しました', true);
           });
         }, 2000);
@@ -1126,6 +1225,7 @@
         if (editor.contains(event.relatedTarget)) return;
         flush().then(saved => {
           if (saved && typeof showStatus === 'function') showStatus('トピック本文を保存しました', false, { passiveSave: true });
+          else if (saved === false && state.dirty && !state.disposed && typeof showStatus === 'function') showStatus('トピック本文を保存できませんでした。入力は画面に残っています', true);
         }).catch(() => {
           if (typeof showStatus === 'function') showStatus('トピック本文の保存に失敗しました', true);
         });
@@ -1156,6 +1256,8 @@
     }
     const controller = {
       get editor() { return state.editor; },
+      get path() { return state.path; },
+      get revision() { return state.data?.revision; },
       valueHistoryTarget() { return { path: state.path, entryId: state.valueHistoryEntryId || '', connected: root.isConnected && !state.disposed,
         scope: typeof options.historyScope === 'function' ? options.historyScope() : options.historyScope }; },
       attachmentHistoryTarget() { return { path: state.path, connected: root.isConnected && !state.disposed,
@@ -1170,8 +1272,20 @@
       refreshTitleHistory: () => state.refreshTitleHistory?.() || false,
       flush, dispose, rerender, refreshValueProperty: (property, snapshot) => state.refreshValueProperty?.(property, snapshot) || false, ready: null,
     };
-    controller.ready = Promise.resolve(previousDispose).catch(() => false).then(saved => {
-      if (saved === false) return false;
+    controller.ready = Promise.resolve(previousDispose).catch(() => false).then(async saved => {
+      if (saved === false) {
+        // 前の画面の未保存の入力を保存できない。画面を置き換えると入力が消えるので、置き換えずに知らせる。
+        if (typeof showStatus === 'function') showStatus('トピックの未保存の変更を保存できないため、再読み込みを見送りました', true);
+        return false;
+      }
+      // 同じトピックを描き直す時、渡された内容は「前の画面の入力を保存する前」に読んだものかもしれない
+      // （読み直し: 読む → 前の画面を片付けて保存 → 描く）。古い内容と古い版の番号で描くと、画面から
+      // 直前の入力が消え、その後に打った文字は版の番号が合わず保存されなかった。保存が挟まった時は読み直す。
+      const previousRevision = Number(previous?.revision);
+      if (previous && previous.path === state.path && state.data
+          && (previous.savedWhileClosing || (Number.isFinite(previousRevision) && previousRevision > Number(state.data.revision || 0)))) {
+        state.data = await apiFetch('/entity?path=' + encodeURIComponent(state.path), { skipBrowseCache: true });
+      }
       root._meldexEntityDetailController = controller;
       return render();
     }).catch(error => {
@@ -1237,4 +1351,5 @@
   // 直接エントリを描画するCloudモバイル経路も、同じ閲覧専用・編集ロック判定を
   // 再利用できるよう公開する。判定の二重実装を作らない。
   window.MeldexEntityDetail = { mount, resolveReadOnly, refreshViewConfigHistory, refreshAttachmentsHistory, sameSheetPath, openParentInMain };
+  window.MeldexEntityDetail.xReimport = { available: xReimportAvailable, snapshot: xReimportSnapshot, changedProps: xReimportChangedProps, apply: applyXReimportSnapshot };
 })();

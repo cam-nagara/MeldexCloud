@@ -240,6 +240,49 @@
     return uploaded > 0;
   }
 
+  // 入力欄の直下に文字だけが置かれた状態を、1行の要素へ包む。空の入力欄（送信直後など）へ打ち始めると、
+  // ブラウザは行の要素を作らずに文字だけを置く。そのままだと行の位置を数えられず、Shift+Enter の改行が文頭へ入って
+  // 続きの文字が前の行の手前へ入る。また、後ろに行の要素が続くと、直下の文字が本文から落ちる。
+  // 日本語入力の変換中は触らない（変換が途切れる）。確定した時に包む。
+  function _wrapLooseRichInputText(editor) {
+    if (!editor || _richInputComposing || _updatingFromPlain || _updatingFromRich) return false;
+    const isLine = node => node.nodeType === Node.ELEMENT_NODE && /^(DIV|P|H[1-6]|UL|OL|BLOCKQUOTE|PRE)$/.test(node.nodeName);
+    const nodes = Array.from(editor.childNodes);
+    if (!nodes.some(node => node.nodeType === Node.TEXT_NODE && node.textContent.length > 0)) return false;
+    const selection = window.getSelection();
+    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+    const inside = range && editor.contains(range.startContainer) && editor.contains(range.endContainer);
+    const points = inside ? [[range.startContainer, range.startOffset], [range.endContainer, range.endOffset]] : null;
+    // 入力欄そのものを指す位置（子の番号）は、包んだ後に番号がずれる。指していた子で覚えておく。
+    const anchors = points?.map(([node, offset]) => node === editor ? { child: nodes[offset] || null, last: nodes[offset - 1] || null } : null);
+    let line = null, wrapped = false;
+    for (const node of nodes) {
+      if (isLine(node)) { line = null; continue; }
+      if (!line) {
+        line = document.createElement('div');
+        line.className = 'chat-rich-input-line';
+        editor.insertBefore(line, node);
+      }
+      line.appendChild(node);
+      wrapped = true;
+    }
+    if (wrapped && points) {
+      const resolve = ([node, offset], anchor) => {
+        if (!anchor) return [node, offset];
+        if (anchor.child?.parentNode) return anchor.child.parentNode === editor
+          ? [editor, Array.prototype.indexOf.call(editor.childNodes, anchor.child)]
+          : [anchor.child.parentNode, Array.prototype.indexOf.call(anchor.child.parentNode.childNodes, anchor.child)];
+        const last = anchor.last?.parentNode;
+        return last && last !== editor ? [last, last.childNodes.length] : [editor, editor.childNodes.length];
+      };
+      try {
+        const start = resolve(points[0], anchors[0]), end = resolve(points[1], anchors[1]);
+        selection.setBaseAndExtent(start[0], start[1], end[0], end[1]);
+      } catch {}
+    }
+    return wrapped;
+  }
+
   function _bindRichInput(editor, input) {
     if (!editor || !input || editor.dataset.chatRichBound === '1') return;
     editor.dataset.chatRichBound = '1';
@@ -259,6 +302,7 @@
     });
     editor.addEventListener('input', () => {
       _richVerticalColumn = null;
+      _wrapLooseRichInputText(editor);
       _syncPlainFromRich();
       if (_composerTypingGroup) {
         const range = _richSelectionSourceRange(editor, true, String(input.value || ''));
@@ -291,7 +335,7 @@
       }
     });
     editor.addEventListener('compositionstart', () => { _composerTypingGroup = null; _richInputComposing = true; });
-    editor.addEventListener('compositionend', () => { _richInputComposing = false; _composerTypingGroup = null; });
+    editor.addEventListener('compositionend', () => { _richInputComposing = false; _composerTypingGroup = null; _wrapLooseRichInputText(editor); });
     editor.addEventListener('blur', () => { _composerTypingGroup = null; });
     editor.addEventListener('pointerdown', (event) => {
       _composerTypingGroup = null;

@@ -139,7 +139,7 @@ function _sn2FindRestoreTarget(editor, focusState) {
 // 変わった行が残っていればその行、消えた行なら復元後の同じ位置（無ければ直前）の行を返す。
 function _sn2ChangedRowFocus(beforeRows, afterRows) {
   const key = row => {
-    try { return JSON.stringify([row?.id, row?.text, row?.role, row?.character, row?.status, row?.typeRef, row?.characterRef, row?.columns]); }
+    try { return JSON.stringify([row?.id, row?.text, row?.role, row?.character, row?.status, row?.typeRef, row?.characterRef, row?.columns, row?.textStyles]); }
     catch { return String(row?.id || ''); }
   };
   const before = Array.isArray(beforeRows) ? beforeRows : [];
@@ -286,15 +286,18 @@ function _sn2RowsOnlyRestoreData(editor, target, current) {
   return { rows };
 }
 
-function _sn2RecordHistoryTransition(editor, label) {
+function _sn2RecordHistoryTransition(editor, label, rowsetChange) {
   editor._syncAllFromDom();
   const snap = _sn2TakeHistorySnapshot(editor);
-  if (_sn2SameHistorySnapshot(editor._lastPushedSnap, snap)) return;
+  if (!rowsetChange && _sn2SameHistorySnapshot(editor._lastPushedSnap, snap)) return;
   const previous = editor._lastPushedSnap;
   editor._lastPushedSnap = snap;
   const scope = editor._historyScope();
   if (previous && typeof historyPush === 'function') {
-    historyPush(label, () => editor._applySnapshot(previous), () => editor._applySnapshot(snap), scope);
+    // 行セットの編集中の値は文書に未保存でも、テンプレート適用と一緒に戻す。
+    historyPush(label,
+      () => editor._applySnapshot(previous, rowsetChange?.before, rowsetChange?.selected),
+      () => editor._applySnapshot(snap, rowsetChange?.after), scope);
   }
 }
 
@@ -319,7 +322,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     return 'scriptnote:' + this._historyScopeId;
   },
 
-  _pushUndo(label = '') {
+  _pushUndo(label = '', rowsetChange) {
     if (this._pushUndoSuppressed) return;
     if (this._undoTimer) {
       clearTimeout(this._undoTimer);
@@ -334,7 +337,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     queueMicrotask(() => {
       if (this.doc !== document || this._historyScopeId !== scopeId
           || this._pushUndoSuppressed || this._readOnly || this._imeComposing) return;
-      try { _sn2RecordHistoryTransition(this, label); }
+      try { _sn2RecordHistoryTransition(this, label, rowsetChange); }
       catch (error) { if (typeof showStatus === 'function') showStatus('履歴の記録に失敗しました: ' + (error?.message || error), true); }
     });
   },
@@ -354,8 +357,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (typeof historyRedo === 'function') return historyRedo(scope);
   },
 
-  _applySnapshot(snap) {
+  _applySnapshot(snap, rowset, selectedPreset) {
     if (!this.doc || !this.host || this._readOnly || this._imeComposing) return false;
+    if (rowset) this._restoreTemplateRowset(rowset, selectedPreset);
     const focusState = _sn2CaptureSnapshotFocus(this);
     const rowsBefore = this.doc.rows;
     this._pushUndoSuppressed = true;

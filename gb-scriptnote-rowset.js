@@ -43,27 +43,27 @@ function _snRowsetConfirmDelete(message) {
   return Promise.resolve(false);
 }
 
-function _snRowsetCaptureStorageHistory() {
+function _snRowsetCaptureStorageHistory(key) {
   if (typeof captureLocalStorageSettings !== 'function') return null;
   if (typeof isLocalStorageSettingsHistorySuppressed === 'function'
     && isLocalStorageSettingsHistorySuppressed()) return null;
-  return captureLocalStorageSettings([SN2_ROWSET_PRESETS_STORAGE_KEY]);
+  return captureLocalStorageSettings([key]);
 }
 
-function _snRowsetRefreshAfterHistory() {
+function _snRowsetRefreshAfterHistory(key) {
   if (typeof forEachComponent !== 'function') return;
   forEachComponent(component => {
-    if (!component?._editor || component._editor._detailActiveTab !== 'rowset') return;
+    if (component?._editor?._detailActiveTab !== 'rowset' || component._editor._rowsetStorageKey() !== key) return;
     if (typeof component._syncDetailPanel === 'function') component._syncDetailPanel();
   });
 }
 
-function _snRowsetPushStorageHistory(label, beforeSnapshot, detail) {
+function _snRowsetPushStorageHistory(key, label, beforeSnapshot, detail) {
   if (!beforeSnapshot || typeof historyPush !== 'function'
     || typeof captureLocalStorageSettings !== 'function'
     || typeof restoreLocalStorageSettings !== 'function'
     || typeof _normalizeLocalStorageSettingsSnapshots !== 'function') return false;
-  const afterSnapshot = captureLocalStorageSettings([SN2_ROWSET_PRESETS_STORAGE_KEY]);
+  const afterSnapshot = captureLocalStorageSettings([key]);
   const snapshots = _normalizeLocalStorageSettingsSnapshots(beforeSnapshot, afterSnapshot);
   let beforeKey = '';
   let afterKey = '';
@@ -74,8 +74,8 @@ function _snRowsetPushStorageHistory(label, beforeSnapshot, detail) {
   if (beforeKey && beforeKey === afterKey) return false;
   historyPush(
     label || 'シナリオ: 行セットプリセット変更',
-    () => restoreLocalStorageSettings(snapshots.before, _snRowsetRefreshAfterHistory),
-    () => restoreLocalStorageSettings(snapshots.after, _snRowsetRefreshAfterHistory),
+    () => restoreLocalStorageSettings(snapshots.before, () => _snRowsetRefreshAfterHistory(key)),
+    () => restoreLocalStorageSettings(snapshots.after, () => _snRowsetRefreshAfterHistory(key)),
     SN2_ROWSET_STORAGE_HISTORY_SCOPE,
     detail || '行セットプリセット'
   );
@@ -84,26 +84,49 @@ function _snRowsetPushStorageHistory(label, beforeSnapshot, detail) {
 
 Object.assign(ScriptNoteEditor.prototype, {
 
-  _readRowsetPresets() {
+  // 名前を再利用しても、削除前のテンプレートの保存先と混ざらないよう作成日時で区別する。
+  _rowsetStorageKey() {
+    const ref = this.doc?.editor?.rowsetTemplate;
+    const id = ref?.id || this.doc?.layoutMode || 'manga';
+    return SN2_ROWSET_PRESETS_STORAGE_KEY + ':' + JSON.stringify([id, ref?.createdAt || '']);
+  },
+
+  // プリセット一覧や選択名はテンプレートへ持ち出さない。
+  _captureTemplateRowset() {
+    return {
+      rows: (this._rowsetRows || []).map(entry => ({ role: String(entry.role || '') })),
+      repeat: Math.max(1, Math.min(100, parseInt(this._rowsetRepeat, 10) || 1)),
+    };
+  },
+
+  _restoreTemplateRowset(value, selectedPreset = '') {
+    this._rowsetRows = Array.isArray(value?.rows)
+      ? value.rows.map(entry => ({ role: typeof entry?.role === 'string' ? entry.role : '' })) : [];
+    this._rowsetRepeat = Math.max(1, Math.min(100, parseInt(value?.repeat, 10) || 1));
+    this._rowsetSelectedPreset = selectedPreset;
+  },
+
+  _readRowsetPresets(key = this._rowsetStorageKey()) {
     let raw = null;
     try {
-      raw = localStorage.getItem(SN2_ROWSET_PRESETS_STORAGE_KEY);
+      raw = localStorage.getItem(key);
       const parsed = JSON.parse(raw || '{}');
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
     } catch {}
     // 読めない内容を空として扱うと、次の保存で全プリセットが上書きされて消える。
     // 上書きの前に元の内容を退避しておく（既に退避済みなら上書きしない）。
-    if (typeof _snPreserveUnreadableStorage === 'function') _snPreserveUnreadableStorage(SN2_ROWSET_PRESETS_STORAGE_KEY, raw);
+    if (typeof _snPreserveUnreadableStorage === 'function') _snPreserveUnreadableStorage(key, raw);
     return {};
   },
 
   _writeRowsetPresets(presets, options = {}) {
-    const beforeStorage = options.skipHistory ? null : _snRowsetCaptureStorageHistory();
-    const previousValue = localStorage.getItem(SN2_ROWSET_PRESETS_STORAGE_KEY);
+    const key = this._rowsetStorageKey();
+    const beforeStorage = options.skipHistory ? null : _snRowsetCaptureStorageHistory(key);
+    const previousValue = localStorage.getItem(key);
     try {
-      localStorage.setItem(SN2_ROWSET_PRESETS_STORAGE_KEY, JSON.stringify(presets && typeof presets === 'object' ? presets : {}));
+      localStorage.setItem(key, JSON.stringify(presets && typeof presets === 'object' ? presets : {}));
       if (!options.skipHistory) {
-        _snRowsetPushStorageHistory(
+        _snRowsetPushStorageHistory(key,
           options.label || 'シナリオ: 行セットプリセット変更',
           beforeStorage,
           options.detail || ''
@@ -111,8 +134,8 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
     } catch (error) {
       try {
-        if (previousValue === null) localStorage.removeItem(SN2_ROWSET_PRESETS_STORAGE_KEY);
-        else localStorage.setItem(SN2_ROWSET_PRESETS_STORAGE_KEY, previousValue);
+        if (previousValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previousValue);
       } catch {}
       throw error;
     }
@@ -124,6 +147,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const wrap = document.createElement('div');
     wrap.className = 'sn2-rowset-panel';
 
+    const storageKey = this._rowsetStorageKey();
     // 現在の行セット状態（セッション中保持）
     if (!this._rowsetRows) this._rowsetRows = [];
 
@@ -158,11 +182,26 @@ Object.assign(ScriptNoteEditor.prototype, {
     }
     presetSel.addEventListener('change', () => {
       const val = presetSel.value;
+      const option = presetSel.selectedOptions?.[0];
+      if (option?.dataset.legacyPicker) {
+        this._refreshRowsetPresetOptions(presetSel, true);
+        presetSel.value = '';
+        return;
+      }
+      if (option?.dataset.legacyName) {
+        const rows = this._readRowsetPresets(SN2_ROWSET_PRESETS_STORAGE_KEY)[option.dataset.legacyName];
+        if (Array.isArray(rows)) {
+          this._restoreTemplateRowset({ rows, repeat: this._rowsetRepeat });
+          this.renderRowsetPanel(container);
+          if (typeof showStatus === 'function') showStatus('旧版の行セットを読み込みました。「保存」でこのテンプレートに登録できます');
+        }
+        return;
+      }
       this._rowsetSelectedPreset = val || '';
       if (!val) return;
       const presets = this._readRowsetPresets();
       const preset = presets[val];
-      if (preset) {
+      if (Array.isArray(preset)) {
         const hadFocus = document.activeElement === presetSel;
         this._rowsetRows = JSON.parse(JSON.stringify(preset));
         this.renderRowsetPanel(container);
@@ -237,8 +276,8 @@ Object.assign(ScriptNoteEditor.prototype, {
         modalApi.modal.setAttribute('aria-busy', 'true');
         status.textContent = '';
         try {
-          const presets = this._readRowsetPresets();
-          presets[name] = JSON.parse(JSON.stringify(this._rowsetRows));
+          if (storageKey !== this._rowsetStorageKey()) throw new Error('テンプレートが変更されました');
+          const presets = { ...this._readRowsetPresets(), [name]: this._captureTemplateRowset().rows };
           this._writeRowsetPresets(presets, {
             label: 'シナリオ: 行セットプリセット保存',
             detail: name,
@@ -286,13 +325,16 @@ Object.assign(ScriptNoteEditor.prototype, {
     delPresetBtn.setAttribute('aria-label', '選択中のプリセットを削除');
     delPresetBtn.addEventListener('click', async () => {
       const val = presetSel.value;
-      if (!val) return;
+      if (!val || storageKey !== this._rowsetStorageKey()) return;
       try {
         const presets = this._readRowsetPresets();
         if (!presets[val]) return;
         if (!await _snRowsetConfirmDelete(`プリセット「${val}」を削除しますか？`)) return;
-        delete presets[val];
-        this._writeRowsetPresets(presets, {
+        if (storageKey !== this._rowsetStorageKey()) throw new Error('テンプレートが変更されました');
+        const current = this._readRowsetPresets();
+        if (JSON.stringify(current[val]) !== JSON.stringify(presets[val])) throw new Error('行セットが変更されました');
+        delete current[val];
+        this._writeRowsetPresets(current, {
           label: 'シナリオ: 行セットプリセット削除',
           detail: val,
         });
@@ -517,7 +559,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (typeof showStatus === 'function') showStatus(`${newRows.length}行を追加しました`);
   },
 
-  _refreshRowsetPresetOptions(sel) {
+  _refreshRowsetPresetOptions(sel, showLegacy = false) {
     const presets = this._readRowsetPresets();
     const prevVal = sel.value;
     while (sel.options.length) sel.remove(0);
@@ -531,6 +573,19 @@ Object.assign(ScriptNoteEditor.prototype, {
       opt.textContent = name;
       sel.appendChild(opt);
     });
+    // 以前の共通一覧は明示的に選んだ1件だけ読み込み、元データは変更しない。
+    const legacy = this._readRowsetPresets(SN2_ROWSET_PRESETS_STORAGE_KEY);
+    const names = Object.keys(legacy).filter(name => Array.isArray(legacy[name]));
+    if (names.length) {
+      for (const name of (showLegacy ? names : [''])) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = showLegacy ? '旧版から読み込み：' + name : '旧版の行セットを表示…';
+        if (showLegacy) opt.dataset.legacyName = name;
+        else opt.dataset.legacyPicker = '1';
+        sel.appendChild(opt);
+      }
+    }
     if (prevVal && [...sel.options].some(o => o.value === prevVal)) sel.value = prevVal;
   },
 

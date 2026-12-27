@@ -321,7 +321,7 @@
   white-space: normal;
   padding: 6px 4px;
   width: auto !important;
-  border-bottom: var(--sn2-border-width, 1px) solid var(--fg2, #888);
+  border-bottom: none;
 }
 /* 各セルの高さをCSS変数で対応 */
 .sn2-header-vertical .sn2-header-cell[data-col-id="_handle"] { height: var(--sn2-vcol-_handle, 54px); padding: 2px 4px 0; box-sizing: border-box; }
@@ -2312,7 +2312,7 @@
   box-sizing: border-box; height: var(--ui-toolbar-title-height, 30px); min-height: var(--ui-toolbar-title-height, 30px);
   font-size: var(--ui-font-16); line-height: 30px; font-weight: var(--ui-weight-semibold);
 }
-#se-toolbar .title-input:focus { background: var(--ui-bg-app); border-color: var(--ui-accent); outline: none; border-radius: var(--ui-radius-xs); }
+#se-toolbar .title-input:focus { background: var(--ui-bg-app); border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: -2px; border-radius: var(--ui-radius-xs); }
 
 .sn2-preset-modal {
   min-width: 320px;
@@ -3475,14 +3475,15 @@
 }
 .sn2-role-manage-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 0 6px;
   margin: 0;
   color: var(--ui-fg-default);
   font-size: var(--ui-font-13);
   font-weight: var(--ui-weight-semibold);
 }
-.sn2-role-manage-count {
+:is(.sn2-role-manage-count, .sn2-role-manage-shortcut) {
   color: var(--ui-fg-muted);
   font-size: var(--ui-font-10);
   font-weight: var(--ui-weight-normal);
@@ -3518,6 +3519,25 @@
   white-space: nowrap;
 }
 .sn2-role-manage-table th { box-sizing: border-box; }
+.sn2-role-manage-section--types th {
+  border-right: 0;
+  border-bottom: 2px solid var(--sn2-border-color, var(--ui-border));
+}
+.sn2-role-manage-section--types .sn2-role-name-preview {
+  height: 30px;
+  border-radius: 0;
+}
+.sn2-role-manage-section--types .sn2-role-style-preview {
+  display: block;
+  border: 0;
+  border-radius: 0;
+}
+.sn2-role-manage-section--types :is(.sn2-role-style-preview, .sn2-role-name-preview) {
+  padding: 3px 5px;
+}
+.sn2-role-manage-section--types .sn2-role-name-editor .sn2-role-name-preview {
+  padding-inline-end: 19px;
+}
 .sn2-role-manage-format-header { cursor: pointer; }
 .sn2-role-manage-format-header:hover,
 .sn2-role-manage-format-header:focus-visible {
@@ -3555,6 +3575,10 @@
   border-right: 1px solid var(--ui-border);
   border-bottom: 1px solid var(--ui-border);
   vertical-align: middle;
+}
+.sn2-role-manage-section--types td {
+  height: 30px;
+  padding: 0;
 }
 .sn2-role-manage-table th:last-child,
 .sn2-role-manage-table td:last-child { border-right: 0; }
@@ -3788,9 +3812,9 @@
 .sn2-role-style-preview[data-valign="bottom"] { align-items: flex-end; }
 .sn2-role-style-preview[data-valign]:not([data-valign=""]) { display: flex; justify-content: center; }
 .sn2-role-style-preview[data-overflow="wrap"] { height: auto; min-height: 26px; overflow-wrap: anywhere; }
-.sn2-role-preview-cell--bordered { border-right: 2px solid var(--sn2-border-color, var(--ui-border-strong, var(--ui-border))); }
-.sn2-role-manage-row--outlined .sn2-role-style-preview,
-.sn2-role-manage-row--outlined .sn2-role-name-preview {
+.sn2-role-manage-table--types:not([data-vertical]) .sn2-role-style-preview[data-overflow="wrap"] { min-height: 30px; }
+.sn2-role-manage-table.sn2-role-manage-table--types td.sn2-role-preview-cell--bordered { border-inline-end: 2px solid var(--sn2-border-color, var(--ui-border-strong, var(--ui-border))); }
+.sn2-role-manage-table--characters .sn2-role-manage-row--outlined :is(.sn2-role-style-preview, .sn2-role-name-preview) {
   outline: var(--sn2-role-outline-width, 1px) solid var(--sn2-role-outline-color, var(--ui-border-strong, var(--ui-border)));
   outline-offset: -1px;
 }
@@ -3806,6 +3830,106 @@
   max-width: 100%;
   padding: var(--ui-space-1, 2px) var(--ui-space-2, 4px);
   font-size: var(--ui-font-10);
+}
+/* 見出しは右端に固定し、本文と同じく上から下、右から左へ読む。 */
+.sn2-role-manage-scroll:has(> table[data-vertical]) {
+  writing-mode: vertical-rl;
+  width: 100%;
+}
+.sn2-role-manage-table[data-vertical] {
+  writing-mode: vertical-rl;
+  width: auto;
+  text-orientation: mixed;
+}
+.sn2-role-manage-table[data-vertical] :is(th, td) {
+  width: 32px;
+  height: auto;
+  border-right: none;
+  border-bottom: 1px solid var(--ui-border);
+  border-left: 1px solid var(--ui-border);
+}
+.sn2-role-manage-table[data-vertical] th {
+  top: auto;
+  right: 0;
+  padding: 3px 4px;
+  border-bottom: none;
+  border-left: 2px solid var(--sn2-border-color, var(--ui-border));
+}
+.sn2-role-manage-table[data-vertical] .sn2-role-column-resizer {
+  inset: auto 0 0;
+  width: auto;
+  height: 6px;
+  cursor: row-resize;
+}
+.sn2-role-manage-table[data-vertical] :is(.sn2-role-style-preview, .sn2-role-name-preview, .sn2-role-name-editor, .sn2-role-manage-control, .sn2-role-manage-new-btn) {
+  writing-mode: inherit;
+  width: 32px;
+  height: 100%;
+  min-height: 0;
+}
+.sn2-role-manage-table[data-vertical] :is(.sn2-role-style-preview, .sn2-role-name-preview) {
+  padding: 5px 3px;
+}
+.sn2-role-manage-table[data-vertical] .sn2-role-name-editor .sn2-role-name-preview {
+  padding-bottom: 19px;
+}
+.sn2-role-manage-table[data-vertical] .sn2-role-style-trigger {
+  top: auto;
+  bottom: 2px;
+  right: 50%;
+  transform: translateX(50%);
+}
+.sn2-role-manage-table[data-vertical] .sn2-role-manage-actions .sn2-detail-add-btn {
+  writing-mode: vertical-rl;
+  min-width: 0;
+  width: 26px;
+  height: calc(100% - 6px);
+  padding: 3px 0;
+}
+.sn2-role-manage-table[data-vertical] .sn2-role-manage-grip { width: 26px; height: 15px; }
+.sn2-role-manage-table[data-vertical] .sn2-role-manage-grip svg { transform: rotate(90deg); }
+.sn2-role-manage-table[data-vertical] .sn2-role-manage-new-btn { padding: 6px 0; }
+.sn2-role-manage-table[data-vertical] .sn2-role-manage-new-row td {
+  border-top: none;
+  border-right: 1px dashed var(--ui-border);
+}
+.sn2-role-manage-table[data-vertical] .sn2-drop-above { box-shadow: inset -2px 0 var(--ui-accent); }
+.sn2-role-manage-table[data-vertical] .sn2-drop-below { box-shadow: inset 2px 0 var(--ui-accent); }
+/* タイプ表では入力部品を個別に囲まず、表の共有罫線で見本全体を囲む。 */
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined {
+  --sn2-role-frame: var(--sn2-role-outline-width, 1px) solid var(--sn2-role-outline-color, var(--ui-border-strong, var(--ui-border)));
+}
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-preview-cell {
+  border-block: var(--sn2-role-frame);
+}
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-manage-cell--control + .sn2-role-preview-cell {
+  border-inline-start: var(--sn2-role-frame);
+}
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-preview-cell:has(+ .sn2-role-manage-actions) {
+  border-inline-end: var(--sn2-role-frame);
+}
+/* 太い列罫線が交点で見出し枠を分断しないよう、内側の区切りだけセル内に描く。 */
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-preview-cell:has(+ .sn2-role-preview-cell) {
+  position: relative;
+  border-inline-end: 0;
+}
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-preview-cell:has(+ .sn2-role-preview-cell)::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  border-inline-end: 1px solid var(--ui-border);
+  pointer-events: none;
+}
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-preview-cell.sn2-role-preview-cell--bordered::after {
+  border-inline-end: 2px solid var(--sn2-border-color, var(--ui-border-strong, var(--ui-border)));
+}
+/* 同じ太さの通常罫線よりも、次の見本の枠色を優先する。 */
+.sn2-role-manage-table--types tr:not(.sn2-role-manage-row--outlined):has(+ .sn2-role-manage-row--outlined) > .sn2-role-preview-cell {
+  border-block-end: 0;
+}
+.sn2-role-manage-table--types .sn2-role-manage-row--outlined > .sn2-role-manage-cell--control {
+  border-inline-end: 0;
 }
 .sn2-role-unset-badge {
   display: inline-block;
@@ -3952,7 +4076,7 @@
   .sn2-role-manage-title {
     font-size: 15px;
   }
-  .sn2-role-manage-count {
+  :is(.sn2-role-manage-count, .sn2-role-manage-shortcut) {
     font-size: 12px;
   }
   .sn2-role-manage-table {

@@ -170,12 +170,17 @@ async function _ptApplyStoredTypeConfig(dbPath, propName, previousConfig, reques
 
 // 列タイプ変更を Undo/Redo 履歴へ積む共通処理（列名リネームの historyPush と揃える）。
 // 双方向リレーションは元シートと対応先シートを同じ操作として戻す。
-function _ptPushTypeChangeHistory(dbPath, propName, beforeConfig, afterConfig, ctx, valueMigration = null) {
+// reservation: 保存の完了を待たずに先に取った履歴の枠（列設定の列名欄で列名を変えた直後に続けて走る保存）。
+// 変更があればその枠へ中身を入れ、無ければ呼び出し元が枠を取り除く。
+function _ptPushTypeChangeHistory(dbPath, propName, beforeConfig, afterConfig, ctx, valueMigration = null, reservation = null) {
   if (typeof historyPush !== 'function' || typeof _dbScope !== 'function') return;
   if (!dbPath || !propName) return;
   const before = JSON.parse(JSON.stringify(beforeConfig || {}));
   const after = JSON.parse(JSON.stringify(afterConfig || {}));
-  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  // 保存先が列へ振る番号（property_id）が付いただけの違いは、利用者の変更ではないので履歴にしない。
+  // 履歴にすると、列名を変えただけで「列設定変更」が1件足され、取り消し1回で列名が戻らなかった（2026-12-24）。
+  const comparable = config => { const copy = { ...config }; delete copy.property_id; return JSON.stringify(copy); };
+  if (comparable(before) === comparable(after)) return;
   const beforeType = before.type || 'text';
   const afterType = after.type || 'text';
   const _resolveCtx = () => (typeof _ptContextForDbPath === 'function' ? _ptContextForDbPath(dbPath) : ctx);
@@ -198,9 +203,11 @@ function _ptPushTypeChangeHistory(dbPath, propName, beforeConfig, afterConfig, c
     const rc = _resolveCtx();
     if (typeof _renderCurrentDbView === 'function') _renderCurrentDbView(rc, dbPath);
   };
-  historyPush((beforeType === afterType ? '列設定変更: ' : '列タイプ変更: ') + propName,
-    async () => { await _restore(after, before); await _restoreValues(false); },
-    async () => { await _restore(before, after); await _restoreValues(true); },
+  const label = (beforeType === afterType ? '列設定変更: ' : '列タイプ変更: ') + propName;
+  const undoFn = async () => { await _restore(after, before); await _restoreValues(false); };
+  const redoFn = async () => { await _restore(before, after); await _restoreValues(true); };
+  if (reservation && !reservation.finished) { reservation.fill(undoFn, redoFn, label); return; }
+  historyPush(label, undoFn, redoFn,
     (typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : _dbScope(dbPath))
   );
 }

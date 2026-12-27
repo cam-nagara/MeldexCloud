@@ -583,6 +583,7 @@ const MeldexDnD = (() => {
       hideDropCaret();
       hideDropIndicator();
       _setDragActive(false);
+      delete document.documentElement.dataset.meldexInternalDrag;
       currentDragEvent = null;
     };
     document.addEventListener('dragstart', event => {
@@ -590,6 +591,9 @@ const MeldexDnD = (() => {
       if (dragActive) endDrag();
       sourceDrag = event;
       _setDragActive(true);
+      // この画面から始まったドラッグの間だけ、サブパネルのビューア（埋め込みの別画面）を素通しにする（gb-subpanel.css）。
+      // 埋め込みの中へ落とすと誰も受け取らず、「ここにドロップ」と出たのに何も起きなかった。OSからのファイルは対象外。
+      document.documentElement.dataset.meldexInternalDrag = '1';
       queueMicrotask(() => { if (event.defaultPrevented) endDrag(); });
     }, true);
     // 共通の既定の枠は、ここでは決めるだけ。個別の処理が同じ dragover で枠を出す・隠すと取り消される。

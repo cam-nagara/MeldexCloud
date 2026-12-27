@@ -299,6 +299,20 @@ async function _refreshChatDebugAvailability() {
   }
 }
 
+// ワークスペースの追加・名前変更・削除を、開き直さなくてもチャットのタブへ反映する。
+// 一覧は登録口が読み終えた控えを使い（通信を足さない）、画面の更新はチャットを開いている時だけ行う。
+// チャットを一度も開いていない間は何もしない（開いた時の初回読込が最新を取る）。
+let _chatSourceSelectorLoaded = false;
+window.addEventListener('meldex:workspaces-changed', event => {
+  if (!_chatSourceSelectorLoaded) return;
+  if (!['create', 'update', 'delete'].includes(String(event?.detail?.reason || ''))) return;
+  const cached = window.MeldexWorkspaces?.getCached?.();
+  if (!Array.isArray(cached)) return;
+  _chatWorkspacesCache = cached;
+  if (window.GBChatSidebar?.isOpen?.() === false) return;
+  _syncChatSourceFolderUi();
+});
+
 let _chatSourceVisibilityObserver = null;
 async function _initChatSourceFolderSelector() {
   _chatSourceVisibilityObserver?.disconnect();
@@ -323,6 +337,7 @@ async function _initChatSourceFolderSelector() {
   } catch {
     _chatWorkspacesCache = [];
   }
+  _chatSourceSelectorLoaded = true;
   if (window.MeldexWorkspaces?.getActiveId && !_chatState.workspaceId) {
     _chatState.workspaceId = window.MeldexWorkspaces.getActiveId() || '';
   }
@@ -542,7 +557,6 @@ function _chatRenderStoredMessages() {
   if (typeof _chatAdoptRunningExecution === 'function') _chatAdoptRunningExecution();
   container.innerHTML = '';
   _chatAppendStoredMessages(container, _chatState.messages);
-  _chatRenderQueuedMessageBubbles();
   // CLI側の復元口は表示中チャットの実行（API/CLIとも）を描き直す。未読込の画面では直接呼ぶ。
   if (window.GBChatCliRestoreActivity) window.GBChatCliRestoreActivity?.();
   else { try { _chatVisibleExecution()?.restore?.(); } catch {} }
@@ -580,6 +594,10 @@ function _chatAppendStoredMessages(container, messages, options = {}) {
   container.appendChild(fragment);
   container.dataset.chatHistoryStart = String(start);
   container.dataset.chatHistoryEnd = String(end);
+  // 待機カードは会話の末尾に続けて出す。保存済みチャットを開いた時・起動時の復元・ページ送りでも消さない。
+  if (end === messages.length && messages === _chatState.messages && container === _chatLiveMessagesContainer()) {
+    _chatRenderQueuedMessageBubbles();
+  }
 }
 
 function _chatApplyCompression(data, options = {}) {

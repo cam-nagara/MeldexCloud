@@ -126,7 +126,12 @@ function _chatQueueSendMode() {
 
 function _chatSetQueueSendMode(value) {
   const next = CHAT_QUEUE_MODES.has(String(value || '')) ? String(value) : 'one-by-one';
-  localStorage.setItem(CHAT_QUEUE_MODE_KEY, next);
+  try {
+    localStorage.setItem(CHAT_QUEUE_MODE_KEY, next);
+  } catch {
+    if (typeof showStatus === 'function') showStatus('待機カードの送信方法をこの端末に保存できません。前の設定のままです。', true);
+    return _chatQueueSendMode();
+  }
   return next;
 }
 
@@ -177,6 +182,8 @@ function _chatPersistQueuedMessages() {
     else localStorage.removeItem(CHAT_QUEUE_STORAGE_KEY);
     return true;
   } catch {
+    // 黙って失敗すると、画面を閉じた時に待機カードが前の状態へ戻る理由が分からない。
+    if (typeof showStatus === 'function') showStatus('待機カードをこの端末に保存できません。画面を閉じる前に送信するか、本文を控えてください。', true);
     return false;
   }
 }
@@ -449,7 +456,8 @@ function _chatInstallQueueModeControl() {
   select.innerHTML = '<option value="one-by-one">1件ずつ</option><option value="combined">まとめて</option><option value="consecutive">連続送信</option>';
   select.value = _chatQueueSendMode();
   select.style.cssText = 'min-width:92px;max-width:118px;padding:3px 5px;background:var(--bg3);color:var(--fg2);border:1px solid var(--border);border-radius:4px;font-size:11px;';
-  select.addEventListener('change', () => _chatSetQueueSendMode(select.value));
+  // 保存できなかった時は、保存されている設定の表示へ戻す。
+  select.addEventListener('change', () => { const saved = _chatSetQueueSendMode(select.value); if (select.value !== saved) select.value = saved; });
   controls.appendChild(select);
 }
 

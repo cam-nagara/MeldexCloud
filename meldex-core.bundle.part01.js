@@ -403,7 +403,56 @@ function _setMeldexRootStyleProperty(root, name, value) {
     root.style.setProperty(name, next);
   }
 }
-function updateMeldexViewportSize() {
+// ルートに置く高さの変数（--meldex-window-inner-height / --cloud-visual-vh）は、値が変わるたびに
+// 画面の全要素のスタイル再計算を起こす。これらを使う規則が有効になるのは、電話用の表示の印が付いている時か、
+// 狭い幅（1024px 以下。電話用の画面へ切り替わり得る幅）・タッチ操作の時だけ。それ以外（広い幅のデスクトップ）でウィンドウの大きさを動かしている間は
+// 書き込みを見送り、動きが止まってから1回だけ書く。最後に入る値は見送らない場合と同じ。
+const MELDEX_ROOT_HEIGHT_VAR_SETTLE_MS = 160;
+const _meldexDeferredRootHeightVars = new Map();
+let _meldexDeferredRootHeightVarsTimer = 0;
+let _meldexRootHeightVarsMedia = null;
+function _meldexRootHeightVarsInUse() {
+  const data = document.body?.dataset;
+  if (data && (data.cloudMobile === '1' || data.cloudMobileEditingUi === '1' || data.mobileNotionUi === '1'
+      || data.e2eCloudMobileForce === '1')) return true;
+  if (typeof window.matchMedia !== 'function') return true;
+  try {
+    _meldexRootHeightVarsMedia ||= window.matchMedia('(pointer: coarse), (max-width: 1024px)');
+    return !!_meldexRootHeightVarsMedia.matches;
+  } catch (_) {
+    return true;
+  }
+}
+function flushMeldexRootHeightVars() {
+  if (_meldexDeferredRootHeightVarsTimer) {
+    clearTimeout(_meldexDeferredRootHeightVarsTimer);
+    _meldexDeferredRootHeightVarsTimer = 0;
+  }
+  if (!_meldexDeferredRootHeightVars.size) return;
+  const root = document.documentElement;
+  if (root) _meldexDeferredRootHeightVars.forEach((value, name) => _setMeldexRootStyleProperty(root, name, value));
+  _meldexDeferredRootHeightVars.clear();
+}
+function setMeldexRootHeightVar(name, value, options) {
+  const root = document.documentElement;
+  if (!root) return;
+  const next = String(value);
+  const current = root.style.getPropertyValue(name);
+  if (current === next) {
+    _meldexDeferredRootHeightVars.delete(name);
+    return;
+  }
+  if (!options?.whileResizing || !current || _meldexRootHeightVarsInUse()) {
+    _meldexDeferredRootHeightVars.delete(name);
+    flushMeldexRootHeightVars();
+    root.style.setProperty(name, next);
+    return;
+  }
+  _meldexDeferredRootHeightVars.set(name, next);
+  if (_meldexDeferredRootHeightVarsTimer) clearTimeout(_meldexDeferredRootHeightVarsTimer);
+  _meldexDeferredRootHeightVarsTimer = setTimeout(flushMeldexRootHeightVars, MELDEX_ROOT_HEIGHT_VAR_SETTLE_MS);
+}
+function updateMeldexViewportSize(options) {
   const root = document.documentElement;
   if (!root) return;
   _clearMeldexRootZoomForDesktop(root);
@@ -413,7 +462,7 @@ function updateMeldexViewportSize() {
   ));
   _setMeldexRootStyleProperty(root, '--meldex-layout-zoom', String(zoom));
   _setMeldexRootStyleProperty(root, '--meldex-inverse-layout-zoom', String(1 / zoom));
-  _setMeldexRootStyleProperty(root, '--meldex-window-inner-height', innerHeight + 'px');
+  setMeldexRootHeightVar('--meldex-window-inner-height', innerHeight + 'px', options);
 }
 function scheduleMeldexViewportSizeUpdate() {
   if (_meldexViewportRefreshRaf) return;
@@ -422,7 +471,7 @@ function scheduleMeldexViewportSizeUpdate() {
     : ((fn) => setTimeout(fn, 0));
   _meldexViewportRefreshRaf = requestFrame(() => {
     _meldexViewportRefreshRaf = 0;
-    updateMeldexViewportSize();
+    updateMeldexViewportSize({ whileResizing: true });
   });
 }
 updateMeldexViewportSize();
@@ -849,52 +898,3 @@ function applyMiddleEllipsis(el, fullText) {
   const ellipsizeFn = window.GBPathUtils?.ellipsizePath;
   const width = el.clientWidth;
   // 未マウント・幅0（インライン要素等）・GBPathUtils未ロード時は文字数フォールバック（60文字）
-  if (!width || !ellipsizeFn) {
-    el.textContent = ellipsizeFn ? ellipsizeFn(text, 60) : text;
-    return;
-  }
-  const style = getComputedStyle(el);
-  const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-  const paddingX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-  const available = Math.max(0, width - paddingX);
-  if (text.length < 2 || _ellipsisMeasureWidth(text, font) <= available) {
-    el.textContent = text;
-    return;
-  }
-  // 収まる最大文字数(maxChars)を二分探索。1以下はellipsizePathが安全フォールバックする
-  // （中略せず全文を返す）ため、探索の下限は2からにする。
-  let lo = 2, hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (_ellipsisMeasureWidth(ellipsizeFn(text, mid), font) <= available) lo = mid;
-    else hi = mid - 1;
-  }
-  el.textContent = ellipsizeFn(text, lo);
-}
-if (typeof window !== 'undefined') window.applyMiddleEllipsis = applyMiddleEllipsis;
-
-let _saveDialogQueue = [];
-let _saveDialogActive = false;
-
-function _isSaveSuccessStatusMessage(msg, isError, options) {
-  if (isError || options?.skipSaveDialog || options?.passiveSave) return false;
-  if (!options?.showSaveDialog) return false;
-  const text = String(msg || '');
-  if (!text.includes('保存')) return false;
-  if (/失敗|キャンセル|中止|できません|未保存|保存する|保存先|保存ダイアログ/.test(text)) return false;
-  if (/既に保存済み/.test(text)) return false;
-  return /保存しました|保存完了/.test(text);
-}
-
-function _drainSaveDialogQueue() {
-  if (_saveDialogActive) return;
-  const item = _saveDialogQueue[0];
-  if (!item) return;
-  if (typeof cfAlert !== 'function') {
-    item.retries = (item.retries || 0) + 1;
-    if (item.retries <= 20) {
-      setTimeout(_drainSaveDialogQueue, 50);
-      return;
-    }
-    _saveDialogQueue.shift();
-    if (typeof alert === 'function') {

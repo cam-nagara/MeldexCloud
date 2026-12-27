@@ -360,14 +360,18 @@
   async function _loadNote(context, records, sheet) {
     if (typeof context.readFrontmatter !== 'function') return null;
     const path = _notePath(context, sheet);
+    const key = _normalizePath(path);
+    if (records.has(key)) return records.get(key);
     const parsed = await context.readFrontmatter(path);
     if (!parsed || (!Object.keys(parsed.frontmatter || {}).length && !String(parsed.body || ''))) return null;
-    return _recordFor(records, {
+    const record = _recordFor(records, {
       path,
       name: sheet,
       frontmatter: parsed.frontmatter || {},
       body: parsed.body || '',
     }, sheet, 'note');
+    record._initialFrontmatter = _clone(parsed.frontmatter || {});
+    return record;
   }
 
   function _migrationIdentity(record, definition, context, explicit, now) {
@@ -659,7 +663,10 @@
       const note = noteCache.get(sheet);
       if (!note?.frontmatter?.view_config) continue;
       const count = _rewriteViewConfig(note.frontmatter.view_config, property, aliasMaps.get(sourceSheet));
-      if (count) _markChanged(note, now);
+      if (count) {
+        (note._viewRewrites ||= []).push([property, aliasMaps.get(sourceSheet)]);
+        _markChanged(note, now);
+      }
     }
 
     _validateCreationKeys(taskRecords);
@@ -722,7 +729,42 @@
     }
   }
 
-  async function _rollback(context, originals, completedMoves, calendarOriginal = null) {
+  function _applyNoteDiff(beforeFm, desiredFm, liveFm) {
+    const next = _clone(liveFm && typeof liveFm === 'object' ? liveFm : {});
+    const beforeProps = beforeFm?.property_types && typeof beforeFm.property_types === 'object' && !Array.isArray(beforeFm.property_types)
+      ? beforeFm.property_types : {};
+    const desiredProps = desiredFm?.property_types && typeof desiredFm.property_types === 'object' && !Array.isArray(desiredFm.property_types)
+      ? desiredFm.property_types : {};
+    if (JSON.stringify(beforeProps) !== JSON.stringify(desiredProps)) {
+      const liveProps = next.property_types && typeof next.property_types === 'object' && !Array.isArray(next.property_types)
+        ? { ...next.property_types } : {};
+      for (const col of new Set([...Object.keys(beforeProps), ...Object.keys(desiredProps)])) {
+        const had = Object.prototype.hasOwnProperty.call(beforeProps, col);
+        const has = Object.prototype.hasOwnProperty.call(desiredProps, col);
+        if (had === has && JSON.stringify(beforeProps[col]) === JSON.stringify(desiredProps[col])) continue;
+        if (!has) {
+          if (JSON.stringify(liveProps[col]) === JSON.stringify(beforeProps[col])) delete liveProps[col];
+        } else {
+          liveProps[col] = _clone(desiredProps[col]);
+        }
+      }
+      next.property_types = liveProps;
+    }
+    for (const key of new Set([...Object.keys(beforeFm || {}), ...Object.keys(desiredFm || {})])) {
+      if (key === 'property_types') continue;
+      const had = Object.prototype.hasOwnProperty.call(beforeFm || {}, key);
+      const has = Object.prototype.hasOwnProperty.call(desiredFm || {}, key);
+      if (had === has && JSON.stringify(beforeFm?.[key]) === JSON.stringify(desiredFm?.[key])) continue;
+      if (!has) {
+        if (JSON.stringify(next[key]) === JSON.stringify(beforeFm?.[key])) delete next[key];
+      } else if (!Object.prototype.hasOwnProperty.call(next, key) || JSON.stringify(next[key]) === JSON.stringify(beforeFm?.[key])) {
+        next[key] = _clone(desiredFm[key]);
+      }
+    }
+    return next;
+  }
+
+  async function _rollback(context, originals, noteRollbacks, completedMoves, calendarOriginal = null) {
     for (const move of [...completedMoves].reverse()) {
       try { await context.moveEntry(move.target, move.source); } catch (error) {
         console.error('[ProductionManagement] 名称移行のファイル名ロールバックに失敗しました', error);
@@ -731,6 +773,18 @@
     for (const [path, text] of originals.entries()) {
       try { await context.provider.writeText(path, text); } catch (error) {
         console.error('[ProductionManagement] 名称移行の内容ロールバックに失敗しました', error);
+      }
+    }
+    if (typeof context.rewriteDefinition === 'function') {
+      for (const item of [...noteRollbacks].reverse()) {
+        try {
+          await context.rewriteDefinition(item.path, async (parsed) => {
+            const reverted = _applyNoteDiff(item.afterFm, item.beforeFm, parsed?.frontmatter || {});
+            return context.frontmatterText(reverted, parsed?.body ?? item.body, item.path);
+          });
+        } catch (error) {
+          console.error('[ProductionManagement] 名称移行のシート定義ロールバックに失敗しました', error);
+        }
       }
     }
     if (calendarOriginal && typeof context.writeCalendarEvents === 'function') {
@@ -745,8 +799,16 @@
     const preparedMoves = await _prepareTwoPhaseMoves(context, plan.moves);
     const changed = [...plan.records.values()].filter(record => record.changed);
     const originals = new Map();
-    for (const record of changed) originals.set(record.path, await context.provider.readText(record.path));
+    const noteOriginals = new Map();
+    for (const record of changed) {
+      if (record.kind === 'note' && typeof context.rewriteDefinition === 'function') {
+        noteOriginals.set(record.path, _clone(record._initialFrontmatter || {}));
+      } else {
+        originals.set(record.path, await context.provider.readText(record.path));
+      }
+    }
     const completedMoves = [];
+    const noteRollbacks = [];
     try {
       const masterPaths = new Set([].concat(...[...plan.identitiesBySheet.values()]).map(identity => identity.record.path));
       const ordered = [
@@ -754,12 +816,27 @@
         ...changed.filter(record => masterPaths.has(record.path)),
       ];
       for (const record of ordered) {
-        await context.provider.writeText(record.path, context.frontmatterText(record.frontmatter, record.body, record.path));
+        if (record.kind === 'note' && typeof context.rewriteDefinition === 'function') {
+          const beforeFm = noteOriginals.get(record.path) || {};
+          const desiredFm = _clone(record.frontmatter || {});
+          let writtenFm = desiredFm;
+          await context.rewriteDefinition(record.path, async (parsed) => {
+            const nextFm = _applyNoteDiff(beforeFm, desiredFm, parsed?.frontmatter || {});
+            if (Array.isArray(record._viewRewrites) && nextFm.view_config) {
+              for (const [prop, aliases] of record._viewRewrites) _rewriteViewConfig(nextFm.view_config, prop, aliases);
+            }
+            writtenFm = _clone(nextFm);
+            return context.frontmatterText(nextFm, parsed?.body || record.body, record.path);
+          });
+          noteRollbacks.push({ path: record.path, beforeFm, afterFm: writtenFm, body: record.body });
+        } else {
+          await context.provider.writeText(record.path, context.frontmatterText(record.frontmatter, record.body, record.path));
+        }
       }
       if (plan.calendar) await context.writeCalendarEvents(plan.calendar.next);
       await _executeTwoPhaseMoves(context, preparedMoves, completedMoves);
     } catch (error) {
-      await _rollback(context, originals, completedMoves, plan.calendar?.original || null);
+      await _rollback(context, originals, noteRollbacks, completedMoves, plan.calendar?.original || null);
       throw error;
     }
     const masterPaths = new Set([].concat(...[...plan.identitiesBySheet.values()]).map(identity => identity.record.path));

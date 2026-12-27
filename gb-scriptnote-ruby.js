@@ -17,7 +17,142 @@ function _snRubyConfirmDelete(message) {
   return Promise.resolve(false);
 }
 
+// 手入力・シート・登録ルールを描画した後、まだ読みのない文字だけを装飾する。
+const SN2_AI_RUBY_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+function _snAiRubySettings() {
+  const {base_url, model} = typeof chatLocalLlmSettings === 'function' ? chatLocalLlmSettings() : {
+    base_url: localStorage.getItem('chat-local-llm-base-url') || 'http://127.0.0.1:11434/v1',
+    model: localStorage.getItem('chat-model:local_llm') || localStorage.getItem('chat-local-llm-model'),
+  };
+  if (!model || /cloud|:\/\//i.test(model) || !SN2_AI_RUBY_HOSTS.includes(new URL(base_url).hostname)) return null;
+  return {base_url, model};
+}
+
+function _snAiRubyNodes(cell) {
+  const nodes = [];
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (/[一-鿿㐀-䶿]/u.test(node.data) && !node.parentElement.closest('[data-ruby], [data-auto-ruby]')) nodes.push(node);
+  }
+  return nodes;
+}
+
+function _snPaintAiRuby(cell, readings) {
+  const words = readings.filter(pair => /^[一-鿿㐀-䶿々〆ヶ]{1,32}$/u.test(pair?.text)
+    && /^[ぁ-ゖァ-ヺー]{1,64}$/u.test(pair?.ruby)).sort((a,b) => b.text.length - a.text.length);
+  if (!words.length) return;
+  const pattern = new RegExp(words.map(pair => pair.text).join('|'), 'gu');
+  const lookup = new Map(words.map(pair => [pair.text, pair.ruby]));
+  for (const node of _snAiRubyNodes(cell)) {
+    const fragment = document.createDocumentFragment();
+    let offset = 0;
+    for (const match of node.data.matchAll(pattern)) {
+      const span = document.createElement('span');
+      span.dataset.autoRuby = 'ai';
+      span.dataset.ruby = lookup.get(match[0]);
+      span.textContent = match[0];
+      fragment.append(node.data.slice(offset, match.index), span);
+      offset = match.index + match[0].length;
+    }
+    if (offset) {
+      fragment.append(node.data.slice(offset));
+      node.replaceWith(fragment);
+    }
+  }
+}
+
 Object.assign(ScriptNoteEditor.prototype, {
+
+  // Cloudで本体の原稿を開いた時も設定を保持し、生成や接続エラー表示は行わない。
+  _canUseLocalAiRuby() {
+    return SN2_AI_RUBY_HOSTS.includes(location.hostname) && typeof API_BASE === 'string'
+      && new URL(API_BASE, location.href).origin === location.origin
+      && typeof apiPost === 'function' && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  },
+
+  _queueAiRuby(cell) {
+    const ticket = {};
+    cell._snRubyTicket = ticket;
+    if (!cell._snAiRuby || !this._canUseLocalAiRuby()) return;
+    const state = this._snRubyState ||= { pending: new Map(), cache: new Map() };
+    if (state.doc !== this.doc) {
+      state.doc = this.doc;
+      state.pending.clear();
+      state.cache.clear();
+      state.failedUntil = 0;
+    }
+    state.pending.set(cell, ticket);
+    if (!state.timer && !state.running) {
+      state.timer = setTimeout(() => this._drainAiRuby(state), 200);
+    }
+  },
+
+  async _drainAiRuby(state) {
+    state.timer = null;
+    state.running = true;
+    try {
+      while (state.pending.size) {
+        const [cell, ticket] = state.pending.entries().next().value;
+        state.pending.delete(cell);
+        const doc = this.doc;
+        const current = () => cell.isConnected && this.host?.contains(cell) && this.doc === doc
+          && cell._snAiRuby && cell._snRubyTicket === ticket;
+        const editing = () => {
+          if (!cell.contains(document.activeElement)) return false;
+          if (!cell._snRubyAwaitBlur) {
+            cell._snRubyAwaitBlur = true;
+            cell.addEventListener('focusout', () => {
+              cell._snRubyAwaitBlur = false;
+              if (cell.isConnected && cell._snAiRuby) this._queueAiRuby(cell);
+            }, {once: true});
+          }
+          return true;
+        };
+        if (!current() || editing() || !this._canUseLocalAiRuby() || !_snAiRubyNodes(cell).length) continue;
+        if (state.failedUntil > Date.now()) continue;
+        const text = cell.textContent;
+        try {
+          const settings = _snAiRubySettings();
+          if (!settings) throw new Error('local');
+          const results = [];
+          // 長文でもリクエストを直列化し、同じ設定・本文の再描画では再生成しない。
+          for (const chunk of text.match(/[\s\S]{1,1200}/gu) || []) {
+            if (!current() || cell.textContent !== text || editing()) break;
+            if (!/[一-鿿㐀-䶿]/u.test(chunk)) continue;
+            const key = JSON.stringify([settings, chunk]);
+            let pairs = state.cache.get(key);
+            if (!pairs) {
+              const wait = (state.nextRequest || 0) - Date.now();
+              if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+              if (!current() || cell.textContent !== text || editing() || !this._canUseLocalAiRuby()
+                  || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings())) break;
+              const response = await apiPost('/chat/local-llm/ruby', {...settings, text: chunk},
+                {silentError: true, timeoutMs: 50000, redirect: 'error'});
+              state.nextRequest = Date.now() + 1050;
+              if (!Array.isArray(response?.readings)) throw new Error('invalid');
+              pairs = response.readings;
+              if (this.doc !== doc) break;
+              if (state.cache.size >= 256) state.cache.delete(state.cache.keys().next().value);
+              state.cache.set(key, pairs);
+            }
+            results.push(...pairs);
+          }
+          if (!current() || cell.textContent !== text || editing()
+              || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings())) continue;
+          _snPaintAiRuby(cell, results);
+          this._adjustRubySpacing?.();
+        } catch {
+          if (!current()) continue;
+          state.failedUntil = Date.now() + 30000;
+          if (typeof showStatus === 'function') showStatus('AIルビを取得できません。このPCのローカルLLM設定を確認し、AIルビを入れ直してください', true);
+        }
+      }
+    } finally {
+      state.running = false;
+    }
+  },
 
   _refreshAutoRubyDisplay() {
     this.host?.querySelectorAll('.sn2-text, .sn2-custom-text').forEach((textEl) => {

@@ -27,6 +27,8 @@
   const GAP = 3;
   const CARD_BUDGET_MS = 8; // 1回の描画の区切りでカードを作る時間の上限
   const SERVER_SORTS = new Set(['name', 'modified', 'created']);
+  // これ以下の件数は、件数の確認と同じ要求で全項目を受け取る（先頭だけ先に描く必要が無い）
+  const HEAD_MIN_ITEMS = 240;
   const KIND_OF_TYPE = { folder: 'folder', database: 'folder', image: 'image', video: 'video', audio: 'audio', page: 'note', other: 'other' };
   const KIND_CHOICES = [['folder', 'フォルダ'], ['image', '画像'], ['video', '動画'], ['audio', '音声'], ['page', 'ノート'], ['other', 'その他']];
   const UNAVAILABLE_TIP = '大きなフォルダでは使えません';
@@ -208,14 +210,26 @@
       // 件数判定だけの最初の要求では、大きなフォルダの本文・フォーム階層を作らない。手元に一覧の写しが無い
       // 小さなフォルダ（初訪問）だけは、件数がしきい値以下だった場合に限り同じ要求で詳細つきの全項目を受け取り、
       // /browse を直列に待たない（サーバーは件数を数えてから詳細を作るので、大きなフォルダの負担は変わらない）。
+      // 先頭の画面だけ先に描ける時（context.wantHead）は、少ない件数だけ全項目を受け取り、それより多い小さなフォルダは
+      // 名前だけの一覧を受け取る（全項目の中身を読み終えるまで何も描けないのを避ける。gb-folder.part01.part02.js）。
+      const wantHead = context.wantHead === true && typeof context.onSmallNames === 'function';
+      const headSort = wantHead && typeof _folderReadListSort === 'function' ? _folderReadListSort() : null;
+      const headSortKey = headSort?.key || 'manual';
+      const headServerSort = headSortKey === 'modified' || headSortKey === 'created' ? headSortKey : 'name';
+      const hasCustomManual = headSortKey === 'manual' && typeof getManualOrder === 'function' && getManualOrder(path)?.length > 0;
+      const headLimit = headSortKey === 'manual' && !hasCustomManual ? 96 : 160;
       const smallDetail = typeof context.onSmallFolder === 'function' && threshold > 0 && context.wantSmallFolderItems === true
-        ? '&small_folder_limit=' + Math.min(3000, Math.trunc(threshold)) + '&small_folder_detail=true' : '';
+        ? '&small_folder_limit=' + Math.min(wantHead ? HEAD_MIN_ITEMS : 3000, Math.trunc(threshold)) + '&small_folder_detail=true'
+          + (wantHead ? '&names_limit=' + Math.min(3000, Math.trunc(threshold)) + '&head_limit=' + headLimit
+            + '&head_sort=' + encodeURIComponent(headSortKey)
+            + (headServerSort !== 'name' ? '&sort=' + headServerSort + '&order=asc' : '')
+            + '&head_order=' + (headSort?.order === 'desc' ? 'desc' : 'asc') : '') : '';
       const probePath = '/browse-page?path=' + encodeURIComponent(path) + '&limit=1&at=0&all_files=true' + smallDetail + hiddenParam();
       // 件数判定だけの最初の要求では本文・フォーム階層を作らない。大きなフォルダでは
       // この結果を使ってすぐページ取得へ進み、小さなフォルダは従来の /browse 経路へ
       // 戻る。認証・一覧順序は既存の入口で維持する。
       probe = await timedFetch(probePath,
-        { silentError: true, ...(context.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : {}) });
+        { silentError: true, foreground: true, ...(context.forceRefresh ? { skipBrowseCache: true, cache: 'reload' } : {}) });
     } catch (error) {
       if (stale()) return false;
       deactivate();
@@ -228,6 +242,7 @@
     const totalAll = stillListing ? 0 : Number(probe?.total_unfiltered ?? probe?.total);
     if (!stillListing && (!Number.isFinite(totalAll) || totalAll <= threshold)) {
       if (probe?.complete_small_folder === true && Array.isArray(probe.items)) context.onSmallFolder?.(probe.items);
+      else if (Array.isArray(probe?.names)) context.onSmallNames?.(probe);
       // 一覧の世代を渡し、同じ世代の一覧を手元に持っていれば取り直さずに描けるようにする（gb-folder.part01.part00.js）
       context.onSmallProbe?.(probe);
       if (typeof probe?.watch_token === 'string') context.onWatchToken?.(probe.watch_token);
@@ -337,7 +352,7 @@
     // 重いstat処理で塞がない。2回目以降と明示更新は従来どおり詳細を返す。
     const paintOnly = page === 0 && !st.loadedOnce && !(options && options.detail === true);
     const detail = !paintOnly;
-    const request = force ? { silentError: true, skipBrowseCache: true, cache: 'reload' } : { silentError: true };
+    const request = { silentError: true, ...(force ? { skipBrowseCache: true, cache: 'reload' } : {}), ...(!st.loadedOnce ? { foreground: true } : {}) };
     const promise = timedFetch('/browse-page?' + queryOf(st) + '&all_files=true&detail=' + (detail ? 'true' : 'false') + '&limit=' + PAGE + '&at=' + (page * PAGE), request)
       .then(result => {
         if (st.inFlight.get(page) === promise) st.inFlight.delete(page);

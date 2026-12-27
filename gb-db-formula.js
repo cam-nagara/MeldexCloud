@@ -166,7 +166,7 @@ function formulaEval(ast, ctx) {
           const ln = _formulaNumberOrNull(lv);
           const rn = _formulaNumberOrNull(rv);
           if (ln !== null && rn !== null) return ln + rn;
-          return (typeof lv === 'string' || typeof rv === 'string') ? String(lv) + String(rv) : toNum(lv) + toNum(rv);
+          return (typeof lv === 'string' || typeof rv === 'string' || lv instanceof String || rv instanceof String) ? String(lv) + String(rv) : toNum(lv) + toNum(rv);
         }
         case '-': return toNum(lv) - toNum(rv);
         case '*': return toNum(lv) * toNum(rv);
@@ -196,6 +196,12 @@ function _formulaNumberOrNull(v) {
 }
 
 function toNum(v) {
+  // ロールアップの「値の一覧」は文字。数として足し引きすると違う数字になるので、計算できないと知らせる。
+  if (v instanceof String && v.rollupList) {
+    const error = new Error('ロールアップ「' + v.rollupList + '」は値の一覧のため、数としては計算できません');
+    error.rollupUnavailable = true;
+    throw error;
+  }
   const n = _formulaNumberOrNull(v);
   return n === null ? 0 : n;
 }
@@ -425,11 +431,22 @@ function formulaCallFn(name, args, ctx) {
         nextStack.add(pname);
         const result = formulaEvalForEntity(ptc.formula, ctx.entity || {}, {
           propTypes: ctx.propTypes,
+          dbPath: ctx.dbPath || '',
           vars: ctx.vars || {},
           formulaStack: nextStack,
         });
-        if (result.error) throw new Error(result.error);
+        if (result.error) {
+          const nested = new Error(result.error);
+          if (result.pending) nested.rollupPending = result.pending;
+          if (result.rollupUnavailable) nested.rollupUnavailable = true;
+          throw nested;
+        }
         return result.value ?? '';
+      }
+      // ロールアップ列には保存された値が無い。空として計算を続けず、参照先から集計した値を使う
+      // （集計できない時は計算できないと知らせる）。
+      if (ptc?.type === 'rollup' && ptc.relationProp && typeof rollupValueForFormula === 'function') {
+        return rollupValueForFormula(pname, ptc, ctx.entity || {}, ctx.propTypes, ctx.dbPath || '');
       }
       const vals = ctx.entity?.[pname];
       if (!vals || vals.length === 0) return '';
@@ -516,10 +533,15 @@ function formulaEvalForEntity(formulaSrc, entityData, options = {}) {
       entity: entityData,
       vars: options.vars || {},
       propTypes: _formulaPropTypesFromOptions(options),
+      dbPath: options.dbPath || '',
       formulaStack: options.formulaStack || new Set(),
     });
-    return { value: result, error: null };
+    return { value: result instanceof String ? String(result) : result, error: null };
   } catch (e) {
-    return { value: '', error: e.message };
+    // pending: 計算に使うロールアップの参照先を読み込み中。終わったら計算し直せる。
+    const failed = { value: '', error: e.message };
+    if (e.rollupUnavailable) failed.rollupUnavailable = true;
+    if (e.rollupPending) failed.pending = e.rollupPending;
+    return failed;
   }
 }

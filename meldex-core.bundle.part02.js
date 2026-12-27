@@ -1,3 +1,52 @@
+  if (!width || !ellipsizeFn) {
+    el.textContent = ellipsizeFn ? ellipsizeFn(text, 60) : text;
+    return;
+  }
+  const style = getComputedStyle(el);
+  const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const paddingX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+  const available = Math.max(0, width - paddingX);
+  if (text.length < 2 || _ellipsisMeasureWidth(text, font) <= available) {
+    el.textContent = text;
+    return;
+  }
+  // 収まる最大文字数(maxChars)を二分探索。1以下はellipsizePathが安全フォールバックする
+  // （中略せず全文を返す）ため、探索の下限は2からにする。
+  let lo = 2, hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (_ellipsisMeasureWidth(ellipsizeFn(text, mid), font) <= available) lo = mid;
+    else hi = mid - 1;
+  }
+  el.textContent = ellipsizeFn(text, lo);
+}
+if (typeof window !== 'undefined') window.applyMiddleEllipsis = applyMiddleEllipsis;
+
+let _saveDialogQueue = [];
+let _saveDialogActive = false;
+
+function _isSaveSuccessStatusMessage(msg, isError, options) {
+  if (isError || options?.skipSaveDialog || options?.passiveSave) return false;
+  if (!options?.showSaveDialog) return false;
+  const text = String(msg || '');
+  if (!text.includes('保存')) return false;
+  if (/失敗|キャンセル|中止|できません|未保存|保存する|保存先|保存ダイアログ/.test(text)) return false;
+  if (/既に保存済み/.test(text)) return false;
+  return /保存しました|保存完了/.test(text);
+}
+
+function _drainSaveDialogQueue() {
+  if (_saveDialogActive) return;
+  const item = _saveDialogQueue[0];
+  if (!item) return;
+  if (typeof cfAlert !== 'function') {
+    item.retries = (item.retries || 0) + 1;
+    if (item.retries <= 20) {
+      setTimeout(_drainSaveDialogQueue, 50);
+      return;
+    }
+    _saveDialogQueue.shift();
+    if (typeof alert === 'function') {
       alert(item.message);
       item.resolve(true);
     } else {
@@ -192,6 +241,14 @@ function showStatus(msg, isError, options) {
     _endStatusProgress(text, isError);
   }
   if (!el) {
+    const toast = document.getElementById('standalone-toast');
+    if (toast && text) {
+      toast.textContent = text;
+      toast.classList.toggle('error', !!isError);
+      toast.classList.add('visible');
+      clearTimeout(toast._statusTimer);
+      toast._statusTimer = setTimeout(() => toast.classList.remove('visible'), isError ? 6000 : 2600);
+    }
     console.log((isError ? 'ERROR: ' : '') + text);
     if (_isSaveSuccessStatusMessage(text, isError, options)) _queueSaveDialog(text);
     return;
@@ -841,60 +898,3 @@ async function loadThemeFromServer() {
     const manager = window.MeldexThemeManager;
     if (!manager?.applyDefaultTheme) return;
     const themeId = typeof manager.getDefaultThemeId === 'function'
-      ? manager.getDefaultThemeId()
-      : (localStorage.getItem('meldex-default-theme-id') || localStorage.getItem('editor-theme-name') || '');
-    manager.applyDefaultTheme(themeId, { silent: true, preserveStoredThemeUi: true, skipHistory: true });
-  } catch (error) {
-    try { console.warn('テーマを復元できませんでした', error); } catch {}
-  }
-}
-
-// 既定テーマと保存値の復元は gb-theme-manager が DOMContentLoaded で
-// 一度だけ行う。ここで同じテーマを重ねると全パネルの配色・配置が二度走る。
-document.addEventListener('DOMContentLoaded', () => {
-  if (window.parent !== window) inheritParentTheme();
-  // アイコン置換
-  replaceIcons();
-});
-
-
-/* === meldex-core.part02.js === */
-/* meldex-core.part02.js */
-function closeColHeaderMenu() {
-  document.querySelectorAll('.gb-context-menu').forEach(el => el.remove());
-}
-
-function _normalizeCoreAnnotationOpacity(value, fallback = 1) {
-  const opacity = Number(value);
-  if (!Number.isFinite(opacity)) return fallback;
-  return Math.max(0, Math.min(1, opacity));
-}
-
-function _coreAnnotationDistanceToSegment(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  if (!dx && !dy) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-function _coreAnnotationElementHit(el, x, y, tolerance = 10) {
-  try {
-    const point = new DOMPoint(x, y);
-    if (typeof el.isPointInStroke === 'function' && el.isPointInStroke(point)) return true;
-    if (typeof el.isPointInFill === 'function' && el.isPointInFill(point)) return true;
-  } catch {}
-  if (el?.tagName?.toLowerCase?.() === 'rect') {
-    const rx = Number(el.getAttribute('x')) || 0;
-    const ry = Number(el.getAttribute('y')) || 0;
-    const rw = Number(el.getAttribute('width')) || 0;
-    const rh = Number(el.getAttribute('height')) || 0;
-    return x >= rx - tolerance && x <= rx + rw + tolerance && y >= ry - tolerance && y <= ry + rh + tolerance;
-  }
-  if (typeof el.getTotalLength === 'function' && typeof el.getPointAtLength === 'function') {
-    try {
-      const total = el.getTotalLength();
-      const step = Math.max(4, total / 80);
-      for (let pos = 0; pos <= total; pos += step) {
-        const a = el.getPointAtLength(pos);
-        const b = el.getPointAtLength(Math.min(total, pos + step));

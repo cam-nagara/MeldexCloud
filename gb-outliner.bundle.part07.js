@@ -1,3 +1,10 @@
+    queueRows(parent, row, markPending);
+    return finish;
+  }
+  try {
+    _folderApplySavedDropResults(parent, [row], []);
+    markPending();
+  } catch (error) { try { finish(false); } catch {} console.warn('[copy preview] 表示に失敗', error); }
   return finish;
 }
 
@@ -245,6 +252,7 @@ function _pushCreatedOutlinerItemsHistory(createdItems, label, scope, options = 
   if (typeof historyPush !== 'function' || !createdItems.length) return null;
   const records = createdItems.map(item => ({ ...item, trashRef: null }));
   const refresh = async () => {
+    _outlinerInMemorySyncedFolders.clear();
     if (typeof options.refresh === 'function') { await options.refresh(); return; }
     await _outlinerSyncFoldersOrReload(records.map(record => _outlinerParentPath(record.path)));
   };
@@ -890,11 +898,3 @@ async function showTreeContextMenu(x, y, nodeEl, nodeData, labelEl) {
   if (!isMulti && isEntity && window.MeldexTopicPlacementUI) {
     const topicSource = window.MeldexTopicPlacementUI.treeSource(nodeData);
     if (topicSource) {
-      window.MeldexTopicPlacementUI.menuItems(topicSource).forEach(item => {
-        addMenuItem(item.label, () => {
-          closeTreeContextMenu();
-          item.action();
-        }, null, item.icon);
-      });
-      addSep();
-    }

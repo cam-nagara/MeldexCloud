@@ -285,6 +285,7 @@ class ScriptNoteEditor {
       if (!current || current.generation !== conflictGeneration) return false;
     }
     const previousDocument = this.doc;
+    const sameRowsetFile = previousDocument && path && path === this._path;
     const previousFilter = JSON.stringify(this._captureScenarioViewFilter?.() ?? null);
     const canKeepReloadBody = !!(previousDocument && path && path === this._path
       && !this._dirty && !this._imeComposing
@@ -312,6 +313,11 @@ class ScriptNoteEditor {
     }
     this._dirty = false;
     this.doc = createScriptNoteDoc(parsed);
+    // 同じファイルの再読み込みでは未登録の組み合わせを維持する。
+    const rowsetSettings = doc => JSON.stringify([doc.layoutMode, doc.editor?.rowsetTemplate, doc.editor?.templateRowset]);
+    if (!sameRowsetFile || rowsetSettings(previousDocument) !== rowsetSettings(this.doc)) {
+      this._restoreTemplateRowset?.(this.doc.editor.templateRowset);
+    }
     // 削除検知用の行ID スナップショット
     this._lastSavedRowIds = createScriptNoteRowIdSet(this.doc);
     // rowsで使用中のタイプをcharactersに自動登録
@@ -378,6 +384,13 @@ class ScriptNoteEditor {
       // 文書の区切りは新しくし、古い確認・ポップアップの変更は無効にする。
       // 表示中の行と書式の参照だけを、内容が同じ新しい文書へ引き継ぐ。
       Object.assign(this.doc, previousDocument);
+      // 同一内容を再利用する場合も、処理途中だったAIルビを新しい文書へ引き継ぐ。
+      if (this._snRubyState?.doc === previousDocument) {
+        this._snRubyState.doc = this.doc;
+        for (const cell of this.host.querySelectorAll('.sn2-text')) {
+          if (cell._snAiRuby && !cell.querySelector('[data-auto-ruby="ai"]')) this._queueAiRuby?.(cell);
+        }
+      }
       if (hasMetadata) this.doc.meldex = metadata; else delete this.doc.meldex;
       this._updateGridCellSelectionUI?.();
       this._updateTextCellSelectionUI?.();
@@ -1253,6 +1266,14 @@ class ScriptNoteEditor {
     if (textEl) {
       const ecText = this._resolveCharaColors(chara, '_text');
       const ts = chara?.textStyle || {};
+      if (!!textEl._snAiRuby !== (ts.aiRuby === true)) {
+        textEl._snAiRuby = ts.aiRuby === true;
+        if (textEl._snAiRuby) this._queueAiRuby?.(textEl);
+        else {
+          textEl._snRubyTicket = null;
+          textEl.querySelectorAll('[data-auto-ruby="ai"]').forEach(span => span.replaceWith(span.textContent));
+        }
+      }
       const roleText = { bgColor: ts.bgColor || ecText.bgColor, textColor: ts.textColor || ecText.textColor, fontWeight: ts.fontWeight || chara?.fontWeight, fontStyle: ts.fontStyle || chara?.fontStyle, fontSize: ts.fontSize || chara?.fontSize, fontFamily: ts.fontFamily || chara?.fontFamily, textStrokeColor: ts.textStrokeColor || chara?.textStrokeColor, textStrokeWidth: ts.textStrokeWidth || chara?.textStrokeWidth, leftAccent: ts.leftAccent, underline: ts.underline, accentColor: ts.accentColor || chara?.accentColor };
       setStyle(textEl, resolve(colStyles._text, roleText), false);
       textEl.style.paddingLeft = '';
@@ -1672,6 +1693,7 @@ class ScriptNoteEditor {
         + (colWidths._text || 300) + customCols.reduce((s, c) => s + (colWidths[c.id] || c.width || 80), 0);
       editor.style.setProperty('--sn2-column-width', estWidth + 'px');
     }
+    this._syncRoleManagementDirection?.(viewMode);
     editor.dataset.border = this.doc.editor?.borderMode || 'all';
     editor.style.setProperty('--sn2-border-color', this.doc.editor?.borderColor || 'var(--border)');
     { const bw = String(this.doc.editor?.borderWidth || '1px');

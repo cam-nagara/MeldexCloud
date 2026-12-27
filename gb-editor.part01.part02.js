@@ -16,6 +16,7 @@
     if (el.dataset.standaloneFileInput === '1' && e.dataTransfer.files?.length) return;
     // パネル操作系のD&Dはスキップ
     if (MeldexDnD.isPanelDnD(Array.from(types), e.ctrlKey)) return;
+    if (!e.altKey && window.MeldexNoteEmbedBlock?.MIME && Array.from(types).includes(window.MeldexNoteEmbedBlock.MIME)) return;
 
     e.preventDefault();
     e.stopPropagation();
@@ -180,6 +181,7 @@
       document.execCommand('insertText', false, plainText);
     }
   });
+  setupEditableDragSource(el);
 }
 window.MeldexSetupEditableDropHandler = setupEditableDropHandler;
 // page-content と entity-freetext にドロップハンドラを設定
@@ -208,7 +210,8 @@ function _noteAnnotationDropLinkText(annData) {
 }
 
 function setupEditableDragSource(el) {
-  if (!el) return;
+  if (!el || el.dataset.meldexDragSourceInstalled === '1') return;
+  el.dataset.meldexDragSourceInstalled = '1';
   el.addEventListener('dragstart', (e) => {
     const media = e.target?.closest?.('.embed-media');
     if (media && el.contains(media) && e.dataTransfer) {

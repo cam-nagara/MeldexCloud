@@ -1,3 +1,11 @@
+      window.MeldexTopicPlacementUI.menuItems(topicSource).forEach(item => {
+        addMenuItem(item.label, () => {
+          closeTreeContextMenu();
+          item.action();
+        }, null, item.icon);
+      });
+      addSep();
+    }
   }
 
   if (isMulti) {
@@ -890,11 +898,3 @@ function _outlinerCreateParentPath(parentPath, type) {
     return /^(?:[a-z]:\/|\/\/)/i.test(value) ? value.toLowerCase() : value;
   };
   const home = key(_homeFolderPath), parent = key(parentPath);
-  if (parent.split('/').includes('..')) return _homeFolderPath;
-  // Cloudのフォルダパネルは同じ場所をルート別名つきの表記で持つ。文字列の比較だけではホーム配下と
-  // 判定できず、ホーム配下のフォルダで作ったフォームがホーム直下へ作られていた。保存先の実際の位置で比べる。
-  const located = path => {
-    try {
-      const provider = typeof MeldexRuntimeAdapter !== 'undefined' && MeldexRuntimeAdapter.isBrowserDataMode?.() === true
-        && typeof MeldexStorageAdapter !== 'undefined' ? MeldexStorageAdapter.getProvider?.() : null;
-      if (typeof provider?._dropboxLocation !== 'function') return null;

@@ -1,13 +1,19 @@
 {
   "type": "meldex-public-manual-versions",
   "schema_version": 1,
-  "latest": "0.7.1225",
+  "latest": "0.7.1226",
   "versions": [
     {
-      "version": "0.7.1225",
-      "label": "v0.7.1225（最新版）",
+      "version": "0.7.1226",
+      "label": "v0.7.1226（最新版）",
       "url": "manual.html",
       "latest": true
+    },
+    {
+      "version": "0.7.1225",
+      "label": "v0.7.1225",
+      "url": "manual-versions/v0.7.1225/manual.html",
+      "latest": false
     },
     {
       "version": "0.7.1224",

@@ -1,3 +1,13 @@
+  }
+  return null;
+}
+
+function _isTrustedEmbeddedMessage(e) {
+  return !!_getTrustedEmbeddedMessageIframe(e);
+}
+
+function _syncViewerCurrentFileFromMessage(msg) {
+  const path = typeof msg?.path === 'string' ? msg.path : '';
   if (!path) return false;
   const previous = window._meldexEmbeddedViewerFilePath || '';
   // 画像を開いた後でツリーの別の行を選んだ場合、最初の画像の読み込み通知が
@@ -888,13 +898,3 @@ function showMobileToolMenu(e) {
   }
   items.forEach(it => {
     if (!it) { const sep = document.createElement('div'); sep.className = 'gb-context-menu-sep'; sep.setAttribute('role', 'separator'); menu.appendChild(sep); return; }
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = 'gb-context-menu-item';
-    row.setAttribute('role', 'menuitem');
-    row.textContent = it.label;
-    row.addEventListener('click', () => { closeMenu(false); try { it.action(); } catch {} });
-    menu.appendChild(row);
-  });
-  document.body.appendChild(menu);
-  const br = btn.getBoundingClientRect();

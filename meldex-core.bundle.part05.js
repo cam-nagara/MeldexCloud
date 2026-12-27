@@ -1,3 +1,60 @@
+function initStandaloneMarkup(container, getTargetPath) {
+  const _svgNS = 'http://www.w3.org/2000/svg';
+  const _ann = { active: false, tool: 'pen', color: PALETTE_COLORS[7] || '#c48080', opacity: 1, drawing: false, path: [], pressures: [] };
+  let _loadAnnotationsSeq = 0;
+
+  const svg = document.createElementNS(_svgNS, 'svg');
+  svg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:10;pointer-events:none;overflow:visible;';
+  const hitRect = document.createElementNS(_svgNS, 'rect');
+  hitRect.setAttribute('width', '100%'); hitRect.setAttribute('height', '100%');
+  hitRect.setAttribute('fill', 'transparent'); hitRect.setAttribute('pointer-events', 'none');
+  svg.appendChild(hitRect);
+  const layer = document.createElementNS(_svgNS, 'g');
+  svg.appendChild(layer);
+  if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
+  container.appendChild(svg);
+
+  function _pathD(pts) {
+    if (pts.length < 2) return '';
+    return 'M ' + pts[0][0] + ' ' + pts[0][1] + pts.slice(1).map(p => ' L ' + p[0] + ' ' + p[1]).join('');
+  }
+  function _toCoords(cx, cy) {
+    const r = svg.getBoundingClientRect();
+    return {
+      x: cx - r.left + (container.scrollLeft || 0),
+      y: cy - r.top + (container.scrollTop || 0),
+    };
+  }
+  function _getUser() { try { return JSON.parse(localStorage.getItem('meldex-user') || '{}').name || 'anonymous'; } catch { return 'anonymous'; } }
+
+  function _saNormalizeOpacity(value, fallback = 1) {
+    return _normalizeCoreAnnotationOpacity(value, fallback);
+  }
+
+  let _saLastSaveFailureAt = 0;
+  function _saReportSaveFailure(error, message = 'アノテートの保存に失敗しました') {
+    const now = Date.now();
+    if (typeof showStatus === 'function' && now - _saLastSaveFailureAt > 1500) {
+      showStatus(message, true);
+      _saLastSaveFailureAt = now;
+    }
+    try { console.warn(message, error); } catch {}
+  }
+
+  async function _saUpdateAnnotation(annId, payload) {
+    if (!annId || typeof apiPut !== 'function') return null;
+    return apiPut('/annotations/' + encodeURIComponent(annId), payload);
+  }
+
+  async function _saDeleteAnnotation(annId) {
+    if (!annId || typeof apiDelete !== 'function') return null;
+    return apiDelete('/annotations/' + encodeURIComponent(annId));
+  }
+
+  async function _saDeleteNoteElement(note) {
+    const annId = note?.dataset?.annId || '';
+    try {
+      if (annId) await _saDeleteAnnotation(annId);
       note?.remove();
     } catch (error) {
       _saReportSaveFailure(error, '付箋を削除できませんでした');
@@ -841,60 +898,3 @@ function _isNativeContextMenuSurface(target) {
 document.addEventListener('contextmenu', (e) => {
   if (_isNativeContextMenuSurface(e.target)) return;
   if (!e.target.matches('input, textarea')) e.preventDefault();
-}, true);
-
-// ============================================================
-// 確認ダイアログ（モーダル）
-// ============================================================
-let _showConfirmDialogSeq = 0;
-function showConfirmDialog(message, onOk, onCancel) {
-  const focusReturnTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const dialogId = 'show-confirm-dialog-' + (++_showConfirmDialogSeq);
-  if (typeof window.GBUI?.createModal !== 'function') {
-    throw new Error('確認ダイアログを初期化できませんでした。');
-  }
-
-  const body = document.createElement('div');
-  body.id = dialogId + '-body';
-  body.className = 'modal-body show-confirm-dialog-body';
-  body.dataset.e2eId = 'show-confirm-dialog-body';
-  body.textContent = String(message ?? '');
-
-  const buttonRow = document.createElement('div');
-  buttonRow.className = 'btn-row show-confirm-dialog-actions';
-  buttonRow.dataset.e2eId = 'show-confirm-dialog-actions';
-
-  // 2026-08-13: 133ダイアログ統一で外枠が旧 .modal から共通の .gb-modal へ変わり、
-  // .modal button 側にしか無かった見た目（パディング・枠線・サイズ）が当たらなくなって
-  // いた。cancel-btn/ok-btn/primary は既存のE2E・呼び出し側が参照するクラス名なので残し、
-  // 見た目は他の共通ダイアログ（例: db-template-editor-ui の cancel/save ボタン）と揃える
-  // 共通ボタンクラスを追加する。
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'gb-btn gb-btn-sm cancel-btn';
-  cancelBtn.dataset.e2eId = 'show-confirm-dialog-cancel';
-  cancelBtn.textContent = 'キャンセル';
-
-  const okBtn = document.createElement('button');
-  okBtn.type = 'button';
-  okBtn.className = 'gb-btn gb-btn-sm gb-btn-primary primary ok-btn';
-  okBtn.dataset.e2eId = 'show-confirm-dialog-ok';
-  okBtn.textContent = 'OK';
-
-  buttonRow.append(cancelBtn, okBtn);
-  let confirmed = false;
-  const modalApi = window.GBUI.createModal({
-    id: dialogId,
-    title: '確認',
-    body,
-    footer: buttonRow,
-    variant: 'standard',
-    extraClass: 'show-confirm-dialog',
-    geometryKey: 'show-confirm-dialog',
-    initialFocus: okBtn,
-    returnFocus: focusReturnTarget || undefined,
-    closeLabel: '確認を閉じる',
-    closeOnEsc: true,
-    closeOnOverlay: true,
-    onClose: () => {
-      if (confirmed) onOk?.();

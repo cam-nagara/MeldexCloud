@@ -1,3 +1,11 @@
+  if (parent.split('/').includes('..')) return _homeFolderPath;
+  // Cloudのフォルダパネルは同じ場所をルート別名つきの表記で持つ。文字列の比較だけではホーム配下と
+  // 判定できず、ホーム配下のフォルダで作ったフォームがホーム直下へ作られていた。保存先の実際の位置で比べる。
+  const located = path => {
+    try {
+      const provider = typeof MeldexRuntimeAdapter !== 'undefined' && MeldexRuntimeAdapter.isBrowserDataMode?.() === true
+        && typeof MeldexStorageAdapter !== 'undefined' ? MeldexStorageAdapter.getProvider?.() : null;
+      if (typeof provider?._dropboxLocation !== 'function') return null;
       const location = provider._dropboxLocation(path);
       return [String(location.namespaceKind || 'home'), String(location.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()];
     } catch (_) { return null; }
@@ -889,12 +897,3 @@ function _outlinerKeyboardRestoreFocus(row, focusSeq) {
   _outlinerKeyboardMarkActive();
   try { row.focus({ preventScroll: true }); } catch {}
 }
-
-// ↑/↓/Home/Endなどの選択移動専用。開く処理は行わない（§2.4・§5 Phase1）。
-// 実際の選択・フォーカス・オプションパネル対象更新は gb-outliner-activation.js の
-// selectNodeOnly() へ委譲し、マウスクリックと同じ一経路にする。
-function _outlinerKeyboardSelectNode(nodeEl) {
-  const row = _outlinerKeyboardRow(nodeEl);
-  if (!nodeEl || !row) return false;
-  const focusSeq = ++_outlinerKeyboardFocusSeq;
-  window.GBOutlinerActivation?.selectNodeOnly(nodeEl, { focus: false });

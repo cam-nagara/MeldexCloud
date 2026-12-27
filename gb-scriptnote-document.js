@@ -34,7 +34,13 @@ function _scriptNoteNormalizeRows(rows, now) {
   };
   const normalized = Array.isArray(rows) ? rows.map((row, index) => {
     const item = _scriptNotePlainObject(row);
-    return {
+    const rawStyles = Array.isArray(item.textStyles) ? item.textStyles.filter(span => (
+      span && typeof span === 'object'
+      && Number.isInteger(span.start) && Number.isInteger(span.end)
+      && span.start >= 0 && span.end > span.start
+      && typeof span.style === 'string' && span.style.trim()
+    )).map(span => ({ start: span.start, end: span.end, style: span.style.trim() })) : [];
+    const out = {
       ...item,
       id: uniqueRowId(item.id, index),
       role: String(item.role || ''),
@@ -53,6 +59,9 @@ function _scriptNoteNormalizeRows(rows, now) {
       text: String(item.text || ''),
       columns: _scriptNotePlainObject(item.columns),
     };
+    if (rawStyles.length) out.textStyles = rawStyles;
+    else delete out.textStyles;
+    return out;
   }) : [];
   if (normalized.length) return normalized;
   return [{

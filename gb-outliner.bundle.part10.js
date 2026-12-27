@@ -1,3 +1,11 @@
+// ↑/↓/Home/Endなどの選択移動専用。開く処理は行わない（§2.4・§5 Phase1）。
+// 実際の選択・フォーカス・オプションパネル対象更新は gb-outliner-activation.js の
+// selectNodeOnly() へ委譲し、マウスクリックと同じ一経路にする。
+function _outlinerKeyboardSelectNode(nodeEl) {
+  const row = _outlinerKeyboardRow(nodeEl);
+  if (!nodeEl || !row) return false;
+  const focusSeq = ++_outlinerKeyboardFocusSeq;
+  window.GBOutlinerActivation?.selectNodeOnly(nodeEl, { focus: false });
   _outlinerKeyboardRestoreFocus(row, focusSeq);
   row.scrollIntoView({ block: 'nearest' });
   return true;

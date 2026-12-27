@@ -191,7 +191,10 @@
         if (importError) throw importError;
         return true;
       }
-      const handled = await _reloadComponent(tab) || (path ? await _reloadLegacyTab(tab, path, label, current.paneId) : false);
+      const handled = await _withTextEditorsHeld(current.paneId, tab.type || '', async () => {
+        const handled = await _reloadComponent(tab) || (path ? await _reloadLegacyTab(tab, path, label, current.paneId) : false);
+        return handled;
+      });
       if (!handled) {
         if (typeof showStatus === 'function') showStatus('この表示は再読み込み対象ではありません', true);
         return false;
@@ -216,12 +219,22 @@
   async function reloadCurrentOpenFile(event) {
     const editor = window.GBEditorHost?.get();
     if (editor?.reload) {
-      // 保存待ちの入力を先に保存してから読み直す。保存の前に読み直すと、画面は古い内容に戻るのに
-      // 保存だけは後から成功し、続けて入力すると保存済みの文字が古い画面の内容で上書きされて消えていた。
-      if (typeof editor.flush === 'function') { try { await editor.flush(); } catch {} }
-      return editor.reload();
+      // 画面からの操作（再読み込みボタン）ではない読み直しは、本文を入力中なら入力を終えるまで待つ
+      // （メインのノート・サブパネルのノート）。保存待ちの入力だけは先に保存する。
+      if (!event && _hostBeingEdited(editor)) {
+        if (typeof editor.flush === 'function') { try { await editor.flush(); } catch {} }
+        _deferHostReloadUntilIdle(editor);
+        return true;
+      }
+      return _reloadHost(editor);
     }
     const current = _currentTarget(event);
+    const currentType = current.tab?.type || '';
+    if (!event && current.tab && TEXT_EDITOR_TYPES.has(currentType) && _paneHasOpenTextEditor(current.paneId)) {
+      await _saveBeforeDeferredReload(current);
+      _deferReloadUntilEditorCloses(current, _paneHasOpenTextEditor);
+      return true;
+    }
     if (!event || !DB_VIEW_TYPES.has(current.tab?.type)) return _reloadCurrentOpenFile(event, current);
     const key = _tabPath(current.tab);
     if (manualReloads.has(key)) return manualReloads.get(key);
@@ -259,8 +272,80 @@
     return !!(editing && active.closest('td, th, .entity-rename-input, .db-form-view, .gb-form-field'));
   }
 
+  // ノートとトピックの本文も、入力中（本文の欄に焦点がある間）は読み直さない。読み直しは本文を描き直すので、
+  // キャレットと変換中の文字が外れ、遅い保存先では読み取りを待つ間に打った文字が描き直しで消えていた（2026-12-25）。
+  const TEXT_EDITOR_TYPES = new Set(['page', 'entity']);
+  function _paneElement(paneId) {
+    const id = String(paneId || '');
+    return id ? Array.from(document.querySelectorAll('.gb-pane[data-pane-id]')).find(pane => pane.dataset.paneId === id) || null : null;
+  }
+  function _paneHasOpenTextEditor(paneId) {
+    const pane = _paneElement(paneId);
+    const active = document.activeElement;
+    return !!(pane && active && pane.contains(active) && active.isContentEditable);
+  }
+
+  // 待つ前に、保存待ちの入力だけは保存しておく（外部の内容と食い違えば、保存の側が競合として知らせる）。
+  async function _saveBeforeDeferredReload(target) {
+    await _flushPendingEditorBeforeReload(target.tab?.type || '', _tabPath(target.tab));
+    try { await window.GBEditorHost?.get?.()?.flush?.(); } catch {}
+    const detail = _paneElement(target.paneId)?.querySelector('.meldex-entity-detail');
+    const saved = await Promise.resolve(detail?._meldexEntityDetailController?.flush?.()).catch(() => false);
+    if (saved === false && typeof showStatus === 'function') {
+      showStatus('トピックの未保存の変更を保存できないため、再読み込みを見送りました', true);
+    }
+  }
+
+  // 読み直している間は、本文の欄を一時的に入力できない状態にする。読み取りが遅い時、その間に打った文字が
+  // 後から来た描き直しで消えるのを防ぐ（入力中なら読み直しそのものを待つので、ここへ来るのは入力していない時）。
+  async function _withTextEditorsHeld(paneId, type, run) {
+    if (!TEXT_EDITOR_TYPES.has(type)) return run();
+    const pane = _paneElement(paneId);
+    const held = pane ? Array.from(pane.querySelectorAll('[contenteditable="true"]')).filter(el => !el.inert) : [];
+    held.forEach(el => { el.inert = true; });
+    try { return await run(); } finally { held.forEach(el => { el.inert = false; }); }
+  }
+
+  function _hostBeingEdited(host) {
+    const active = document.activeElement;
+    return !!(host?.root && active && host.root.contains(active) && active.isContentEditable);
+  }
+
+  // 保存待ちの入力を先に保存してから読み直す。保存の前に読み直すと、画面は古い内容に戻るのに
+  // 保存だけは後から成功し、続けて入力すると保存済みの文字が古い画面の内容で上書きされて消えていた。
+  async function _reloadHost(host) {
+    const held = host.root ? Array.from(host.root.querySelectorAll('[contenteditable="true"]')).filter(el => !el.inert) : [];
+    held.forEach(el => { el.inert = true; });
+    try {
+      if (typeof host.flush === 'function') { try { await host.flush(); } catch {} }
+      return await host.reload();
+    } finally { held.forEach(el => { el.inert = false; }); }
+  }
+
+  const deferredHostReloads = new WeakSet();
+  function _deferHostReloadUntilIdle(host) {
+    const root = host.root;
+    if (!root || deferredHostReloads.has(root)) return;
+    deferredHostReloads.add(root);
+    const path = host.path;
+    const check = () => {
+      setTimeout(() => {
+        if (_hostBeingEdited(host)) return;
+        root.removeEventListener('focusout', check, true);
+        deferredHostReloads.delete(root);
+        // 別のファイルへ切り替えた（切り替えている途中を含む）時は、読み直さない。切り替えた先は開く時に読むので、
+        // ここで前のファイルを読み直すと、開こうとしているファイルの表示を前のファイルで上書きしてしまう。
+        const paneTab = _tabFromPaneId(root.closest('.gb-pane[data-pane-id]')?.dataset?.paneId || '');
+        const switched = host.path !== path || (paneTab?.type === 'page' && _tabPath(paneTab) !== path)
+          || root.querySelector('[data-load-pending="1"]');
+        if (root.isConnected && !switched) Promise.resolve(_reloadHost(host)).catch(() => {});
+      }, 0);
+    };
+    root.addEventListener('focusout', check, true);
+  }
+
   const deferredExternalReloads = new Map();
-  function _deferReloadUntilEditorCloses(target) {
+  function _deferReloadUntilEditorCloses(target, isBusy = _paneHasOpenSheetEditor) {
     const key = target.paneId + '|' + _tabPath(target.tab);
     if (deferredExternalReloads.has(key)) return;
     const pane = document.querySelector(`.gb-pane[data-pane-id="${MeldexEscape.cssIdent(String(target.paneId || ''))}"]`);
@@ -268,7 +353,7 @@
     let timer = null;
     const check = () => {
       setTimeout(() => {
-        if (_paneHasOpenSheetEditor(target.paneId)) return;
+        if (isBusy(target.paneId)) return;
         pane.removeEventListener('focusout', check, true);
         clearInterval(timer);
         if (!deferredExternalReloads.has(key)) return;
@@ -287,9 +372,11 @@
   async function _reloadExternalTarget(target) {
     const path = _tabPath(target.tab);
     const label = _tabLabel(target.tab, path);
-    await _flushPendingEditorBeforeReload(target.tab.type || '', path);
-    return await _reloadComponent(target.tab)
-      || (path ? await _reloadLegacyTab(target.tab, path, label, target.paneId) : false);
+    return _withTextEditorsHeld(target.paneId, target.tab.type || '', async () => {
+      await _flushPendingEditorBeforeReload(target.tab.type || '', path);
+      return await _reloadComponent(target.tab)
+        || (path ? await _reloadLegacyTab(target.tab, path, label, target.paneId) : false);
+    });
   }
 
   async function reloadOpenFilesAfterExternalMutation(paths) {
@@ -306,6 +393,11 @@
       for (const target of targets) {
         if (DB_VIEW_TYPES.has(target.tab.type || '') && _paneHasOpenSheetEditor(target.paneId)) {
           _deferReloadUntilEditorCloses(target);
+          continue;
+        }
+        if (TEXT_EDITOR_TYPES.has(target.tab.type || '') && _paneHasOpenTextEditor(target.paneId)) {
+          await _saveBeforeDeferredReload(target);
+          _deferReloadUntilEditorCloses(target, _paneHasOpenTextEditor);
           continue;
         }
         const handled = await _reloadExternalTarget(target);

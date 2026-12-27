@@ -466,6 +466,170 @@ function _folderAppendListCells(el, item) {
   return nameCell;
 }
 
+// ---- 初めて開く小さなフォルダ（241〜3,000件）: 見える範囲だけ先に描き、残りは届いてから足す ----
+// 全項目の中身を読み終えるまで何も描けず、3,000件で約1秒待たせていた（2026-12-25 M-014。利用者が最も気にする
+// 「開いてから表示されるまでの間」）。名前だけの一覧（中身を読まない）で並びを先に決め、先頭の項目だけ詳細を取って描く。
+// 先に描いたカードは、全項目が届いた後も位置・中身を変えない（並びの先頭が違っていた時だけ通常どおり描き直す）。
+// 残りを待つ間、一覧全体を相手にする操作（すべて選択）は残りを待ち、絞り込み・並べ替え等の描き直しは
+// 「読み込み中...」に戻して全項目で行う。並びが名前・更新日・作成日以外、絞り込み中、幅揃えの時は使わない。
+const FOLDER_HEAD_CARDS = 96;
+const FOLDER_HEAD_MARGIN = 32;
+
+function _folderHeadEligible() {
+  const cfg = getFolderDisplayConfig();
+  const sort = _folderReadListSort();
+  // 自由順（既定）は、保存した順 → 残りは一覧の順。名前の一覧から同じ手順で先頭を決められる。
+  if (!['manual', 'name', 'modified', 'created'].includes(sort.key)) return null;
+  if (_folderLayout === 'vflow' || isFolderSubfolderContentsEnabled()) return null;
+  if (_folderHasActiveFilters(cfg) || _folderSearchRowHasTagCondition()
+      || (window.MeldexUnifiedSearch?.readTagCondition?.().tagIds || []).length) return null;
+  return sort;
+}
+
+async function _folderOpenHead(path, probe, ctx) {
+  const prefs = window.MeldexFolderListingPrefs?.browseParam?.() || '';
+  const base = '/browse-page?path=' + encodeURIComponent(path) + '&all_files=true';
+  let head = null;
+  try {
+    if (ctx.displayReady) await ctx.displayReady;
+    if (!ctx.isStale()) head = await _folderRenderHead(path, probe, ctx, base, prefs);
+  } catch (error) {
+    console.warn('フォルダの先頭の表示に失敗しました', error);
+    head = null;
+  }
+  if (ctx.isStale()) return {};
+  // 全項目（従来の、件数の確認と同じ要求で受け取る一覧と同じもの）
+  let full = null;
+  try {
+    full = await apiFetch(base + '&limit=1&at=0&small_folder_limit=3000&small_folder_detail=true' + prefs, { silentError: true });
+  } catch { full = null; }
+  const complete = full?.complete_small_folder === true && Array.isArray(full.items);
+  return { head, items: complete ? full.items : null, probe: complete ? full : null };
+}
+
+async function _folderRenderHead(path, probe, ctx, base, prefs) {
+  const sort = _folderHeadEligible();
+  if (!sort || !Array.isArray(probe?.names) || probe.names.length <= FOLDER_HEAD_CARDS + FOLDER_HEAD_MARGIN) return null;
+  let names = probe.names;
+  let signature = String(probe.signature || '');
+  let serverSort = probe.sort === 'modified' || probe.sort === 'created' ? probe.sort : 'name';
+  let preloaded = Array.isArray(probe.items) && probe.items.length
+    ? new Map(probe.items.filter(item => item?.path && !item.linked).map(item => [item.path, item])) : null;
+  if ((sort.key === 'modified' || sort.key === 'created') && serverSort !== sort.key) {
+    // 更新日・作成日の並びは、その値つきの名前の一覧を取り直す（中身は読まない）
+    serverSort = sort.key;
+    preloaded = null;
+    const dated = await apiFetch(base + '&limit=1&at=0&sort=' + serverSort + '&order=asc&names_limit=3000' + prefs, { silentError: true, foreground: true });
+    if (ctx.isStale() || !Array.isArray(dated?.names)) return null;
+    names = dated.names;
+    signature = String(dated.signature || '');
+  }
+  // 仮の並び: 名前の一覧から、画面と同じ比べ方で先頭を決める（題名が名前と違う項目などは、全項目が届いた時に確かめる）
+  const provisional = names.map((row, index) => {
+    const folder = row[1] === 0;
+    const when = row[2] ? new Date(row[2] * 1000).toISOString() : '';
+    return { index, path: String(path || '').replace(/[\\/]+$/, '') + '/' + row[0],
+      name: folder ? row[0] : String(row[0]).replace(/\.(?:md|csv|mel-[a-z]+)$/i, ''),
+      type: folder || /\.mel-sheet$/i.test(row[0]) ? 'folder' : 'file', modified: when, created: when };
+  });
+  const ordered = items => (sort.key === 'manual'
+    ? (typeof _sortItemsByManualOrder === 'function' ? _sortItemsByManualOrder([...items], path) : [...items])
+    : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sort.key, sort.order)));
+  const exactManualHead = sort.key === 'manual'
+    && !(typeof getManualOrder === 'function' && getManualOrder(path)?.length > 0)
+    && !(typeof _outlinerDeletePendingPaths !== 'undefined' && _outlinerDeletePendingPaths?.size > 0);
+  const wantedCount = exactManualHead ? FOLDER_HEAD_CARDS : FOLDER_HEAD_CARDS + FOLDER_HEAD_MARGIN;
+  const wantedRows = ordered(provisional).slice(0, wantedCount);
+  const missing = preloaded ? wantedRows.filter(item => !preloaded.has(item.path)).map(item => item.index)
+    : wantedRows.map(item => item.index);
+  let rawItems;
+  if (!missing.length && preloaded) {
+    rawItems = wantedRows.map(item => preloaded.get(item.path));
+  } else {
+    const detail = await apiFetch(base + '&sort=' + serverSort + '&order=asc&detail=true&form_hierarchy=true&only=' + missing.join(',')
+      + '&only_signature=' + encodeURIComponent(signature) + prefs, { silentError: true, foreground: true });
+    if (ctx.isStale() || !detail || detail.stale || !Array.isArray(detail.items)) return null;
+    if (preloaded && missing.length < wantedRows.length) {
+      detail.items.forEach(item => { if (item?.path && !item.linked) preloaded.set(item.path, item); });
+      if (!wantedRows.every(item => preloaded.has(item.path))) return null;
+      rawItems = wantedRows.map(item => preloaded.get(item.path));
+    } else {
+      rawItems = detail.items;
+    }
+  }
+  if (!_folderHeadEligible()) return null;
+  let items = _folderApplyPathChangesSince(rawItems, ctx.listingStartedAt);
+  if (typeof isOutlinerDeletePendingPath === 'function') items = items.filter(item => !isOutlinerDeletePendingPath(item?.path));
+  if (items.length !== wantedRows.length) return null;
+  items = ordered(items).slice(0, FOLDER_HEAD_CARDS);
+  const head = { path, total: names.length, items, shownJson: new Map(items.map(item => [item.path, JSON.stringify(item)])),
+    visible: null, cancelled: false, done: false, replaced: false, afterSettle: [] };
+  _folderItems = items;
+  _folderBrowseIncomplete = { loading: true, head };
+  if (typeof _registerFileIds === 'function') _registerFileIds(items);
+  registerFileTypes(items);
+  await renderFolderGrid({ preserveSelectedPaths: [], resetScrollTop: true, headPreview: head });
+  return head.cancelled ? null : head;
+}
+
+// 全項目のうち、先に描いた項目と同じ中身のものは、描いた時の項目に差し替える（カード・選択が同じ項目を指し続ける）
+function _folderHeadKeepShownItems(head, items) {
+  const shown = new Map(head.items.map(item => [item.path, item]));
+  return items.map(item => {
+    const kept = shown.get(item?.path);
+    return kept && head.shownJson.get(item.path) === JSON.stringify(item) ? kept : item;
+  });
+}
+
+function _folderHeadSettle(head) {
+  head.done = true;
+  const waiting = head.afterSettle.splice(0);
+  for (const run of waiting) { try { run(); } catch (error) { console.warn(error); } }
+}
+
+function _folderHeadAbandon(head) {
+  head.cancelled = true;
+  head.done = true;
+  head.afterSettle.length = 0;
+  const grid = _folderGridEl();
+  if (grid?._folderHead === head) grid._folderHead = null;
+}
+
+// 残りの項目の分の高さを一覧の末尾に確保する（shown 件を置いた今の高さから、total 件の高さを見積もる）
+function _folderHeadReserve(container, total, shown) {
+  let reserve = container.querySelector(':scope > .fv-head-reserve');
+  if (!reserve) {
+    reserve = document.createElement('div');
+    reserve.className = 'fv-head-reserve';
+    reserve.setAttribute('role', 'status');
+    reserve.style.cssText = 'grid-column:1 / -1;width:100%;box-sizing:border-box;flex:none;padding:8px 12px;color:var(--fg2);pointer-events:none;overflow:hidden;';
+    reserve.textContent = '残りの項目を読み込み中…';
+    container.appendChild(reserve);
+  }
+  const cards = container.querySelectorAll(':scope > .fv-item');
+  if (!cards.length || shown <= 0 || total <= shown) { reserve.style.height = '0px'; reserve.style.padding = '0'; return; }
+  reserve.style.display = 'none';
+  const height = container.scrollHeight;
+  reserve.style.display = '';
+  const top = cards[0].offsetTop;
+  let ratio = total / shown;
+  if (!_folderIsColumnLayout()) {
+    let columns = 1;
+    while (columns < cards.length && cards[columns].offsetTop === top) columns += 1;
+    ratio = Math.ceil(total / columns) / Math.max(1, Math.ceil(shown / columns));
+  }
+  const pixels = Math.max(0, Math.round((height - top) * (ratio - 1)));
+  reserve.style.height = pixels + 'px';
+  reserve._folderHeadReserved = { pixels, remaining: total - shown };
+}
+
+// 続きを少しずつ足す間は、確保した高さを残りの件数に合わせて減らす（配置を読み直さない）
+function _folderHeadReserveShrink(reserve, remaining) {
+  const reserved = reserve?._folderHeadReserved;
+  if (!reserved || reserved.remaining <= 0) return;
+  reserve.style.height = Math.max(0, Math.round(reserved.pixels * Math.max(0, remaining) / reserved.remaining)) + 'px';
+}
+
 function _folderRenderListHeader(container) {
   const sort = _folderReadListSort();
   let draggingKey = '';
@@ -508,6 +672,18 @@ function _folderRenderListHeader(container) {
   selectAll.addEventListener('mousedown', event => event.stopPropagation());
   selectAll.addEventListener('click', event => event.stopPropagation());
   selectAll.addEventListener('change', () => {
+    // 残りの項目を待っている間の「すべて選択」は、全項目が届いてから行う（欠けた一覧を選ばない）
+    const pendingHead = _folderBrowseIncomplete?.head;
+    if (pendingHead && !pendingHead.done) {
+      const want = selectAll.checked;
+      pendingHead.afterSettle.push(() => {
+        const box = _folderGridEl()?.querySelector('.fv-list-select-all');
+        if (!box || box.disabled) return;
+        box.checked = want;
+        box.dispatchEvent(new Event('change'));
+      });
+      return;
+    }
     const large = globalThis.MeldexFolderLarge?.active?.() ? globalThis.MeldexFolderLarge : null;
     if (large) {
       if (selectAll.checked) large.selectAll?.();

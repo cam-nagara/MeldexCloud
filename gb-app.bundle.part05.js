@@ -1,3 +1,13 @@
+    addBody('path');
+  }
+
+  return [...new Set(paths)];
+}
+
+function _apiLockBlockIfNeeded(path, opts) {
+  const candidates = _apiLockWriteCandidatePaths(path, opts);
+  if (!candidates.length) return false;
+  if (typeof isItemLocked === 'function') {
     const lockedPath = candidates.find(p => {
       try { return isItemLocked(p); } catch { return false; }
     });
@@ -888,13 +898,3 @@ function showView(viewName, ctx) {
       }
     }
     if (typeof _setupOverlayScroll === 'function') _setupOverlayScroll(viewName);
-  }
-}
-// スクリーンショットメニュー
-function showScreenshotMenu(e) {
-  const btn = e?.target?.closest?.('button') || e?.target;
-  const existing = document.querySelector('.ab-dropdown.ss-menu');
-  if (existing) {
-    existing.remove();
-    btn?.setAttribute?.('aria-expanded', 'false');
-    return;

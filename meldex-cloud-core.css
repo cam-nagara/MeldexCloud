@@ -6414,7 +6414,7 @@ body[data-cloud-mobile="1"] .el-preset-popup .el-preset-name-row input {
    チェックボックスの位置などメインだけの指定が漏れて食い違っていた: M-025 2026-12-01）。
    描画先の外側の余白もメイン（#folder-grid の padding:12px）と同じにする。 */
 .gb-subpanel-folder-root { padding: 12px; box-sizing: border-box; }
-#folder-grid[hidden], .gb-subpanel-folder-root[hidden] { display: none !important; }
+:is(#folder-grid, .gb-subpanel-folder-root)[hidden] { display: none !important; }
 
 @media (max-width: 640px) {
   body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-mobile="1"]
@@ -6482,6 +6482,9 @@ body[data-cloud-mobile="1"] .el-preset-popup .el-preset-name-row input {
   font-size: var(--ui-font-12, 12px);
   white-space: nowrap;
 }
+
+/* この画面から始まったドラッグの間は、ビューア・HTML（埋め込みの別画面）を素通しにして、サブパネル自身がドロップを受ける。 */
+html[data-meldex-internal-drag] :is(.gb-subpanel-viewer-frame, .gb-subpanel-html-frame) { pointer-events: none; }
 
 /* =========================================================================
    gb-quick-memo-panel.css — クイックメモのフロートパネル
@@ -25271,6 +25274,8 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
 }
 .tb-file-title > input,
 .tb-file-title.tb-file-title--input {
+  display: block;
+  vertical-align: middle;
   width: 100%;
   box-sizing: border-box;
   background: transparent;
@@ -25286,6 +25291,8 @@ body[data-cloud-mobile-editing-ui="1"] .gb-production-task-create-dialog :is(
 .tb-file-title.tb-file-title--input:focus {
   background: var(--ui-bg-app);
   border-color: var(--ui-accent);
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -2px;
 }
 
 /* 右寄せスペーサー (flex:1) */
@@ -27099,6 +27106,23 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
   .qm-format-popup
 ) {
   border-color: var(--ui-popup-border, var(--ui-border-strong, var(--border))) !important;
+}
+.qm-format-popup {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--ui-popup-border, var(--ui-border-strong, var(--border)));
+  border-radius: var(--ui-popup-radius, 6px);
+  background: var(--ui-popup-bg, var(--bg2));
+  box-shadow: var(--ui-popup-shadow, 0 8px 24px rgba(0, 0, 0, 0.45));
+}
+.qm-format-popup[hidden] { display: none; }
+.qm-format-popup button {
+  min-width: 34px;
+  min-height: var(--ui-h-lg, 36px);
+  padding: var(--ui-space-2, 4px) var(--ui-space-3, 6px);
 }
 /* D&D feedback is a fixed overlay, so highlighting never moves or resizes the target. */
 [data-meldex-external-drop-active="1"],

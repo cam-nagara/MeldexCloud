@@ -156,7 +156,7 @@
   async function _pmCloudEnsureTaskPagePanelOptions(provider, internals, taskSheet, rows, fallbackPageCount) {
     if (!(rows || []).some(row => String(row?.['ページ'] || row?.['コマ'] || '').trim())) return;
     const note = internals._joinPath(_pmCloudRoot(internals), taskSheet, '_meldex_sheet.json');
-    const parsed = await _pmCloudReadFrontmatter(provider, note);
+    await _pmCloudRewriteDefinition(provider, note, async (parsed) => {
     const frontmatter = { ...(parsed.frontmatter || {}), type: 'settings-db', schema_version: 1 };
     const propTypes = frontmatter.property_types && typeof frontmatter.property_types === 'object' ? { ...frontmatter.property_types } : {};
     const pageSpec = { ...(propTypes['ページ'] || {}), type: 'multi-select' };
@@ -170,7 +170,8 @@
     if (panelOptions.length) panelSpec.options = panelOptions;
     propTypes['コマ'] = panelSpec;
     frontmatter.property_types = propTypes;
-    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${taskSheet}\n\n`, note));
+    return _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${taskSheet}\n\n`, note);
+    });
   }
 
   async function _pmCloudSeed(provider, internals, defaultTemplateId = '') {

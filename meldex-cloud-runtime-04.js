@@ -30290,6 +30290,20 @@
     return normalized;
   }
 
+  // ワークスペースを選んでいる時、画面はワークスペースの番号だけを送る。AIチャットの保存と同じく、
+  // 番号からそのワークスペースのフォルダを引き、ルームと発言をワークスペースごとに分ける。
+  // 引けない時は一番上へ落とさず失敗にする（別の場所へ書かない）。
+  async function _requestScopeFolder(url, body) {
+    const workspaceId = String(body?.workspace_id || body?.workspaceId || url?.searchParams?.get('workspace_id') || '').trim();
+    if (!workspaceId) return _requestSourceFolder(url, body);
+    const resolver = internals._resolveCloudWorkspaceFolder;
+    if (typeof resolver !== 'function') throw new Error('ワークスペースを読み込めません');
+    const normalized = _normalizeFolderPath(await resolver(workspaceId));
+    if (!normalized || normalized === '.') throw new Error('ワークスペースのDropboxフォルダが設定されていません');
+    if (normalized.split('/').filter(Boolean).some(part => part === '.' || part === '..')) throw new Error('workspace_folder が不正です');
+    return normalized;
+  }
+
   function _clientRoomPath(sourceFolder, path) {
     const base = _normalizeFolderPath(sourceFolder);
     const normalized = _normalizeFolderPath(path);
@@ -30516,7 +30530,7 @@
     if (!/^\/collab(\/|$)/.test(pathname)) return NOT_HANDLED;
     const provider = await _requirePwaProvider(method === 'GET' ? 'read' : 'readwrite');
     const user = _currentUser(url, body);
-    const sourceFolder = _requestSourceFolder(url, body || {});
+    const sourceFolder = await _requestScopeFolder(url, body || {});
 
     if (pathname === '/collab/rooms' && method === 'GET') {
       return _listRooms(provider, user, sourceFolder);
@@ -31110,7 +31124,19 @@
     return files;
   }
 
-  async function _savePwaChat(provider, body, sourceFolder) {
+  // 同じ会話への保存は、呼ばれた順に1件ずつ書く。並べないと、先に呼ばれた古い内容の書き込みが後から届いて、
+  // 新しい内容（直後のAIの返事など）を上書きして消す。
+  const _chatSaveQueues = new Map();
+  function _savePwaChat(provider, body, sourceFolder) {
+    const key = _resolveChatPath(sourceFolder, body?.path || '');
+    const previous = _chatSaveQueues.get(key) || Promise.resolve();
+    const current = previous.catch(() => {}).then(() => _savePwaChatNow(provider, body, sourceFolder));
+    const settled = current.catch(() => {}).then(() => { if (_chatSaveQueues.get(key) === settled) _chatSaveQueues.delete(key); });
+    _chatSaveQueues.set(key, settled);
+    return current;
+  }
+
+  async function _savePwaChatNow(provider, body, sourceFolder) {
     const savePath = _resolveChatPath(sourceFolder, body?.path || '');
     await _directoryHandle(provider, _dirname(savePath), true);
     let preservedCreated = '';
@@ -32860,11 +32886,13 @@
     });
   }
 
-  async function saveKeyRecord(workspaceId, record) {
+  async function saveKeyRecord(workspaceId, record, overwrite = false) {
     const db = await openKeyDb();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('keys', 'readwrite');
-      transaction.objectStore('keys').add(record, workspaceId);
+      const store = transaction.objectStore('keys');
+      if (overwrite) store.put(record, workspaceId);
+      else store.add(record, workspaceId);
       transaction.oncomplete = () => { db.close(); resolve(record); };
       transaction.onabort = () => { db.close(); reject(transaction.error); };
     });
@@ -32876,26 +32904,41 @@
     if (!workspaceId) throw new Error('対象ワークスペースを選択してください');
     const protocol = window.__MeldexWorkspaceCliSigningProtocol;
     if (!protocol) throw new Error('端末署名機能を利用できません');
+    const currentDeviceId = deviceId();
+    const createAndStoreRecord = async (overwrite) => {
+      const pair = await protocol.generateSigningKey();
+      return saveKeyRecord(workspaceId, { ...pair, device_id: currentDeviceId }, overwrite);
+    };
     let record = await keyRecord(workspaceId);
     if (!record) {
-      const pair = await protocol.generateSigningKey();
-      try { record = await saveKeyRecord(workspaceId, { ...pair, device_id: deviceId() }); }
+      try { record = await createAndStoreRecord(false); }
       catch (error) {
         if (error?.name !== 'ConstraintError') throw error;
         record = await keyRecord(workspaceId);
         if (!record) throw error;
       }
+    } else if (record.device_id !== currentDeviceId) {
+      record = await createAndStoreRecord(true);
     }
-    const now = new Date();
-    const payload = {
-      type: 'workspace-cli-enrollment-request', version: 1, workspace_id: workspaceId, kind: 'device',
-      user_id: user, device_id: record.device_id, node_id: '', public_key: record.public_key,
-      key_id: record.key_id, nonce: crypto.randomUUID(), issued_at: now.toISOString(),
-      expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    const submitForRecord = async (activeRecord) => {
+      const now = new Date();
+      const payload = {
+        type: 'workspace-cli-enrollment-request', version: 1, workspace_id: workspaceId, kind: 'device',
+        user_id: user, device_id: activeRecord.device_id, node_id: '', public_key: activeRecord.public_key,
+        key_id: activeRecord.key_id, nonce: crypto.randomUUID(), issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+      };
+      const signed = await protocol.signEnrollmentRequest(payload, activeRecord);
+      if (workspaceId !== currentWorkspaceId() || user !== currentUser()) throw new Error('ワークスペースまたは利用者が切り替わりました');
+      return apiPost('/workspace-cli/phase4a/enrollments', signed);
     };
-    const signed = await protocol.signEnrollmentRequest(payload, record);
-    if (workspaceId !== currentWorkspaceId() || user !== currentUser()) throw new Error('ワークスペースまたは利用者が切り替わりました');
-    return apiPost('/workspace-cli/phase4a/enrollments', signed);
+    try {
+      return await submitForRecord(record);
+    } catch (error) {
+      if (!/失効済み/.test(text(error?.message || error))) throw error;
+      record = await createAndStoreRecord(true);
+      return submitForRecord(record);
+    }
   }
 
   async function sendSignedRequest() {
@@ -33052,7 +33095,12 @@
     notice.append(checkbox, document.createTextNode(' OS通知を許可する（ブラウザー許可後のみ）')); section.append(notice);
     checkbox.addEventListener('change', async () => {
       if (checkbox.checked && typeof Notification !== 'undefined' && Notification.permission !== 'granted') checkbox.checked = (await Notification.requestPermission()) === 'granted';
-      localStorage.setItem(OS_NOTICE_KEY, checkbox.checked ? '1' : '0');
+      try {
+        localStorage.setItem(OS_NOTICE_KEY, checkbox.checked ? '1' : '0');
+      } catch (error) {
+        try { checkbox.checked = localStorage.getItem(OS_NOTICE_KEY) === '1'; } catch { checkbox.checked = false; }
+        showStatus('OS通知設定を保存できませんでした: ' + text(error.message || error), true);
+      }
     });
     (model.pending_enrollments || []).forEach(item => {
       const row = element('div', 'external-responder-setting-row');
@@ -33068,6 +33116,12 @@
     });
   }
 
+  async function refreshSecuritySettingsSection(target) {
+    const container = target?.closest?.('#settings-workspace-cli-relay-container');
+    target?.closest?.('.external-responder-security-settings')?.remove();
+    if (container && container.isConnected) await renderSecuritySettings(container);
+  }
+
   async function handleClick(event) {
     const target = event.target?.closest?.('button, [data-external-responder-details]'); if (!target) return;
     if (target.dataset.externalResponderSend !== undefined) { await sendExternalResponderSignedRequest(event); return; }
@@ -33076,13 +33130,13 @@
       event.preventDefault();
       if (target.disabled || (target.dataset.workspaceId && target.dataset.workspaceId !== currentWorkspaceId())) return;
       target.disabled = true;
-      try { await enrollThisDevice(); showStatus('端末登録を申請しました。所有者の承認後に利用できます'); }
+      try { await enrollThisDevice(); showStatus('端末登録を申請しました。所有者の承認後に利用できます'); await refreshSecuritySettingsSection(target); }
       catch (error) { showStatus('端末登録に失敗しました: ' + text(error.message || error), true); }
       finally { target.disabled = false; }
       return;
     }
-    if (target.dataset.approveEnrollment) { event.preventDefault(); try { await requestOwnerAction(target.dataset.approvalAction, target.dataset.approveEnrollment, '/workspace-cli/phase4a/enrollments/approve', { enrollment_id: target.dataset.approveEnrollment }); showStatus('端末を承認しました'); target.closest('.external-responder-security-settings')?.remove(); } catch (error) { showStatus('承認に失敗しました: ' + text(error.message || error), true); } return; }
-    if (target.dataset.revokeKey) { event.preventDefault(); try { await requestOwnerAction('revoke-key', target.dataset.revokeKey, '/workspace-cli/phase4a/enrollments/revoke', { key_id: target.dataset.revokeKey }); showStatus('端末の許可を失効しました'); target.closest('.external-responder-security-settings')?.remove(); } catch (error) { showStatus('失効に失敗しました: ' + text(error.message || error), true); } return; }
+    if (target.dataset.approveEnrollment) { event.preventDefault(); try { await requestOwnerAction(target.dataset.approvalAction, target.dataset.approveEnrollment, '/workspace-cli/phase4a/enrollments/approve', { enrollment_id: target.dataset.approveEnrollment }); showStatus('端末を承認しました'); await refreshSecuritySettingsSection(target); } catch (error) { showStatus('承認に失敗しました: ' + text(error.message || error), true); } return; }
+    if (target.dataset.revokeKey) { event.preventDefault(); try { await requestOwnerAction('revoke-key', target.dataset.revokeKey, '/workspace-cli/phase4a/enrollments/revoke', { key_id: target.dataset.revokeKey }); showStatus('端末の許可を失効しました'); await refreshSecuritySettingsSection(target); } catch (error) { showStatus('失効に失敗しました: ' + text(error.message || error), true); } return; }
     const card = target.closest('.external-responder-request-card'); if (!card) return;
     const item = loadAttempts().find(value => value.request_id === card.dataset.requestId && value.attempt_id === card.dataset.attemptId); if (!item) return;
     if (target.dataset.requestCancel !== undefined) { event.preventDefault(); try { const result = await sendSignedControl(item, 'cancel'); upsertAttempt({ ...item, status: result.control_status === 'cancel_requested' ? 'cancel_pending' : (result.state || 'queued') }); } catch (error) { showStatus('取消に失敗しました: ' + text(error.message || error), true); } }
@@ -33105,7 +33159,9 @@
     });
     const observer = new MutationObserver((records) => {
       const added = records.flatMap(record => [...record.addedNodes]).filter(node => node.nodeType === 1);
-      if (!added.some(node => node.matches?.('#chat-llm-panel,#chat-team-panel,#settings-workspace-cli-relay-container')
+      const relayReplaced = records.some(record => record.target?.id === 'settings-workspace-cli-relay-container'
+        && ![...record.addedNodes].some(node => node.nodeType === 1 && node.matches?.('[data-external-responder-security]')));
+      if (!relayReplaced && !added.some(node => node.matches?.('#chat-llm-panel,#chat-team-panel,#settings-workspace-cli-relay-container')
         || node.querySelector?.('#chat-llm-panel,#chat-team-panel,#settings-workspace-cli-relay-container'))) return;
       visibleAiPanels().forEach(ensureStatusUi); renderReadiness(); renderRequestCards();
       clearTimeout(settingsTimer); settingsTimer = setTimeout(() => {
@@ -64771,6 +64827,7 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
       /(\b(?:src|href|poster)\s*=\s*["'])([^"']+)(?=["'])/gi,
       /(\burl\(\s*["']?)([^"')]+)(?=["')]?\s*\))/gi,
       /(^# \[img\])([^\r\n]+)/gm,
+      /(!\[[^\]]*?\|path=)([^\]|\r\n]+)(?=[|\]]|$)/g,
       /(^\s*[\w-]*(?:path|src|href|image|media|asset|attachment|background)[\w-]*\s*:\s*["']?)([^"\r\n']+)(?=["'\r\n]|$)/gmi,
     ];
     for (const pattern of patterns) {
@@ -71290,6 +71347,11 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     });
   }
 
+  function _setRootViewportVar(name, value) {
+    if (typeof setMeldexRootHeightVar === 'function') setMeldexRootHeightVar(name, value, { whileResizing: true });
+    else if (document.documentElement.style.getPropertyValue(name) !== value) document.documentElement.style.setProperty(name, value);
+  }
+
   function refreshCloudMobileViewport() {
     if (!document.body) return;
     const visualViewport = window.visualViewport || null;
@@ -71304,8 +71366,6 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
     const visualBottomGap = visualViewport
       ? Math.max(0, Math.round((window.innerHeight || innerHeight || visualViewport.height) - visualViewport.height - (visualViewport.offsetTop || 0)))
       : 0;
-    document.documentElement.style.setProperty('--cloud-visual-vh', `${visibleHeight}px`);
-    document.documentElement.style.setProperty('--cloud-visual-offset-top', `${offsetTop}px`);
 
     const dropboxMode = _isDropboxMode();
     const localMobileMode = !dropboxMode && _isLocalMobileUiAllowed();
@@ -71341,6 +71401,9 @@ if (globalThis.__MeldexPwaDataAccessInternals) {
         : _isFocusedTextInput()
     );
     _setDatasetFlag('cloudMobileKeyboard', keyboardOpen);
+    // 高さの変数は、電話用の表示の印を付け終えてから書く（使われていない時は動きが止まるまで見送られる）。
+    _setRootViewportVar('--cloud-visual-vh', `${visibleHeight}px`);
+    _setRootViewportVar('--cloud-visual-offset-top', `${offsetTop}px`);
     const detail = {
       mobile,
       editingUiEnabled,
@@ -72584,7 +72647,56 @@ function _setMeldexRootStyleProperty(root, name, value) {
     root.style.setProperty(name, next);
   }
 }
-function updateMeldexViewportSize() {
+// ルートに置く高さの変数（--meldex-window-inner-height / --cloud-visual-vh）は、値が変わるたびに
+// 画面の全要素のスタイル再計算を起こす。これらを使う規則が有効になるのは、電話用の表示の印が付いている時か、
+// 狭い幅（1024px 以下。電話用の画面へ切り替わり得る幅）・タッチ操作の時だけ。それ以外（広い幅のデスクトップ）でウィンドウの大きさを動かしている間は
+// 書き込みを見送り、動きが止まってから1回だけ書く。最後に入る値は見送らない場合と同じ。
+const MELDEX_ROOT_HEIGHT_VAR_SETTLE_MS = 160;
+const _meldexDeferredRootHeightVars = new Map();
+let _meldexDeferredRootHeightVarsTimer = 0;
+let _meldexRootHeightVarsMedia = null;
+function _meldexRootHeightVarsInUse() {
+  const data = document.body?.dataset;
+  if (data && (data.cloudMobile === '1' || data.cloudMobileEditingUi === '1' || data.mobileNotionUi === '1'
+      || data.e2eCloudMobileForce === '1')) return true;
+  if (typeof window.matchMedia !== 'function') return true;
+  try {
+    _meldexRootHeightVarsMedia ||= window.matchMedia('(pointer: coarse), (max-width: 1024px)');
+    return !!_meldexRootHeightVarsMedia.matches;
+  } catch (_) {
+    return true;
+  }
+}
+function flushMeldexRootHeightVars() {
+  if (_meldexDeferredRootHeightVarsTimer) {
+    clearTimeout(_meldexDeferredRootHeightVarsTimer);
+    _meldexDeferredRootHeightVarsTimer = 0;
+  }
+  if (!_meldexDeferredRootHeightVars.size) return;
+  const root = document.documentElement;
+  if (root) _meldexDeferredRootHeightVars.forEach((value, name) => _setMeldexRootStyleProperty(root, name, value));
+  _meldexDeferredRootHeightVars.clear();
+}
+function setMeldexRootHeightVar(name, value, options) {
+  const root = document.documentElement;
+  if (!root) return;
+  const next = String(value);
+  const current = root.style.getPropertyValue(name);
+  if (current === next) {
+    _meldexDeferredRootHeightVars.delete(name);
+    return;
+  }
+  if (!options?.whileResizing || !current || _meldexRootHeightVarsInUse()) {
+    _meldexDeferredRootHeightVars.delete(name);
+    flushMeldexRootHeightVars();
+    root.style.setProperty(name, next);
+    return;
+  }
+  _meldexDeferredRootHeightVars.set(name, next);
+  if (_meldexDeferredRootHeightVarsTimer) clearTimeout(_meldexDeferredRootHeightVarsTimer);
+  _meldexDeferredRootHeightVarsTimer = setTimeout(flushMeldexRootHeightVars, MELDEX_ROOT_HEIGHT_VAR_SETTLE_MS);
+}
+function updateMeldexViewportSize(options) {
   const root = document.documentElement;
   if (!root) return;
   _clearMeldexRootZoomForDesktop(root);
@@ -72594,7 +72706,7 @@ function updateMeldexViewportSize() {
   ));
   _setMeldexRootStyleProperty(root, '--meldex-layout-zoom', String(zoom));
   _setMeldexRootStyleProperty(root, '--meldex-inverse-layout-zoom', String(1 / zoom));
-  _setMeldexRootStyleProperty(root, '--meldex-window-inner-height', innerHeight + 'px');
+  setMeldexRootHeightVar('--meldex-window-inner-height', innerHeight + 'px', options);
 }
 function scheduleMeldexViewportSizeUpdate() {
   if (_meldexViewportRefreshRaf) return;
@@ -72603,7 +72715,7 @@ function scheduleMeldexViewportSizeUpdate() {
     : ((fn) => setTimeout(fn, 0));
   _meldexViewportRefreshRaf = requestFrame(() => {
     _meldexViewportRefreshRaf = 0;
-    updateMeldexViewportSize();
+    updateMeldexViewportSize({ whileResizing: true });
   });
 }
 updateMeldexViewportSize();
@@ -73273,6 +73385,14 @@ function showStatus(msg, isError, options) {
     _endStatusProgress(text, isError);
   }
   if (!el) {
+    const toast = document.getElementById('standalone-toast');
+    if (toast && text) {
+      toast.textContent = text;
+      toast.classList.toggle('error', !!isError);
+      toast.classList.add('visible');
+      clearTimeout(toast._statusTimer);
+      toast._statusTimer = setTimeout(() => toast.classList.remove('visible'), isError ? 6000 : 2600);
+    }
     console.log((isError ? 'ERROR: ' : '') + text);
     if (_isSaveSuccessStatusMessage(text, isError, options)) _queueSaveDialog(text);
     return;
@@ -77005,7 +77125,7 @@ if (typeof window !== 'undefined') {
  * delegated handlers, editor selection and application state remain intact. */
 (function () {
   'use strict';
-  const hosts = '.gb-toolbar, header.sa-toolbar, .folder-toolbar, .gb-form-toolbar, .gb-form-app-toolbar, #se-toolbar, #sidebar-search-bar, .qm-toolbar-group, .floating-toolbar, .team-room-toolbar, .chat-cli-toolbar, .sn2-detail-toolbar, .gb-production-all-flat-toolbar, .gb-production-template-toolbar, [role="toolbar"]:not([aria-orientation="vertical"]):not([id^="cloud-mobile-"])';
+  const hosts = '.gb-toolbar, header.sa-toolbar, .folder-toolbar, .gb-form-toolbar, .gb-form-app-toolbar, #se-toolbar, #sidebar-search-bar, .qm-toolbar-group, .floating-toolbar, .team-room-toolbar, .chat-cli-toolbar, .sn2-detail-toolbar, .gb-production-all-flat-toolbar, .gb-production-template-toolbar, [role="toolbar"]:not([aria-orientation="vertical"]):not([id^="cloud-mobile-"]):not(.qm-format-popup)';
   // スマホ用の各バー（cloud-mobile-*bar）は1行を横スクロールさせる設計で、中身を1つの行要素に包んでいる。
   // あふれ処理の対象にすると行要素ごと隠れて操作が消えるため対象外にする。
   const hiddenClass = 'gb-tbo-hidden';
@@ -78991,6 +79111,20 @@ if (typeof window !== 'undefined') {
       }
       if (nextTop >= actionTop) break;
       actionTop = nextTop;
+    }
+    if (phone) {
+      // 画面の上端に出る相手（エラー通知）は、上へずらしても避けられない。枠が伸びて届く時は、
+      // 枠の上端を相手の下端より下で止める（中身は枠の中でスクロールする）。通知の「×」を覆わない。
+      let ceiling = 0;
+      for (const other of obstacles) {
+        if (other.width && other.height && other.top <= topLimit && other.left < placed.right && other.right > placed.left
+            && other.top < placed.bottom && other.bottom > placed.top) ceiling = Math.max(ceiling, other.bottom);
+      }
+      const room = placed.bottom - ceiling - 8;
+      if (ceiling && room >= 34) {
+        tray.style.setProperty('--meldex-operation-available-height', (room / zoom) + 'px');
+        placed = tray.getBoundingClientRect();
+      }
     }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.
@@ -84333,6 +84467,7 @@ const MeldexDnD = (() => {
       hideDropCaret();
       hideDropIndicator();
       _setDragActive(false);
+      delete document.documentElement.dataset.meldexInternalDrag;
       currentDragEvent = null;
     };
     document.addEventListener('dragstart', event => {
@@ -84340,6 +84475,9 @@ const MeldexDnD = (() => {
       if (dragActive) endDrag();
       sourceDrag = event;
       _setDragActive(true);
+      // この画面から始まったドラッグの間だけ、サブパネルのビューア（埋め込みの別画面）を素通しにする（gb-subpanel.css）。
+      // 埋め込みの中へ落とすと誰も受け取らず、「ここにドロップ」と出たのに何も起きなかった。OSからのファイルは対象外。
+      document.documentElement.dataset.meldexInternalDrag = '1';
       queueMicrotask(() => { if (event.defaultPrevented) endDrag(); });
     }, true);
     // 共通の既定の枠は、ここでは決めるだけ。個別の処理が同じ dragover で枠を出す・隠すと取り消される。
@@ -86235,9 +86373,32 @@ const MeldexDnD = (() => {
   function _applyScroll(container, x, y, measuredRect) {
     if (!container?.isConnected) return false;
     const rect = measuredRect || container.getBoundingClientRect();
-    const dy = _axisDelta(y, rect.top, rect.bottom);
-    const dx = _axisDelta(x, rect.left, rect.right);
-    if (!dy && !dx) return false;
+    let dy = _axisDelta(y, rect.top, rect.bottom);
+    let dx = _axisDelta(x, rect.left, rect.right);
+    if (!dy && !dx) {
+      if (_session) { _session.scrollStreakStart = 0; _session.lastScrollApplyAt = 0; }
+      return false;
+    }
+    let scale = 1;
+    if (_session) {
+      const now = Date.now();
+      const sign = Math.sign(dy) * 4 + Math.sign(dx);
+      if (!_session.scrollStreakStart || _session.scrollSign !== sign || _session.scrollTarget !== container) {
+        _session.scrollStreakStart = now;
+        _session.scrollSign = sign;
+        _session.scrollTarget = container;
+      } else {
+        const heldMs = now - _session.scrollStreakStart;
+        if (heldMs > 800) scale *= Math.min(4, 1 + (heldMs - 800) / 1000);
+      }
+      if (_session.lastScrollApplyAt > 0) {
+        const dt = now - _session.lastScrollApplyAt;
+        if (dt > 18 && dt < 250) scale *= Math.min(3, dt / 16.67);
+      }
+      _session.lastScrollApplyAt = now;
+    }
+    dy *= scale;
+    dx *= scale;
     const style = getComputedStyle(container);
     let moved = false;
     if (dy && _scrollableY(container, style)) {
@@ -100735,7 +100896,7 @@ ${reason.message}`
       if (node === element || element.contains(node)) continue;
       // 進捗はダイアログ外でも確認・中止できる最前面の予約レイヤー。
       // これを基準にすると新しいダイアログが進捗を覆い、z-indexも上限へ張り付く。
-      if (node.closest('.meldex-operation-tray')) continue;
+      if (node.closest('.meldex-operation-tray, .meldex-operation-tray-warm')) continue;
       // エラー通知も同じ予約レイヤー。基準にするとダイアログが通知を覆い、通知のボタンを押せなくなる。
       if (node.closest('#meldex-error-support-notice')) continue;
       const rect = node.getBoundingClientRect();
@@ -108838,6 +108999,18 @@ async function _applyImportedCustomColors(rawColors, mode) {
       row2.appendChild(_makeToggleBtn('<s>S</s>', '取消線', !!values.strike, (on) => emit('strike', on)));
     }
 
+    if (fields.has('textBefore')) {
+      const lbl = _makeLabel('前');
+      const inp = _makeTextInput(values.textBefore || '', '「', (v) => emit('textBefore', v));
+      lbl.title = inp.title = 'テキスト列の先頭に表示する文字を設定します';
+      row2.appendChild(_makeGroup([lbl, inp]));
+    }
+    if (fields.has('textAfter')) {
+      const lbl = _makeLabel('後');
+      const inp = _makeTextInput(values.textAfter || '', '」', (v) => emit('textAfter', v));
+      lbl.title = inp.title = 'テキスト列の末尾に表示する文字を設定します';
+      row2.appendChild(_makeGroup([lbl, inp]));
+    }
     if (row2.childElementCount) popup.appendChild(row2);
 
     // --- Row 3: 装飾設定 ---
@@ -108861,7 +109034,7 @@ async function _applyImportedCustomColors(rawColors, mode) {
     if (row3.childElementCount) popup.appendChild(row3);
 
     // --- Row 4: タイプ管理固有設定 + リセット ---
-    const hasRow4Fields = ['textBefore', 'textAfter', 'textAlign', 'textValign', 'textOverflow']
+    const hasRow4Fields = ['textAlign', 'textValign', 'textOverflow']
       .some((f) => fields.has(f));
     const row4Extra = Array.isArray(options.extraRow2) ? options.extraRow2.filter(Boolean) : [];
     const hasRow4Extra = row4Extra.length > 0;
@@ -108871,18 +109044,6 @@ async function _applyImportedCustomColors(rawColors, mode) {
       const row4 = document.createElement('div');
       row4.className = 'gb-fmt-popup-row gb-fmt-popup-row--wrap gb-fmt-popup-row--specific';
 
-      if (fields.has('textBefore')) {
-        const lbl = _makeLabel('前');
-        const inp = _makeTextInput(values.textBefore || '', '「', (v) => emit('textBefore', v));
-        lbl.title = inp.title = 'テキスト列の先頭に表示する文字を設定します';
-        row4.appendChild(_makeGroup([lbl, inp]));
-      }
-      if (fields.has('textAfter')) {
-        const lbl = _makeLabel('後');
-        const inp = _makeTextInput(values.textAfter || '', '」', (v) => emit('textAfter', v));
-        lbl.title = inp.title = 'テキスト列の末尾に表示する文字を設定します';
-        row4.appendChild(_makeGroup([lbl, inp]));
-      }
       const verticalWriting = !!options.verticalWriting;
       if (fields.has('textAlign')) {
         const lbl = _makeLabel(verticalWriting ? '垂直' : '水平');

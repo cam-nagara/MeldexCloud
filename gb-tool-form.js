@@ -473,7 +473,7 @@ class FormAppComponent extends ToolComponent {
     const previewData = preloadSheet && !app.sheetError
       && !owner?.destroyed && !owner?.writeBlocked && owner?.dbPath && owner.dbMetadata && owner.pivotData
       ? MeldexFormDocument.clone({ dbPath: owner.dbPath, dbMetadata: owner.dbMetadata,
-        pivotData: { ...owner.pivotData, entities: {} }, readOnly: !!owner.readOnly }) : null;
+        pivotData: { ...owner.pivotData, entities: {}, _stubQueue: [], _unhydratedCount: 0 }, readOnly: !!owner.readOnly }) : null;
     const read = () => app._readSheet(source).then(data => ({ data }), error => ({ error }));
     let ready = preloadSheet && !previewData ? read() : null;
     return { source, previewData,
@@ -513,7 +513,10 @@ class FormAppComponent extends ToolComponent {
     const readOptions = foreground ? { foreground: true } : undefined;
     const [metadata, pivot, access, knownCloudId] = await Promise.all([
       apiFetch('/db-metadata?path=' + encodeURIComponent(path), readOptions),
-      apiFetch('/pivot?path=' + encodeURIComponent(path), readOptions),
+      // 所属シートは丸ごと読まない。シートを開く時と同じ段階読み込み（最初の分＋全部の行の名前とID）で読み、
+      // 残りの行の値は _loadSheet が裏で読む。回答そのものは、選んだ時に1件ずつ読む。
+      apiFetch('/pivot?path=' + encodeURIComponent(path)
+        + (typeof _dbExpandWindowedPivotStubs === 'function' && typeof _dbStartBackgroundPivotHydration === 'function' ? '&window_limit=240' : ''), readOptions),
       MeldexEntityDetail.resolveReadOnly(path, false),
       // 番号の無いフォームは、開いたシートの番号を通信せずに引いておく（次に利用者が保存した時に書く）。
       sheetCloudId || cloudId || typeof referenceIds?.lookupId !== 'function' ? sheetCloudId : referenceIds.lookupId(path),
@@ -522,6 +525,7 @@ class FormAppComponent extends ToolComponent {
     if (metadata?.property_types && typeof _dbPrimeRelationTargetIds === 'function') {
       await _dbPrimeRelationTargetIds(path, metadata.property_types).catch(() => 0);
     }
+    if (pivot?.windowed && typeof _dbExpandWindowedPivotStubs === 'function') _dbExpandWindowedPivotStubs(pivot);
     return { dbPath: path, dbMetadata: metadata, pivotData: pivot, readOnly: !!access.readOnly,
       sheetCloudId: referenceIds?.isDropboxId?.(knownCloudId) ? knownCloudId : '' };
   }
@@ -568,6 +572,10 @@ class FormAppComponent extends ToolComponent {
       Object.assign(ctx, sheetData, { readOnly: !!data.readOnly || this._embeddedReadOnly === true });
       this._adoptResolvedSheet(source, data.dbPath, sheetCloudId);
       if (typeof _stampPivotValueEntityPaths === 'function') _stampPivotValueEntityPaths(data.dbPath, data.pivotData);
+      // まだ値を読んでいない行は、シートと同じ仕組みで裏で読む（全部の値が要る操作は、同じ仕組みで読み終わりを待つ）。
+      if (ctx.pivotData?._unhydratedCount > 0 && typeof _dbStartBackgroundPivotHydration === 'function') {
+        _dbStartBackgroundPivotHydration(ctx, data.dbPath, '', ctx._dbLoadSeq);
+      }
     } catch (error) { if (current()) this.sheetError = '参照先シートを開けません: ' + (error.userMessage || error.message); }
     finally { if (preserveContextUntilReady && current()) activate(); }
   }

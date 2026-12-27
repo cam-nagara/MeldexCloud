@@ -354,6 +354,7 @@ async function selectDatabase(dbPath, ctx, opts) {
   ctx._dbLoadAbortController = dbLoadController;
   let resolveInFlightLoad = null;
   let finalLoadResult = null;
+  let dbLoadSurfaceMark = null;
   const completeLoad = result => {
     finalLoadResult = result;
     return result;
@@ -412,8 +413,26 @@ async function selectDatabase(dbPath, ctx, opts) {
   // 番号（_dbLoadSeq）は入れ物ごとなので互いを古いと判定できず、同じ表を2回読んで2回描いていた
   // （2回目の描画が表を一度空にする）。背面の履歴復元は表の持ち主にならない。
   const dbLoadSurface = !isolatedContext && !historyPane ? (_paneEl(ctx, '#' + (ctx.tableId || 'pivot-table')) || null) : null;
-  const dbLoadSurfaceOwner = {};
-  if (dbLoadSurface) dbLoadSurface._dbLoadOwner = dbLoadSurfaceOwner;
+  // ただし、パネル自身の入れ物（今そのパネルが使っている入れ物）が同じシートを読んでいる途中なら、
+  // 後から来た別の入れ物の読込（パネルの取り付けが出す読込）は持ち主にならず、自分が退く。
+  // 逆にすると、描かれた行は取り付け側の入れ物に結び付き、パネル自身の入れ物にはデータが入らないままになる
+  // （チャット履歴の管理シートで、行の「既定パネルで開く」が会話を開かなくなった。2026-12-25）。
+  const activeTabIdForLoad = (typeof GBTabs !== 'undefined' && ctx?.paneId && typeof GBTabs.getActiveTab === 'function')
+    ? String(GBTabs.getActiveTab(ctx.paneId)?.id || '')
+    : '';
+  const dbLoadSurfaceOwner = {
+    dbPath, active: true, tabId: activeTabIdForLoad,
+    // パネル自身の入れ物、または取り付け（bridgeLoad）以外の明示的な読込（同じタブの showView が出す取り付け読込に奪わせない）。
+    primary: openOpts.bridgeLoad !== true
+      || ctx === (typeof _currentPaneState === 'function' ? _currentPaneState() : null)
+      || ctx === (typeof _dbFindPaneContextForPath === 'function' ? _dbFindPaneContextForPath(dbPath) : null),
+  };
+  const dbLoadSurfacePrevious = dbLoadSurface ? dbLoadSurface._dbLoadOwner : null;
+  const dbLoadYieldsToPaneLoad = !!dbLoadSurfacePrevious && dbLoadSurfacePrevious.active === true
+    && dbLoadSurfacePrevious.primary === true && !dbLoadSurfaceOwner.primary
+    && dbLoadSurfacePrevious.dbPath === dbPath && dbLoadSurfacePrevious.tabId === dbLoadSurfaceOwner.tabId;
+  dbLoadSurfaceMark = dbLoadSurfaceOwner;
+  if (dbLoadSurface && !dbLoadYieldsToPaneLoad) dbLoadSurface._dbLoadOwner = dbLoadSurfaceOwner;
   const isStaleDbLoad = () => (typeof openOpts.isLegacyLoadCurrent === 'function' && !openOpts.isLegacyLoadCurrent())
     || !!ctx.destroyed
     || (!!dbLoadSurface && !!dbLoadSurface._dbLoadOwner && dbLoadSurface._dbLoadOwner !== dbLoadSurfaceOwner)
@@ -753,6 +772,15 @@ async function selectDatabase(dbPath, ctx, opts) {
         .then(() => { if (!isStaleDbLoad() && typeof _syncRelationWarningIcons === 'function') _syncRelationWarningIcons(ctx); })
         .catch(() => {});
     }
+    // ロールアップ列を使う計算列があるシートだけ、その参照先を描く前に読む（並べ替え・グループ・集計が、
+    // 読み込み前の計算できない値で決まらないように）。そういう計算列が無いシートでは何も読まず、待たない。
+    if (typeof rollupPreloadFormulaInputs === 'function' && typeof _rollupFormulaReferencedRollups === 'function') {
+      const formulaTypes = getPropertyTypes(dbPath, ctx) || {};
+      if (_rollupFormulaReferencedRollups(formulaTypes).length) {
+        await rollupPreloadFormulaInputs(formulaTypes, dbPath);
+        if (isStaleDbLoad()) return completeLoad({ ok: false, stale: true, destroyed: !!ctx.destroyed });
+      }
+    }
     const latestDbViewMode = getCurrentViewMode(dbPath);
     const effectiveLatestDbViewMode = _resolveDbOpenViewMode(dbPath, ctx, requestedViewMode) || latestDbViewMode;
     // 互換テスト用: if (latestDbViewMode && latestDbViewMode !== dbViewMode) {
@@ -857,6 +885,7 @@ async function selectDatabase(dbPath, ctx, opts) {
         propertyCount,
       });
     }
+    if (dbLoadSurfaceMark) dbLoadSurfaceMark.active = false;
     dbLoadController.signal.removeEventListener('abort', endLoading);
     endLoading();
     if (sheetTransitionToken && typeof _dbEndSheetTransition === 'function') {
@@ -913,7 +942,7 @@ async function selectEntity(entityPath, opts) {
       ? await _dbFetchEntityForOpen(entityPath)
       : await apiFetch('/entity?path=' + encodeURIComponent(entityPath));
     if (window._selectEntityLoadSeq !== entityLoadSeq || state.currentEntityPath !== entityPath) return;
-    renderEntityPage(data);
+    await renderEntityPage(data);
     const entityName = _entityDisplayName;
     if (!openOpts.skipGlobalUi) {
       showStatus(`トピック: ${entityName}`);
@@ -1400,7 +1429,223 @@ function _dbCanUseInitialPivotWindow(viewMode, activeView) {
   return !sortKey || ['manual', '__entity__', 'name'].includes(String(sortKey));
 }
 
+const _DB_COMPACT_SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+const _dbCompactUtf8 = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+const _dbCompactSha256W = new Uint32Array(64);
+
+function _dbSha256Hex32(text) {
+  const data = _dbCompactUtf8.encode(text);
+  const bitLen = data.length * 8;
+  const totalLen = ((data.length + 9 + 63) >> 6) << 6;
+  const buf = new Uint8Array(totalLen);
+  buf.set(data);
+  buf[data.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(totalLen - 4, bitLen >>> 0, false);
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const W = _dbCompactSha256W;
+  for (let off = 0; off < totalLen; off += 64) {
+    for (let i = 0; i < 16; i += 1) W[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const w15 = W[i - 15], w2 = W[i - 2];
+      const s0 = ((w15 >>> 7) | (w15 << 25)) ^ ((w15 >>> 18) | (w15 << 14)) ^ (w15 >>> 3);
+      const s1 = ((w2 >>> 17) | (w2 << 15)) ^ ((w2 >>> 19) | (w2 << 13)) ^ (w2 >>> 10);
+      W[i] = (W[i - 16] + s0 + W[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ ((~e) & g);
+      const t1 = (h + S1 + ch + _DB_COMPACT_SHA256_K[i] + W[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return (
+    h0.toString(16).padStart(8, '0') +
+    h1.toString(16).padStart(8, '0') +
+    h2.toString(16).padStart(8, '0') +
+    h3.toString(16).padStart(8, '0')
+  );
+}
+
+function _dbComputeCompactCandidateId(entryId, propName, idx, mode, value, created) {
+  const j = JSON.stringify;
+  const candJson = mode === 1
+    ? `{"created": ${j(created)}, "note": "", "status": "採用", "value": ${j(value)}}`
+    : `{"status": "採用", "value": ${j(value)}}`;
+  return 'cand_' + _dbSha256Hex32(`[${j(entryId)}, ${j(propName)}, ${idx}, ${candJson}]`);
+}
+
+function _dbMakeCompactCandidate(value, entryPath, relations, created, propName, idx, entryId, revision, mode) {
+  const cand = {
+    value,
+    status: '採用',
+    note: '',
+    file: entryPath,
+    body: '',
+    relations,
+    created,
+    property: propName,
+    candidate_index: idx,
+    entry_id: entryId,
+    entry_revision: revision,
+  };
+  Object.defineProperty(cand, 'candidate_id', {
+    get() {
+      const id = _dbComputeCompactCandidateId(entryId, propName, idx, mode, value, created);
+      Object.defineProperty(this, 'candidate_id', { value: id, writable: true, enumerable: true, configurable: true });
+      return id;
+    },
+    set(nextId) {
+      Object.defineProperty(this, 'candidate_id', { value: nextId, writable: true, enumerable: true, configurable: true });
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  return cand;
+}
+
+function _dbUnpackCompactPivotSlice(rows, start, end, props, prefix, entities) {
+  for (let i = start; i < end; i += 1) {
+    const row = rows[i];
+    if (!Array.isArray(row)) continue;
+    const entityName = String(row[0] ?? '');
+    if (!entityName) continue;
+    const relFile = row[1];
+    const entryPath = Array.isArray(relFile) ? String(relFile[0] || '') : (prefix + String(relFile || ''));
+    const revision = row[2];
+    const entryId = String(row[3] || '');
+    const created = String(row[4] || '');
+    const createdBy = String(row[5] || '');
+    const modified = String(row[6] || '');
+    const modifiedBy = String(row[7] || '');
+    const rowRels = Array.isArray(row[8]) ? row[8] : [];
+    const extraMeta = row[9];
+    const cells = Array.isArray(row[10]) ? row[10] : [];
+
+    const entity = { _revision: revision, _entry_path: entryPath };
+    if (extraMeta && typeof extraMeta === 'object') {
+      if (Object.prototype.hasOwnProperty.call(extraMeta, '_quick_memo_title')) entity._quick_memo_title = extraMeta._quick_memo_title;
+      if (Object.prototype.hasOwnProperty.call(extraMeta, '_entry_attachments')) entity._entry_attachments = extraMeta._entry_attachments;
+      if (Object.prototype.hasOwnProperty.call(extraMeta, '_display_icon')) entity._display_icon = extraMeta._display_icon;
+    }
+    if (entryId) entity._id = entryId;
+    if (created) entity._created = created;
+    if (createdBy) entity._created_by = createdBy;
+    if (modified) entity._modified = modified;
+    if (modifiedBy) entity._modified_by = modifiedBy;
+    if (extraMeta && typeof extraMeta === 'object') {
+      const extraKeys = Object.keys(extraMeta);
+      for (let k = 0; k < extraKeys.length; k += 1) {
+        const ek = extraKeys[k];
+        if (ek !== '_quick_memo_title' && ek !== '_entry_attachments' && ek !== '_display_icon') {
+          entity[ek] = extraMeta[ek];
+        }
+      }
+    }
+    for (let c = 0; c < cells.length; c += 1) {
+      const cell = cells[c];
+      const propName = props[cell[0]];
+      if (!propName) continue;
+      const tag = cell[1];
+      if (tag === 1) {
+        const cCreated = cell[3] === 0 ? created : String(cell[3] || '');
+        entity[propName] = [_dbMakeCompactCandidate(cell[2], entryPath, rowRels, cCreated, propName, 0, entryId, revision, 1)];
+      } else if (tag === 2) {
+        entity[propName] = [_dbMakeCompactCandidate(cell[2], entryPath, rowRels, '', propName, 0, entryId, revision, 2)];
+      } else if (tag === 3) {
+        const items = cell[2];
+        const list = new Array(items.length);
+        for (let idx = 0; idx < items.length; idx += 1) {
+          const it = items[idx];
+          const m = it[0];
+          const cc = m === 1 ? (it[2] === 0 ? created : String(it[2] || '')) : '';
+          list[idx] = _dbMakeCompactCandidate(it[1], entryPath, rowRels, cc, propName, idx, entryId, revision, m);
+        }
+        entity[propName] = list;
+      } else if (tag === 4) {
+        const cCreated = cell[4] === 0 ? created : String(cell[4] || '');
+        entity[propName] = [{
+          value: cell[2], status: '採用', note: '', file: entryPath, body: '', relations: rowRels,
+          created: cCreated, property: propName, candidate_index: 0, candidate_id: cell[3],
+          entry_id: entryId, entry_revision: revision,
+        }];
+      } else {
+        entity[propName] = cell[2];
+      }
+    }
+    if (entityName === '__proto__') {
+      Object.defineProperty(entities, entityName, { value: entity, writable: true, enumerable: true, configurable: true });
+    } else {
+      entities[entityName] = entity;
+    }
+  }
+}
+
+function _dbUnpackCompactPivotSync(data) {
+  if (!data || !Array.isArray(data.compact_rows)) return data;
+  const rows = data.compact_rows;
+  const props = Array.isArray(data.properties) ? data.properties : [];
+  const prefix = typeof data.compact_prefix === 'string' ? data.compact_prefix : '';
+  const entities = (data.entities && typeof data.entities === 'object') ? data.entities : {};
+  delete data.compact_rows;
+  delete data.compact_v;
+  delete data.compact_prefix;
+  _dbUnpackCompactPivotSlice(rows, 0, rows.length, props, prefix, entities);
+  data.entities = entities;
+  data._freshEntities = true;
+  return data;
+}
+
+async function _dbUnpackCompactPivot(data, signal) {
+  if (!data || !Array.isArray(data.compact_rows)) return data;
+  const rows = data.compact_rows;
+  const SLICE = 250;
+  if (rows.length <= SLICE) return _dbUnpackCompactPivotSync(data);
+  const props = Array.isArray(data.properties) ? data.properties : [];
+  const prefix = typeof data.compact_prefix === 'string' ? data.compact_prefix : '';
+  const entities = (data.entities && typeof data.entities === 'object') ? data.entities : {};
+  delete data.compact_rows;
+  delete data.compact_v;
+  delete data.compact_prefix;
+  const yieldTurn = async () => {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    signal?.throwIfAborted?.();
+  };
+  await yieldTurn();
+  let deadline = performance.now() + 12;
+  for (let start = 0; start < rows.length; start += SLICE) {
+    if (start > 0 && performance.now() >= deadline) {
+      await yieldTurn();
+      deadline = performance.now() + 12;
+    }
+    _dbUnpackCompactPivotSlice(rows, start, Math.min(rows.length, start + SLICE), props, prefix, entities);
+  }
+  data.entities = entities;
+  data._freshEntities = true;
+  await yieldTurn();
+  return data;
+}
+
 function _dbExpandWindowedPivotStubs(pivotData) {
+  if (pivotData?.compact_rows) _dbUnpackCompactPivotSync(pivotData);
   if (!pivotData || !Array.isArray(pivotData.entity_stubs)) return pivotData;
   const entities = pivotData.entities || (pivotData.entities = {});
   const stubs = pivotData.entity_stubs;
@@ -1425,6 +1670,7 @@ function _dbExpandWindowedPivotStubs(pivotData) {
 }
 
 function _dbMergeHydratedPivotSlice(ctx, dbPath, sliceData) {
+  if (sliceData?.compact_rows) _dbUnpackCompactPivotSync(sliceData);
   const pivotData = ctx?.pivotData;
   if (!pivotData || !sliceData?.entities || ctx?.dbPath !== dbPath) return 0;
   const targetEntities = pivotData.entities || (pivotData.entities = {});
@@ -1441,6 +1687,8 @@ function _dbMergeHydratedPivotSlice(ctx, dbPath, sliceData) {
     }
   }
   const incoming = sliceData.entities;
+  const reuseIncoming = sliceData._freshEntities === true;
+  if (reuseIncoming) delete sliceData._freshEntities;
   const hydratedNames = Object.keys(incoming);
   let mergedCount = 0;
   for (let i = 0; i < hydratedNames.length; i += 1) {
@@ -1448,12 +1696,15 @@ function _dbMergeHydratedPivotSlice(ctx, dbPath, sliceData) {
     const current = targetEntities[name];
     // 既にローカル編集等で実データ化されている行は上書きしない
     if (current && current._stub !== true) continue;
-    const merged = incoming[name] && typeof incoming[name] === 'object' ? { ...incoming[name] } : {};
+    const inc = incoming[name];
+    const merged = (inc && typeof inc === 'object') ? (reuseIncoming ? inc : { ...inc }) : {};
     // 読込前の行へ手元で書いた列があれば、その値を優先する（保存応答より古い読込で戻さない）
     if (current) {
-      Object.keys(current).forEach(key => {
+      const curKeys = Object.keys(current);
+      for (let k = 0; k < curKeys.length; k += 1) {
+        const key = curKeys[k];
         if (key !== '_stub' && key !== '_id' && key !== '_entry_path') merged[key] = current[key];
-      });
+      }
     }
     targetEntities[name] = merged;
     mergedCount += 1;
@@ -1563,8 +1814,11 @@ function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
   const queue = Array.isArray(pivotData?._stubQueue) ? pivotData._stubQueue : [];
   if (!queue.length) return;
   let cursor = 0;
+  let activeWorkers = 0;
   const { pending, inflight } = _dbHydrationQueues(ctx, pivotData);
   const CHUNK_SIZE = 2000;
+  const MERGE_SUBSLICE = 700;
+  const WORKER_COUNT = 2;
   const finish = () => {
     // 前景で読み込み中・欠落・失敗した行を完了扱いしない。
     const remaining = queue.filter(name => pivotData.entities[name]?._stub === true);
@@ -1582,9 +1836,10 @@ function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
       }
     }
     if (!batch.length) {
-      finish();
+      if (activeWorkers === 0) finish();
       return;
     }
+    activeWorkers += 1;
     batch.forEach(name => inflight.add(name));
     try {
       const slice = await apiPost('/pivot/window', {
@@ -1593,19 +1848,50 @@ function _dbStartBackgroundPivotHydration(ctx, dbPath, filterParam, loadSeq) {
         entity_names: batch,
       });
       if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
-      _dbApplyPivotWindowSlice(ctx, dbPath, slice, false);
+      const incoming = slice?.entities;
+      const names = incoming && typeof incoming === 'object' ? Object.keys(incoming) : [];
+      if (names.length > MERGE_SUBSLICE) {
+        const reuse = slice._freshEntities === true;
+        for (let s = 0; s < names.length; s += MERGE_SUBSLICE) {
+          if (s > 0) {
+            await new Promise(resolve => setTimeout(resolve, 0));
+            if (ctx.destroyed || ctx.dbPath !== dbPath || ctx._dbLoadSeq !== loadSeq || ctx.pivotData !== pivotData) return;
+          }
+          const subEntities = {};
+          const end = Math.min(names.length, s + MERGE_SUBSLICE);
+          for (let j = s; j < end; j += 1) {
+            const k = names[j];
+            subEntities[k] = incoming[k];
+          }
+          _dbApplyPivotWindowSlice(
+            ctx,
+            dbPath,
+            { properties: s === 0 ? slice.properties : [], entities: subEntities, _freshEntities: reuse },
+            false,
+          );
+        }
+      } else {
+        _dbApplyPivotWindowSlice(ctx, dbPath, slice, false);
+      }
     } catch (_) {
       return;
     } finally {
       batch.forEach(name => inflight.delete(name));
+      activeWorkers -= 1;
     }
     if (cursor < queue.length) {
-      setTimeout(pump, 35);
-    } else {
+      setTimeout(pump, 12);
+    } else if (activeWorkers === 0) {
       finish();
     }
   };
-  setTimeout(pump, 60);
+  setTimeout(() => {
+    const workers = Math.min(WORKER_COUNT, Math.ceil(queue.length / CHUNK_SIZE));
+    for (let w = 0; w < workers; w += 1) {
+      if (w === 0) pump();
+      else setTimeout(pump, w * 16);
+    }
+  }, 25);
 }
 
 async function _dbEnsureFullPivotHydrated(ctx, dbPath) {
@@ -1659,6 +1945,8 @@ function _dbPivotHasUnhydratedRows(ctx) {
 }
 
 if (typeof window !== 'undefined') {
+  window._dbUnpackCompactPivot = _dbUnpackCompactPivot;
+  window._dbUnpackCompactPivotSync = _dbUnpackCompactPivotSync;
   window._dbScheduleFullHydrationRender = _dbScheduleFullHydrationRender;
   window._dbAwaitFullPivotValues = _dbAwaitFullPivotValues;
   window._dbPivotHasUnhydratedRows = _dbPivotHasUnhydratedRows;

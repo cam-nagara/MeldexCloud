@@ -21,7 +21,7 @@
     safeText, filePath, fileName, fileLocation, pathParts, displayPath,
     targetHtml, isImage, isExisting, modifiedText, normalizeType, normalizeGroup,
     normalizeGroups, selectedIndex, itemVisual, itemHtml, groupHtml, consolidateGroups, createResultView,
-    setProgress, clearProgressDetails, fileTypeSettingsHtml, onlineOnlyRestoreWarning, selectedSettings,
+    setProgress, clearProgressDetails, fileTypeSettingsHtml, onlineOnlyRestoreWarning, selectedSettings, showStatusAfterError,
   } = window.MeldexDuplicateFormat;
 
   function createOverlay(options) {
@@ -549,7 +549,8 @@
     }
     pendingAlertNotice = { alerts: merged, payload, returnFocus: document.activeElement };
     bindNoticeClick();
-    if (typeof window.showStatus === 'function') window.showStatus(noticeText(payload.groups.length));
+    // 失敗の知らせ（取り消しの失敗など）が出ている間は上書きせず、消えてから出す。
+    showStatusAfterError(() => pendingAlertNotice && !activeAlertModal ? noticeText(pendingAlertNotice.payload.groups.length) : '');
   }
 
   function openAlertResults() {

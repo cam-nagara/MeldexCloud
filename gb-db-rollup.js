@@ -10,33 +10,182 @@ let _rollupRelationLoadSeq = 0;
 /**
  * リレーション先DBのpivotDataを取得（キャッシュ付き）
  */
-async function fetchRelatedDbData(dbPath) {
+// neededProps（列名の配列）を渡すと、参照先の「行の名前とID＋その列の値」だけを読む。
+// neededRows（行のIDまたは名前の配列）も渡すと、その行だけを読む（渡さなければ全部の行）。
+// どちらも渡さない呼び出しは、今までどおり参照先を丸ごと読む（控えが絞った物なら、丸ごとを読み直す）。
+async function fetchRelatedDbData(dbPath, neededProps, neededRows) {
   if (!dbPath) return null;
   const cached = _rollupCache.get(dbPath);
   const fresh = typeof _dbCacheIsFresh === 'function'
     ? _dbCacheIsFresh(cached, 'rollup')
     : cached && Date.now() - cached.timestamp < 30000;
-  if (fresh) {
+  const partial = Array.isArray(neededProps);
+  const rows = partial && Array.isArray(neededRows) ? neededRows.map(String).filter(Boolean) : null;
+  if (fresh && _rollupCacheCovers(cached, partial ? neededProps : null, rows)) {
     return cached.data;
   }
   try {
-    // 参照先シートが保存先の外や見つからない時は、リレーション一覧と同じ静かな確認で空として扱う。
-    const data = await apiFetch('/pivot?path=' + encodeURIComponent(dbPath), {
-      silentError: true,
-      headers: { 'X-Meldex-Relation-Probe': 'true' },
-    });
-    if (data?.relation_target_unavailable) return null;
-    _rollupCache.set(dbPath, { data, timestamp: Date.now() });
+    // 読み込みは、リレーションの名前解決と共有する（同じシートを読む要求を、セルの数だけ並べない）。
+    const data = partial ? await _loadRelationTargetColumns(dbPath, neededProps, rows) : await _loadRelationTargetPivot(dbPath);
+    if (!data || data.relation_target_unavailable) return null;
     return data;
   } catch (e) {
     return null;
   }
 }
 
+// 参照先シートを丸ごと読む要求は、リレーションの名前解決とロールアップで1回を共有する。
+// 進行中の読み込みは同じシートなら使い回し、届いた内容は両方の控えへ入れる。
+// （ロールアップのセルが1つずつ同じシートを読みに行き、同じ要求が数十本並ぶのを防ぐ。）
+const _relationTargetPivotLoads = {};
+const _relationTargetPivotGenerations = {};
+
+// 参照先の内容が変わった時に呼ぶ。進行中の読み込みは古い内容なので、以後の利用者へ渡さず、控えにも入れない。
+function _dropRelationTargetPivotLoad(relationDbPath) {
+  const paths = relationDbPath ? [relationDbPath] : [...new Set([
+    ...Object.keys(_relationTargetPivotLoads), ...Object.keys(_relationTargetColumnLoads), ...Object.keys(_relationTargetColumnPending)])];
+  for (const path of paths) {
+    _relationTargetPivotGenerations[path] = (_relationTargetPivotGenerations[path] || 0) + 1;
+    delete _relationTargetPivotLoads[path];
+    delete _relationTargetColumnLoads[path];
+    delete _relationTargetColumnPending[path];
+  }
+}
+
+// 控え（または通信中の束）が、頼まれた列と行を含んでいるか。props が null の控えは全部の列、rows が null は全部の行。
+function _rollupCacheCovers(entry, props, rows) {
+  if (!entry) return false;
+  if (entry.props) {
+    if (!props || !props.every(name => entry.props.has(name))) return false;
+  }
+  if (entry.rows) {
+    if (!rows || !rows.every(id => entry.rows.has(id))) return false;
+  }
+  return true;
+}
+
+// 集計に使う列・行だけの読み込み。同じ処理の中で頼まれた分をまとめて、参照先ごとに1回で読む。
+// パス → { props:Set, rows:Set|null, promise }。Pending は送る前（集めている間）、Loads は通信中。
+const _relationTargetColumnPending = {};
+const _relationTargetColumnLoads = {};
+const _ROLLUP_ROWS_PER_REQUEST = 300;
+
+function _loadRelationTargetColumns(relationDbPath, neededProps, neededRows) {
+  // 丸ごとの読み込みが進行中なら、それを使う（全部の列と行が入っている）。
+  const whole = _relationTargetPivotLoads[relationDbPath];
+  if (whole) return whole;
+  const running = _relationTargetColumnLoads[relationDbPath];
+  if (running && _rollupCacheCovers(running, neededProps, neededRows)) return running.promise;
+  let pending = _relationTargetColumnPending[relationDbPath];
+  if (!pending) {
+    const generation = _relationTargetPivotGenerations[relationDbPath] || 0;
+    const batch = pending = _relationTargetColumnPending[relationDbPath] = { props: new Set(), rows: new Set(), promise: null };
+    batch.promise = Promise.resolve().then(async () => {
+      if (_relationTargetColumnPending[relationDbPath] === batch) delete _relationTargetColumnPending[relationDbPath];
+      // 通信中の束があれば先に終わらせる（控えは参照先ごとに1つで、そこへ足していくため）。
+      const earlier = _relationTargetColumnLoads[relationDbPath];
+      _relationTargetColumnLoads[relationDbPath] = batch;
+      if (earlier) { try { await earlier.promise; } catch (_) { /* 失敗した束の分は、この束で読み直す */ } }
+      const isCurrent = () => (_relationTargetPivotGenerations[relationDbPath] || 0) === generation;
+      let base = _rollupCache.get(relationDbPath);
+      const baseFresh = base && (typeof _dbCacheIsFresh === 'function' ? _dbCacheIsFresh(base, 'rollup') : Date.now() - base.timestamp < 30000);
+      if (!baseFresh) base = null;
+      if (base && _rollupCacheCovers(base, [...batch.props], batch.rows ? [...batch.rows] : null)) return base.data;
+      if (base && !base.props) base = null;   // 丸ごとの控えは、行の指定なしの読み直しで置き換える（下の全行の経路）
+      // すでに読んである列も一緒に頼む。列が増えた時は、読んである行も読み直す。
+      const props = new Set(batch.props);
+      const grew = !base || [...props].some(name => !base.props.has(name));
+      if (base) base.props.forEach(name => props.add(name));
+      const names = [...props].sort();
+      const read = ids => apiFetch('/pivot?path=' + encodeURIComponent(relationDbPath)
+        + '&props=' + encodeURIComponent(JSON.stringify(names))
+        + (ids ? '&ids=' + encodeURIComponent(JSON.stringify(ids)) : ''), {
+        // 参照先シートが保存先の外や見つからない時は、リレーション一覧と同じ静かな確認で空として扱う。
+        silentError: true,
+        headers: { 'X-Meldex-Relation-Probe': 'true' },
+      });
+      let wantedRows = null;
+      if (batch.rows) {
+        wantedRows = new Set(batch.rows);
+        if (base?.rows) {
+          if (grew) base.rows.forEach(id => wantedRows.add(id));
+          else base.rows.forEach(id => wantedRows.delete(id));
+        } else if (base && !base.rows && !grew) {
+          return base.data;   // 全部の行・要る列がすでにある
+        }
+      }
+      const ids = wantedRows ? [...wantedRows] : null;
+      if (ids && !ids.length && base) return base.data;
+      const chunks = [];
+      if (ids) for (let k = 0; k < ids.length; k += _ROLLUP_ROWS_PER_REQUEST) chunks.push(ids.slice(k, k + _ROLLUP_ROWS_PER_REQUEST));
+      const responses = ids ? await Promise.all(chunks.map(chunk => read(chunk))) : [await read(null)];
+      const first = responses[0];
+      if (!first || typeof first !== 'object' || first.relation_target_unavailable) return first || null;
+      // partial_props が無い応答は全部の列、partial_rows が無い応答は全部の行が入っている
+      // （列を絞れない列・古い本体・Cloud）。その時は、そのまま丸ごとの控えにする。
+      const loadedProps = Array.isArray(first.partial_props) ? new Set(first.partial_props) : null;
+      const allRows = !ids || responses.some(data => !data || data.partial_rows !== true);
+      let data;
+      let rows = null;
+      let timestamp = Date.now();
+      if (allRows) {
+        data = responses.find(item => item && item.partial_rows !== true) || first;
+      } else {
+        const reuse = base && base.rows && !grew && loadedProps;
+        data = reuse ? base.data : first;
+        if (reuse) timestamp = base.timestamp;   // 足した行も、元の控えと同じ時に古くなる
+        if (!data.entities) data.entities = {};
+        responses.forEach(item => { if (item !== data) Object.assign(data.entities, item?.entities || {}); });
+        rows = new Set(reuse ? base.rows : []);
+        ids.forEach(id => rows.add(id));
+      }
+      if (isCurrent()) {
+        const now = _rollupCache.get(relationDbPath);
+        // 待っている間に丸ごとの控えが入っていたら、絞った物で置き換えない。
+        if ((loadedProps === null && rows === null) || !now || now.props || now.rows) {
+          _rollupCache.set(relationDbPath, { data, timestamp, props: loadedProps, rows });
+        }
+        if (loadedProps === null && rows === null && typeof _setRelationMapCache === 'function') _setRelationMapCache(relationDbPath, data);
+      }
+      return data;
+    });
+    const finish = () => { if (_relationTargetColumnLoads[relationDbPath] === batch) delete _relationTargetColumnLoads[relationDbPath]; };
+    batch.promise.then(finish, finish);
+  }
+  neededProps.forEach(name => { if (name) pending.props.add(name); });
+  if (!neededRows) pending.rows = null;
+  else if (pending.rows) neededRows.forEach(id => pending.rows.add(id));
+  return pending.promise;
+}
+
+function _loadRelationTargetPivot(relationDbPath) {
+  const running = _relationTargetPivotLoads[relationDbPath];
+  if (running) return running;
+  const generation = _relationTargetPivotGenerations[relationDbPath] || 0;
+  // 参照先シートが保存先の外や見つからない時は、リレーション一覧と同じ静かな確認で空として扱う。
+  const load = apiFetch('/pivot?path=' + encodeURIComponent(relationDbPath), {
+    silentError: true,
+    headers: { 'X-Meldex-Relation-Probe': 'true' },
+  }).then(data => {
+    const current = (_relationTargetPivotGenerations[relationDbPath] || 0) === generation;
+    if (current && data && typeof data === 'object' && !data.relation_target_unavailable) {
+      _rollupCache.set(relationDbPath, { data, timestamp: Date.now(), props: null, rows: null });
+      if (typeof _setRelationMapCache === 'function') _setRelationMapCache(relationDbPath, data);
+    }
+    return data;
+  });
+  _relationTargetPivotLoads[relationDbPath] = load;
+  const finish = () => { if (_relationTargetPivotLoads[relationDbPath] === load) delete _relationTargetPivotLoads[relationDbPath]; };
+  load.then(finish, finish);
+  return load;
+}
+
 /**
  * キャッシュをクリアする
  */
 function clearRollupCache(dbPath) {
+  // 進行中の読み込みは古い内容なので、以後の利用者へ渡さない。
+  _dropRelationTargetPivotLoad(dbPath || '');
   if (dbPath) _rollupCache.delete(dbPath);
   else _rollupCache.clear();
 }
@@ -148,11 +297,33 @@ async function _rollupResolveTargetRelationStrings(values, targetPtc, targetDbPa
     ? _dbResolveRelationDbPath(targetDbPath, targetPtc)
     : ((targetPtc?.relationDb === '' || targetPtc?.relationDb == null) ? targetDbPath : targetPtc?.relationDb);
   if (!relationDbPath) return values;
-  const relationData = await fetchRelatedDbData(relationDbPath);
+  // 名前の解決だけなので、値の列は頼まず、参照している行だけを読む。
+  const relationData = await fetchRelatedDbData(relationDbPath, [], values.map(String));
   if (!relationData?.entities) return values;
   const idToName = _rollupIdToNameMap(relationData);
   return values.map(value => idToName.get(String(value)) || value);
 }
+
+// 計算列（待てない計算）から使う時の、リレーション先の名前の解決。参照先が手元に無い時は読み込みを始めて知らせる。
+function _rollupResolveTargetRelationStringsSync(values, targetPtc, targetDbPath) {
+  const relationDbPath = typeof _dbResolveRelationDbPath === 'function'
+    ? _dbResolveRelationDbPath(targetDbPath, targetPtc)
+    : ((targetPtc?.relationDb === '' || targetPtc?.relationDb == null) ? targetDbPath : targetPtc?.relationDb);
+  if (!relationDbPath) return values;
+  const cached = _rollupCache.get(relationDbPath);
+  const fresh = typeof _dbCacheIsFresh === 'function'
+    ? _dbCacheIsFresh(cached, 'rollup')
+    : cached && Date.now() - cached.timestamp < 30000;
+  if (!fresh) {
+    if (_rollupFormulaFailedTargets.has(relationDbPath)) return values;
+    const pending = fetchRelatedDbData(relationDbPath).then(data => { if (!data) _rollupFormulaFailedTargets.add(relationDbPath); }, () => null);
+    throw _rollupFormulaError(ROLLUP_FORMULA_PENDING_MESSAGE, pending);
+  }
+  if (!cached.data?.entities) return values;
+  const idToName = _rollupIdToNameMap(cached.data);
+  return values.map(value => idToName.get(String(value)) || value);
+}
+const _rollupFormulaFailedTargets = new Set(); // 名前の解決用の参照先が読めなかった所（画面の表示と同じく、元の値のまま出す）
 
 async function _rollupTargetDisplayStrings(entityData, targetProp, targetPtc, targetPropTypes, targetDbPath, filterMode) {
   if (!entityData) return ['—'];
@@ -172,6 +343,7 @@ async function _rollupTargetDisplayStrings(entityData, targetProp, targetPtc, ta
 
   if (targetPtc?.type === 'formula' && targetPtc.formula && typeof formulaEvalForEntity === 'function') {
     const result = formulaEvalForEntity(targetPtc.formula, entityData, { propTypes: targetPropTypes, dbPath: targetDbPath });
+    if (result?.error) return ['#ERROR'];
     return result?.error || result?.value == null || result.value === '' ? ['—'] : [String(result.value)];
   }
 
@@ -195,12 +367,59 @@ async function _rollupTargetDisplayStrings(entityData, targetProp, targetPtc, ta
   return displayValues.length ? displayValues : ['—'];
 }
 
+// 上と同じ文字を、待たずに作る（計算列から使う。画面に出る一覧と同じ文字にするため、同じ手順を保つ）。
+function _rollupTargetDisplayStringsSync(entityData, targetProp, targetPtc, targetPropTypes, targetDbPath, filterMode) {
+  const syncOnly = true;
+  if (!entityData) return ['—'];
+
+  const metadataSource = typeof _dbPropertyMetadataSource === 'function'
+    ? _dbPropertyMetadataSource(targetPtc)
+    : (['created', 'modified', 'modified_by'].includes(targetPtc?.source) ? targetPtc.source : '');
+  if (metadataSource) {
+    const sourceValue = entityData['_' + metadataSource];
+    if (sourceValue == null || sourceValue === '') return ['—'];
+    if ((metadataSource === 'created' || metadataSource === 'modified')
+        && typeof _formatDateDisplay === 'function') {
+      return [_formatDateDisplay(String(sourceValue), targetPtc)];
+    }
+    return [String(sourceValue)];
+  }
+
+  if (targetPtc?.type === 'formula' && targetPtc.formula && typeof formulaEvalForEntity === 'function') {
+    const result = formulaEvalForEntity(targetPtc.formula, entityData, { propTypes: targetPropTypes, dbPath: targetDbPath });
+    if (result?.rollupUnavailable) throw _rollupFormulaError(result.error, result.pending || null);
+    if (result?.error) return ['#ERROR'];
+    return result?.error || result?.value == null || result.value === '' ? ['—'] : [String(result.value)];
+  }
+
+  const rawValues = Array.isArray(entityData[targetProp]) ? entityData[targetProp] : [];
+  const filtered = typeof filterValues === 'function'
+    ? filterValues(rawValues, undefined, filterMode)
+    : rawValues;
+  let displayValues = [];
+  filtered.forEach(item => {
+    const rawValue = item?.value;
+    if (targetPtc?.type === 'image') displayValues.push(..._rollupImageDisplayStrings(rawValue));
+    else displayValues.push(..._rollupSplitDisplayValue(rawValue, targetPtc?.type || 'text'));
+  });
+  if (!displayValues.length) return ['—'];
+
+  if (targetPtc?.type === 'relation' || targetPtc?.type === 'multi-relation') {
+    displayValues = _rollupResolveTargetRelationStringsSync(displayValues, targetPtc, targetDbPath);
+  } else if (targetPtc?.type === 'date' && typeof _formatDateDisplay === 'function') {
+    displayValues = displayValues.map(value => _formatDateDisplay(value, targetPtc));
+  }
+  return displayValues.length ? displayValues : ['—'];
+}
+
 async function _rollupBuildValuesResult(refs, targetData, targetDbPath, relationProp, targetProp, filterMode) {
   const names = refs.map(ref => ref.name);
   const targetNames = _rollupResolveEntityNames(names, targetData);
   // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
   const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
+  // 集める列が「ロールアップを使う計算列」の時は、その元になる参照先も先に読む（読まずに計算すると違う数字になる）。
+  if (targetPtc?.type === 'formula') await rollupPreloadFormulaInputs(targetPropTypes, targetDbPath, [targetProp]);
   const groups = [];
 
   for (let idx = 0; idx < names.length; idx++) {
@@ -243,6 +462,141 @@ async function _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetPr
   return loaded && Object.keys(loaded).length ? loaded : local;
 }
 
+/* --- 計算列が使うロールアップの値 --- */
+
+// 計算列（数式）がロールアップ列を使う時の値。数式の計算は待てない（同期）ので、参照先のデータが手元に
+// ある時だけその場で集計する。無い時は読み込みを始めて、計算できないことを知らせる（空や0として計算を
+// 続けると、黙って違う数字になる。2026-12-25: 利益 = 小計 − 原価計 が、原価計を引かずに表示されていた）。
+const _rollupFormulaDbPaths = new WeakMap();   // 列の設定 → そのシートの場所（数式の計算に場所が渡らない経路のため）
+const _rollupFormulaLoadedTypes = new WeakMap(); // 読み込んだ参照先のデータ → 列の設定
+const ROLLUP_FORMULA_PENDING_MESSAGE = 'ロールアップの値を読み込み中のため計算できません';
+
+function _rollupFormulaError(message, pending) {
+  const error = new Error(message);
+  error.rollupUnavailable = true;
+  if (pending) error.rollupPending = pending;
+  return error;
+}
+
+function _rollupFormulaTargetPath(ptc, propTypes, dbPath) {
+  const relationConfig = propTypes?.[ptc?.relationProp];
+  if (!relationConfig || (relationConfig.type !== 'relation' && relationConfig.type !== 'multi-relation')) return '';
+  return typeof _dbResolveRelationDbPath === 'function'
+    ? (_dbResolveRelationDbPath(dbPath, relationConfig) || '')
+    : ((relationConfig.relationDb === '' || relationConfig.relationDb == null) ? dbPath : relationConfig.relationDb) || '';
+}
+
+// 1つのロールアップ列に必要な参照先のデータと列の設定を読む（読めたら次の計算はその場で終わる）。
+async function _rollupFormulaLoadTarget(ptc, propTypes, dbPath, depth) {
+  const targetDbPath = _rollupFormulaTargetPath(ptc, propTypes, dbPath);
+  if (!targetDbPath) return;
+  const targetData = await fetchRelatedDbData(targetDbPath);
+  if (!targetData || !targetData.entities) return;
+  const targetTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, ptc.targetProp);
+  _rollupFormulaLoadedTypes.set(targetData, targetTypes || {});
+  // 集める列がまた「ロールアップを使う計算列」の時は、その先も読んでおく。
+  if (targetTypes?.[ptc.targetProp]?.type === 'formula' && depth < 4) {
+    await rollupPreloadFormulaInputs(targetTypes, targetDbPath, [ptc.targetProp], depth + 1);
+  }
+}
+
+function _rollupFormulaReferencedRollups(propTypes, formulaProps) {
+  const found = new Set();
+  const seen = new Set();
+  const visit = (name) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const ptc = propTypes?.[name];
+    if (!ptc) return;
+    if (ptc.type === 'rollup') { found.add(name); return; }
+    if (ptc.type !== 'formula' || !ptc.formula) return;
+    const source = String(ptc.formula);
+    Object.keys(propTypes).forEach(other => {
+      if (other === name || seen.has(other)) return;
+      const otherType = propTypes[other]?.type;
+      if ((otherType === 'rollup' || otherType === 'formula') && source.includes(other)) visit(other);
+    });
+  };
+  (formulaProps || Object.keys(propTypes || {}).filter(name => propTypes[name]?.type === 'formula')).forEach(visit);
+  return [...found];
+}
+
+// 計算列が使うロールアップ列の参照先を先に読む。ロールアップを使う計算列が無いシートでは何も読まない。
+async function rollupPreloadFormulaInputs(propTypes, dbPath, formulaProps, depth = 0) {
+  if (!propTypes || typeof propTypes !== 'object') return;
+  if (dbPath) _rollupFormulaDbPaths.set(propTypes, dbPath);
+  const rollups = _rollupFormulaReferencedRollups(propTypes, formulaProps);
+  for (const name of rollups) {
+    try { await _rollupFormulaLoadTarget(propTypes[name], propTypes, dbPath, depth); } catch {}
+  }
+}
+
+// 数式の prop("ロールアップ列") の値を返す。計算できない時は理由つきで投げる（数式の側は #ERROR を出す）。
+function rollupValueForFormula(propName, ptc, entityData, propTypes, dbPathHint) {
+  const dbPath = dbPathHint || _rollupFormulaDbPaths.get(propTypes)
+    || (typeof state !== 'undefined' ? state.currentDbPath : '') || '';
+  const aggregation = _rollupEffectiveAggregation(ptc);
+  const filterMode = typeof _dbStatusFilterMode === 'function' ? _dbStatusFilterMode(dbPath, undefined) : undefined;
+  const { names, targetDbPath } = resolveRelationNames('e', { e: entityData || {} }, ptc.relationProp, propTypes, dbPath, filterMode);
+  // 値の一覧で参照が無い時は、今までどおり空（画面の「—」は文字として渡さない）。
+  if (names.length === 0 || !targetDbPath) return aggregation === 'count' ? 0 : '';
+  const cached = _rollupCache.get(targetDbPath);
+  const fresh = typeof _dbCacheIsFresh === 'function'
+    ? _dbCacheIsFresh(cached, 'rollup')
+    : cached && Date.now() - cached.timestamp < 30000;
+  const targetData = fresh ? cached.data : null;
+  const localTypes = targetData ? _rollupTargetPropertyTypes(targetDbPath, targetData) || {} : null;
+  const targetTypes = !targetData ? null
+    : (Object.prototype.hasOwnProperty.call(localTypes, ptc.targetProp) ? localTypes : _rollupFormulaLoadedTypes.get(targetData));
+  if (!targetData || !targetData.entities || !targetTypes) {
+    const pending = _rollupFormulaLoadTarget(ptc, propTypes, dbPath, 0).catch(() => null);
+    throw _rollupFormulaError(ROLLUP_FORMULA_PENDING_MESSAGE + '（' + propName + '）', pending);
+  }
+  if (dbPath !== targetDbPath || targetTypes !== propTypes) _rollupFormulaDbPaths.set(targetTypes, targetDbPath);
+  const targetNames = _rollupResolveEntityNames(names, targetData);
+  if (aggregation === 'count') return targetNames.filter(n => targetData.entities[n]).length;
+  if (aggregation === 'values') {
+    // 画面に出ているのと同じ一覧の文字。文字として使える（つなぐ・空かどうかを見る）。数としての計算には使えない。
+    const listPtc = targetTypes[ptc.targetProp] || null;
+    const groups = targetNames.map((name, idx) => ({
+      relationId: names[idx],
+      values: _rollupTargetDisplayStringsSync(targetData.entities[name], ptc.targetProp, listPtc, targetTypes, targetDbPath, filterMode),
+    }));
+    const listText = new String(_rollupValuesResult(ptc.relationProp, targetDbPath, groups).text);
+    listText.rollupList = propName;
+    return listText;
+  }
+  const subMap = {};
+  const subNames = [];
+  targetNames.forEach(n => {
+    if (targetData.entities[n]) { subMap[n] = targetData.entities[n]; subNames.push(n); }
+  });
+  if (subNames.length === 0) return '';
+  const targetPtc = targetTypes[ptc.targetProp] || null;
+  const unavailable = _rollupFormulaInputsUnavailable(targetPtc, subMap, subNames, targetTypes, targetDbPath);
+  if (unavailable) throw _rollupFormulaError(unavailable.error, unavailable.pending || null);
+  if (['sum', 'average', 'min', 'max', 'median', 'range'].includes(aggregation)
+      && typeof extractNumericValues === 'function' && typeof _calcNumeric === 'function') {
+    // 表示用の丸めや単位を付ける前の数で計算する。
+    const nums = extractNumericValues(ptc.targetProp, subMap, subNames, targetPtc, targetTypes, filterMode);
+    return nums.length === 0 ? '' : _calcNumeric(nums, aggregation);
+  }
+  const value = calcAggregation(ptc.targetProp, subMap, subNames, aggregation, targetPtc, targetTypes, filterMode);
+  return value === '-' || value == null ? '' : value;
+}
+
+// 集める列が計算列で、その計算に使うロールアップが読めていない行がある時、その結果を返す
+// （読めた行だけの合計を、正しい数字のように見せない）。
+function _rollupFormulaInputsUnavailable(targetPtc, subMap, subNames, targetTypes, targetDbPath) {
+  if (!(targetPtc?.type === 'formula' && targetPtc.formula) || typeof formulaEvalForEntity !== 'function') return null;
+  if (!_rollupFormulaReferencedRollups(targetTypes, Object.keys(targetTypes || {}).filter(name => targetTypes[name] === targetPtc)).length) return null;
+  for (const name of subNames) {
+    const probe = formulaEvalForEntity(targetPtc.formula, subMap[name], { propTypes: targetTypes, dbPath: targetDbPath });
+    if (probe.rollupUnavailable) return probe;
+  }
+  return null;
+}
+
 /* --- ロールアップ計算 --- */
 
 /**
@@ -260,7 +614,8 @@ async function calcRollupValue(entityName, entitiesMap, rollupConfig, propTypes,
       : (aggregation === 'values' ? _rollupValuesResult(relationProp, targetDbPath, []) : '-');
   }
 
-  const targetData = await fetchRelatedDbData(targetDbPath);
+  // 集計に使う列と、このセルが参照している行だけを読む（参照先を丸ごと読まない）。
+  const targetData = await fetchRelatedDbData(targetDbPath, targetProp ? [targetProp] : [], names);
   if (!targetData || !targetData.entities) {
     return aggregation === 'values'
       ? _rollupValuesResult(relationProp, targetDbPath, refs.map(ref => ({
@@ -299,7 +654,10 @@ async function calcRollupValue(entityName, entitiesMap, rollupConfig, propTypes,
   // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
   const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
+  // 集める列が「ロールアップを使う計算列」の時は、その元になる参照先も先に読む（読まずに計算すると違う数字になる）。
+  if (targetPtc?.type === 'formula') await rollupPreloadFormulaInputs(targetPropTypes, targetDbPath, [targetProp]);
 
+  if (_rollupFormulaInputsUnavailable(targetPtc, subMap, subNames, targetPropTypes, targetDbPath)) return '#ERROR';
   return calcAggregation(targetProp, subMap, subNames, aggregation, targetPtc, targetPropTypes, filterMode);
 }
 
@@ -326,7 +684,8 @@ async function calcRollupColumn(entitiesMap, entityNames, rollupConfig, propType
     return results;
   }
 
-  const targetData = await fetchRelatedDbData(targetDbPath);
+  // 集計に使う列だけを読む（参照先を丸ごと読まない）。
+  const targetData = await fetchRelatedDbData(targetDbPath, targetProp ? [targetProp] : []);
   if (!targetData || !targetData.entities) {
     entityNames.forEach(en => results.set(
       en,
@@ -338,6 +697,8 @@ async function calcRollupColumn(entitiesMap, entityNames, rollupConfig, propType
   // 開いていない参照先シートの列の設定は手元の控えに無い（計算列と分からず空になる）。読み込んだ参照先の設定を使う。
   const targetPropTypes = await _rollupLoadTargetPropertyTypes(targetDbPath, targetData, targetProp);
   const targetPtc = targetPropTypes?.[targetProp] || null;
+  // 集める列が「ロールアップを使う計算列」の時は、その元になる参照先も先に読む（読まずに計算すると違う数字になる）。
+  if (targetPtc?.type === 'formula') await rollupPreloadFormulaInputs(targetPropTypes, targetDbPath, [targetProp]);
 
   for (const en of entityNames) {
     const { names, refs } = resolveRelationNames(en, entitiesMap, relationProp, propTypes, sourceDbPath, filterMode);
@@ -377,7 +738,9 @@ async function calcRollupColumn(entitiesMap, entityNames, rollupConfig, propType
       continue;
     }
 
-    const val = calcAggregation(targetProp, subMap, subNames, aggregation, targetPtc, targetPropTypes, filterMode);
+    const val = _rollupFormulaInputsUnavailable(targetPtc, subMap, subNames, targetPropTypes, targetDbPath)
+      ? '#ERROR'
+      : calcAggregation(targetProp, subMap, subNames, aggregation, targetPtc, targetPropTypes, filterMode);
     results.set(en, val);
   }
 

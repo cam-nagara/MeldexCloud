@@ -201,6 +201,7 @@
       /(\b(?:src|href|poster)\s*=\s*["'])([^"']+)(?=["'])/gi,
       /(\burl\(\s*["']?)([^"')]+)(?=["')]?\s*\))/gi,
       /(^# \[img\])([^\r\n]+)/gm,
+      /(!\[[^\]]*?\|path=)([^\]|\r\n]+)(?=[|\]]|$)/g,
       /(^\s*[\w-]*(?:path|src|href|image|media|asset|attachment|background)[\w-]*\s*:\s*["']?)([^"\r\n']+)(?=["'\r\n]|$)/gmi,
     ];
     for (const pattern of patterns) {

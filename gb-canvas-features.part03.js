@@ -3,6 +3,10 @@
 //   サブ/削除 と、関数末尾のポジション補正 + 外クリックで閉じる) は part01.js 側の新実装で
 //   完結したため、ここでは削除のみ行う。関数定義そのものは part01.js:1109 以降に移設済み。
 function bdEditConnLabel(conn) {
+  // 入力欄が開くまでの短い間も「編集中」と分かるよう、ここで印を付ける。
+  // 印が無いと、その間に届いた保存後の通知が仮の文字「テキスト」と編集前の状態の記録を
+  // 通常の値として写し直し、確定の後の取り消しで仮の文字が残って保存されていた。
+  if (conn && conn.id) conn._editingInline = true;
   setTimeout(() => {
     if (!conn || !conn.id) return;
     conn._editingInline = true;

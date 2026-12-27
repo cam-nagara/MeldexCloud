@@ -557,7 +557,7 @@ async function applyPropertyType(propName, root, options = {}) {
   // 保存が確定してから履歴へ積む（型が実際に変わった時のみ。ヘルパー側でゲート）
   try {
     await _ptReloadOtherDbContexts(dbPath, ctx);
-    _ptPushTypeChangeHistory(dbPath, propName, beforeCfg, config, ctx, typeValueMigration);
+    _ptPushTypeChangeHistory(dbPath, propName, beforeCfg, config, ctx, typeValueMigration, options.historyReservation || null);
   } catch (error) {
     console.warn('列設定保存後の履歴または別画面更新に失敗:', error);
     refreshWarning = true;
@@ -926,6 +926,8 @@ function _bindDbPropertyIconField(root, dbPath, propName, ctx) {
     if (typeof setPropertyType !== 'function' || typeof getPropertyTypes !== 'function') return;
     const types = getPropertyTypes(dbPath, ctx) || {};
     const next = { ...(types[propName] || { type: 'text' }) };
+    // 取り消し・やり直し用に、変える前の列設定を控える（ほかの列設定と同じ「列設定変更」の履歴へ入れる）。
+    const before = JSON.parse(JSON.stringify(types[propName] || { type: 'text' }));
     if (spec) next.icon = String(spec);
     else delete next.icon;
     // setPropertyType は保護列で同期的に false を返し、バックエンド保存失敗時は reject する。
@@ -936,6 +938,8 @@ function _bindDbPropertyIconField(root, dbPath, propName, ctx) {
           if (typeof showStatus === 'function') showStatus('この列のアイコンは変更できません', true);
           return;
         }
+        // 保存できた時だけ履歴へ入れる（列のアイコンの変更は Ctrl+Z で戻せなかった。2026-12-25）。
+        if (typeof _ptPushTypeChangeHistory === 'function') _ptPushTypeChangeHistory(dbPath, propName, before, next, ctx);
         const renderCtx = typeof _ptContextForDbPath === 'function' ? _ptContextForDbPath(dbPath, ctx) : ctx;
         if (typeof _renderCurrentDbView === 'function') _renderCurrentDbView(renderCtx, dbPath);
         if (typeof showStatus === 'function') {
@@ -1271,11 +1275,31 @@ async function applyDbPropertySettings(originalPropName, root, options = {}) {
       showStatus('列名変更に失敗: ' + (e?.message || e), true);
       return null;
     }
+    // 列名の変更の履歴は保存の完了時に入るので、この関数へ戻る前に Ctrl+Z が始まっていることがある。
+    // 取り消しの途中、または列名がもう元へ戻っている時は、新しい列名での列設定の保存を続けない
+    // （続けると、取り消した後に新しい列名の列設定が保存され、古い列名と新しい列名の両方が残った。2026-12-24）。
+    const liveTypes = getPropertyTypes(dbPath, ctx) || {};
+    const liveProps = (_ptPivotDataForDbPath(dbPath) || pivotData)?.properties;
+    const renameStillApplied = Object.prototype.hasOwnProperty.call(liveTypes, newName)
+      || (Array.isArray(liveProps) && liveProps.includes(newName));
+    if ((typeof _historyIsBusy === 'function' && _historyIsBusy()) || !renameStillApplied) return null;
     propName = newName;
     scope._ptPropName = propName;
   }
   _ptSetState(scope, getPropertyTypes(dbPath)[propName] || {}, _propertySettingsExistingValues(propName, pivotData), propName, dbPath, pivotData, ctx);
-  const savedConfig = await applyPropertyType(propName, scope, { render: !options.auto });
+  // 列名を変えた直後に続けて走る列設定の保存の間に Ctrl+Z を押すと、取り消しがこの保存と重なり、
+  // 取り消した後に新しい列名の列設定が保存され、やり直しの記録も消えていた（2026-12-24）。
+  // 列名の変更と同じく、保存の完了を待たずに履歴の枠を先に取り、終わるまで取り消しを待たせる。変更が無ければ枠を取り除く。
+  const renamedHere = propName !== originalPropName;
+  const followScope = renamedHere && typeof historyReserve === 'function'
+    ? (typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : (typeof _dbScope === 'function' ? _dbScope(dbPath) : '')) : '';
+  const followReservation = followScope ? historyReserve('列設定変更: ' + propName, followScope, null, { preserveRedoOnCancel: true }) : null;
+  let savedConfig = null;
+  try {
+    savedConfig = await applyPropertyType(propName, scope, { render: !options.auto, historyReservation: followReservation });
+  } finally {
+    if (followReservation && !followReservation.finished) followReservation.cancel();
+  }
   if (!savedConfig) return null;
   // オプションパネルの自動保存（Enter確定）でも列タイプ変更をメインテーブルへ即座に反映する。
   // applyPropertyType は auto 時に描画しない（render:false）ため、ここで現在ビューを描き直す。

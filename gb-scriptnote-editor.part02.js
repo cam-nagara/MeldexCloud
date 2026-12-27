@@ -384,6 +384,9 @@
       } else {
         textDiv.textContent = _sn2UnescapeScriptNotePlainText(rowText);
       }
+      if (Array.isArray(row.textStyles) && row.textStyles.length && typeof this._applyInlineTextStyles === 'function') {
+        this._applyInlineTextStyles(textDiv, row.textStyles);
+      }
       // 自動リンク（linkDict ルビ含む）→ シナリオ固有ルビの順で適用
       this._applyAutoLinks(textDiv);
       this._applyAutoRuby(textDiv);

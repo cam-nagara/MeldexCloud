@@ -89,7 +89,7 @@
     if (cache.has(id)) return cache.get(id).settings;
     if (loading.has(id)) return loading.get(id);
     if (typeof apiFetch !== 'function') return null;
-    const promise = apiFetch('/folder-display?path=' + encodeURIComponent(path), { silentError: true })
+    const promise = apiFetch('/folder-display?path=' + encodeURIComponent(path), { silentError: true, foreground: true })
       .then(data => {
         if (!cache.has(id) || !cache.get(id).dirty) {
           cache.set(id, { settings: sanitize(data?.settings), etag: String(data?.etag || ''), sessionOnly: false });

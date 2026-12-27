@@ -1,3 +1,60 @@
+    note.appendChild(header);
+
+    let saveTimer = null;
+    let editor = null;
+    // Blur and a tail drag can flush the same draft. A rejected draft must remain retryable.
+    let submitted = options.localSurface ? JSON.stringify(data) : null;
+    let confirmed = submitted;
+    let submissionId = 0, confirmedId = 0;
+    const tailState = value => JSON.stringify([value.tail, value.tailX, value.tailY]);
+    const persist = () => {
+      const next = _notePayload(data, editor, note);
+      Object.assign(data, next);
+      if ((boardMode || options.localSurface) && String(item.id || '').startsWith('pending-note-')) {
+        item._pendingData = next;
+        return;
+      }
+      if (options.localSurface && item.id && typeof apiPut === 'function') {
+        const snapshot = JSON.stringify(next);
+        if (snapshot === submitted) return;
+        submitted = snapshot;
+        const id = ++submissionId;
+        _updateBoardAnnotation(item.id, { data: next }, () => {
+          if (id > confirmedId) { confirmedId = id; confirmed = snapshot; }
+        }, () => {
+          if (id !== submissionId) return;
+          submitted = null;
+          // Roll back only this gesture. Keep later edits, including a drag in progress,
+          // and redraw without calling persist again or adding an undo entry.
+          if (!note.isConnected || note._annTailCtx?.data !== data) return;
+          const saved = JSON.parse(confirmed);
+          const current = tailState(data);
+          if (current === tailState(saved) || current !== tailState(JSON.parse(snapshot))) return;
+          if (saved.tail) AnnotationStickyTail.setTail(note, saved.tail, () => {});
+          else AnnotationStickyTail.removeTail(note, () => {});
+          for (const key of ['tailX', 'tailY']) {
+            if (Object.prototype.hasOwnProperty.call(saved, key)) data[key] = saved[key];
+          }
+        });
+        return;
+      }
+      if (_updateBoardAnnotation(item.id, { data: next })) return;
+      _postToParent({ type: 'ann-update-note', annId: item.id, data: next });
+    };
+    const flushNoteSave = () => {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      pendingNoteSaves.delete(flushNoteSave);
+      persist();
+    };
+    const scheduleSave = () => {
+      clearTimeout(saveTimer);
+      pendingNoteSaves.add(flushNoteSave);
+      saveTimer = setTimeout(flushNoteSave, 400);
+    };
+    editor = _createNoteEditor(data, scheduleSave, item.id);
+    note.appendChild(editor);
+
     let dragState = null;
     const onHeaderDragMove = (e) => {
       if (!dragState) return;
@@ -840,61 +897,3 @@
 // ============================================================
 // スタンドアロンメモ（viewer.html等で使用）
 // ============================================================
-
-function initStandaloneMarkup(container, getTargetPath) {
-  const _svgNS = 'http://www.w3.org/2000/svg';
-  const _ann = { active: false, tool: 'pen', color: PALETTE_COLORS[7] || '#c48080', opacity: 1, drawing: false, path: [], pressures: [] };
-  let _loadAnnotationsSeq = 0;
-
-  const svg = document.createElementNS(_svgNS, 'svg');
-  svg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%;z-index:10;pointer-events:none;overflow:visible;';
-  const hitRect = document.createElementNS(_svgNS, 'rect');
-  hitRect.setAttribute('width', '100%'); hitRect.setAttribute('height', '100%');
-  hitRect.setAttribute('fill', 'transparent'); hitRect.setAttribute('pointer-events', 'none');
-  svg.appendChild(hitRect);
-  const layer = document.createElementNS(_svgNS, 'g');
-  svg.appendChild(layer);
-  if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
-  container.appendChild(svg);
-
-  function _pathD(pts) {
-    if (pts.length < 2) return '';
-    return 'M ' + pts[0][0] + ' ' + pts[0][1] + pts.slice(1).map(p => ' L ' + p[0] + ' ' + p[1]).join('');
-  }
-  function _toCoords(cx, cy) {
-    const r = svg.getBoundingClientRect();
-    return {
-      x: cx - r.left + (container.scrollLeft || 0),
-      y: cy - r.top + (container.scrollTop || 0),
-    };
-  }
-  function _getUser() { try { return JSON.parse(localStorage.getItem('meldex-user') || '{}').name || 'anonymous'; } catch { return 'anonymous'; } }
-
-  function _saNormalizeOpacity(value, fallback = 1) {
-    return _normalizeCoreAnnotationOpacity(value, fallback);
-  }
-
-  let _saLastSaveFailureAt = 0;
-  function _saReportSaveFailure(error, message = 'アノテートの保存に失敗しました') {
-    const now = Date.now();
-    if (typeof showStatus === 'function' && now - _saLastSaveFailureAt > 1500) {
-      showStatus(message, true);
-      _saLastSaveFailureAt = now;
-    }
-    try { console.warn(message, error); } catch {}
-  }
-
-  async function _saUpdateAnnotation(annId, payload) {
-    if (!annId || typeof apiPut !== 'function') return null;
-    return apiPut('/annotations/' + encodeURIComponent(annId), payload);
-  }
-
-  async function _saDeleteAnnotation(annId) {
-    if (!annId || typeof apiDelete !== 'function') return null;
-    return apiDelete('/annotations/' + encodeURIComponent(annId));
-  }
-
-  async function _saDeleteNoteElement(note) {
-    const annId = note?.dataset?.annId || '';
-    try {
-      if (annId) await _saDeleteAnnotation(annId);

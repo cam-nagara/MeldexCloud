@@ -1068,6 +1068,23 @@ body:where([data-cloud-mode="dropbox"], [data-mobile-ui-local="1"])[data-cloud-m
 ) {
   border-color: var(--ui-popup-border, var(--ui-border-strong, var(--border))) !important;
 }
+.qm-format-popup {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--ui-popup-border, var(--ui-border-strong, var(--border)));
+  border-radius: var(--ui-popup-radius, 6px);
+  background: var(--ui-popup-bg, var(--bg2));
+  box-shadow: var(--ui-popup-shadow, 0 8px 24px rgba(0, 0, 0, 0.45));
+}
+.qm-format-popup[hidden] { display: none; }
+.qm-format-popup button {
+  min-width: 34px;
+  min-height: var(--ui-h-lg, 36px);
+  padding: var(--ui-space-2, 4px) var(--ui-space-3, 6px);
+}
 /* D&D feedback is a fixed overlay, so highlighting never moves or resizes the target. */
 [data-meldex-external-drop-active="1"],
 [data-meldex-node-drop-active] {

@@ -1,4 +1,14 @@
   }
+}
+// スクリーンショットメニュー
+function showScreenshotMenu(e) {
+  const btn = e?.target?.closest?.('button') || e?.target;
+  const existing = document.querySelector('.ab-dropdown.ss-menu');
+  if (existing) {
+    existing.remove();
+    btn?.setAttribute?.('aria-expanded', 'false');
+    return;
+  }
   const menu = document.createElement('div');
   menu.className = 'ab-dropdown ss-menu';
   menu.id = 'screenshot-menu';
@@ -888,13 +898,3 @@ function _getTrustedEmbeddedMessageIframe(e) {
     const iframeSrc = iframe.getAttribute('src') || iframe.src || '';
     if (!_gbIsTrustedInternalViewerUrl(iframeSrc)) continue;
     if (e.origin === window.location.origin || e.origin === 'null') return iframe;
-  }
-  return null;
-}
-
-function _isTrustedEmbeddedMessage(e) {
-  return !!_getTrustedEmbeddedMessageIframe(e);
-}
-
-function _syncViewerCurrentFileFromMessage(msg) {
-  const path = typeof msg?.path === 'string' ? msg.path : '';

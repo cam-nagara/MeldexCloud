@@ -170,6 +170,14 @@
       });
   }
 
+  const LEGACY_BREAK_NAMES = new Set([
+    '右ページ', '左ページ', '右改頁', '左改頁', '改頁', 'めくり', '改ページ',
+    '白紙', '見開き', '巻頭カラー', '巻頭見開き', 'トビラ絵', '場面転換', '暗転', '幕間',
+  ]);
+  const LEGACY_SUMMARY_NAMES = new Set([
+    'プロット', '柱', 'シーン見出し', 'Aパート', 'Bパート', 'Cパート', '第一幕', '第二幕', '第三幕', '場',
+  ]);
+
   function migrateLegacyItem(item, kind, used) {
     const source = clone(plain(item));
     const name = text(source.name);
@@ -177,6 +185,17 @@
       source.name = name;
       source.id = uniqueId('type', name, used);
       delete source.isDefault;
+      const hasExplicitKind = Boolean(source.kind) || source.isBreak !== undefined || source.isSummary !== undefined;
+      if (!hasExplicitKind) {
+        if (LEGACY_BREAK_NAMES.has(name)) {
+          source.kind = 'break';
+          source.isBreak = true;
+          if ((name === '見開き' || name === '巻頭見開き') && source.isSpread === undefined) source.isSpread = true;
+        } else if (LEGACY_SUMMARY_NAMES.has(name)) {
+          source.kind = 'summary';
+          source.isSummary = true;
+        }
+      }
       return source;
     }
     return {

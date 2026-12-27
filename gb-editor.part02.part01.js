@@ -915,12 +915,14 @@ function renderEntityPage(data) {
         return window.MeldexEntityDetail.openParentInMain(parent, origin);
       },
     });
-    controller.ready.then((mounted) => {
-      if (!mounted || state.currentEntityPath !== entityPath) return;
+    // 描き終わりを返す。読み直しの入口はこれを待つ（待たないと「読み直しが終わった」後に描き直しが来て、
+    // その間に打った文字が画面から消えていた）。
+    return controller.ready.then((mounted) => {
+      if (!mounted || state.currentEntityPath !== entityPath) return mounted;
       if (typeof _renderEntityActions === 'function') _renderEntityActions(data, entityPath);
       if (typeof _renderEntityBacklinks === 'function') _renderEntityBacklinks(data, entityPath);
+      return mounted;
     });
-    return;
   }
   document.getElementById('entity-title').textContent = data.entity || '';
 
@@ -1231,6 +1233,7 @@ function _applyCustomUndo(editable, redo) {
   // 違う段落だけを差し替える。差し替えで再現できない時（埋め込みブロックを含む等）は全体を置き換える。
   if (!globalThis.MeldexNoteDomTracker?.applyHtml?.(editable, snapshot.html)) editable.innerHTML = snapshot.html;
   globalThis.MeldexNoteEmbedBlock?.restoreUndo?.(editable, snapshot.embeds);
+  globalThis.MeldexNoteFileEmbed?.hydrateWithin?.(editable);
   if (snapshot.frontmatter !== undefined && editable.dataset.frontmatter !== snapshot.frontmatter) {
     editable.dataset.frontmatter = snapshot.frontmatter;
     editable._noteEditSerializeCache = null;

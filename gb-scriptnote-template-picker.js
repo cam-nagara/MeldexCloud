@@ -99,7 +99,7 @@
       if (editor._readOnly) throw new Error('このシナリオは読取専用のためテンプレートを適用できません');
       const engine = global.MeldexScriptNoteTemplateDefinitions;
       if (!engine) throw new Error('シナリオテンプレート定義を読み込めませんでした');
-      let prepared;
+      let prepared, rowsetChange;
       if (String(id).startsWith('custom:')) {
         const templates = typeof global._snToolReadJsonObject === 'function'
           ? global._snToolReadJsonObject(global.SN2_TEMPLATE_STORAGE_KEY || 'sn2-templates')
@@ -107,20 +107,39 @@
         const name = String(id).slice(7);
         if (!Object.prototype.hasOwnProperty.call(templates, name)) throw new Error(`カスタムテンプレート「${name}」が見つかりません`);
         prepared = engine.prepareCustom(editor.doc, templates[name]);
+        const settings = prepared.doc.editor;
+        settings.rowsetTemplate = { id, createdAt: templates[name].createdAt || '' };
+        if (!templates[name].editor) delete settings.templateRowset;
+        if (Object.hasOwn(settings, 'templateRowset')) {
+          const value = settings.templateRowset;
+          if (!Array.isArray(value?.rows) || !value.rows.every(row => typeof row?.role === 'string')
+              || !Number.isInteger(value.repeat) || value.repeat < 1 || value.repeat > 100) {
+            throw new Error('テンプレートの行セットが不正です');
+          }
+        }
       } else {
         prepared = engine.prepareBuiltin(editor.doc, id);
+        delete prepared.doc.editor.rowsetTemplate;
+        delete prepared.doc.editor.templateRowset;
+      }
+      const before = editor._captureTemplateRowset();
+      const selected = editor._rowsetSelectedPreset || '';
+      const after = prepared.doc.editor.templateRowset || { rows: [], repeat: 1 };
+      if (selected || JSON.stringify(before) !== JSON.stringify(after)) {
+        rowsetChange = { before, selected, after };
       }
       // 検証済み作業コピーが完成してから履歴を積み、文書参照を保ったまま一括差し替えする。
-      editor._pushUndo('テンプレート適用');
+      editor._pushUndo('テンプレート適用', rowsetChange);
       engine.commit(editor.doc, prepared);
+      if (rowsetChange) editor._restoreTemplateRowset(rowsetChange.after);
       this.state.noteLayoutMode = editor.doc.layoutMode;
       editor._calcCache = null;
       editor._render();
       editor._markDirty();
       this._syncDetailPanel?.();
-      this._syncTemplateButton?.();
       const select = this.el?.querySelector('#scenario-note-layout-select');
       if (select) select.value = id;
+      this._syncTemplateButton?.();
       return { ok: true, templateId: id, templateVersion: prepared.definition?.templateVersion || null };
     };
 
@@ -140,6 +159,21 @@
         items: items(),
         selectedId: this._currentTemplateId(),
         currentId: this._currentTemplateId(),
+        footerActions: this._editor?.doc ? [{
+          label: '現在の設定をテンプレートに登録', e2eId: 'scriptnote-templates-register',
+          run: ctx => {
+            if (nameDialogOpen()) return false;
+            this._addTemplatePreset({
+              allowOverwrite: false,
+              onSaved: name => {
+                after(ctx);
+                ctx.select('custom:' + name, { reveal: true });
+                ctx.setStatus(`テンプレート「${name}」を登録しました`);
+              },
+            });
+            return false;
+          },
+        }] : [],
         primaryAction: {
           label: '適用',
           when: () => !!this._editor?.doc,
@@ -182,7 +216,7 @@
   // 取り消し・やり直しで書式が戻った時、ツールバーの表示（隠れた選択欄とボタン）を本体へ合わせる。
   global.addEventListener?.('meldex:scriptnote-history-restored', event => {
     const editor = event?.detail?.editor;
-    const layoutMode = editor?.doc?.layoutMode;
+    const layoutMode = editor?.doc?.editor?.rowsetTemplate?.id || editor?.doc?.layoutMode;
     if (!layoutMode || !editor?.host) return;
     const roots = [...document.querySelectorAll('[data-sn-action="templatePicker"]')]
       .map(button => button.closest('.gb-pane-content, [data-pane-id], .tab-content') || button.parentElement?.parentElement)

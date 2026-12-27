@@ -5,6 +5,82 @@ const _relationMapPromises = {};
 // 参照先シートが存在しない（/pivot が 404 相当）ことを記録する負のキャッシュ。
 // パス → { missing:true, timestamp }。列見出しの「リンク切れ」警告アイコン判定に使う。
 const _relationMissingCache = {};
+// 表示用の「名前とIDだけ」の控え（パス → { idToName, nameToId, entities(値なし), namesOnly:true, timestamp }）。
+// リレーションの表示に要るのは参照先の名前だけなので、参照先シートを丸ごと読まずに済ませる。
+// 値を使う処理（連動の保存・絞り込み・ロールアップ）は、今までどおり _relationCache（全部の控え）だけを使う。
+const _relationNameCache = {};
+const _relationNameMapPromises = {};
+
+function _dropRelationNameCache(relationDbPath) {
+  const paths = relationDbPath ? [relationDbPath]
+    : [...new Set([...Object.keys(_relationNameCache), ...Object.keys(_relationNameMapPromises)])];
+  for (const path of paths) {
+    delete _relationNameCache[path];
+    delete _relationNameMapPromises[path];
+  }
+}
+
+// 全部の控えが「捨てた」印（null）になっていたら、名前だけの控えも古いので捨てる。
+// （参照先を変えた処理は _relationCache[path] = null で控えを捨てる。その印をここで受け取る。）
+function _relationNameCacheEntry(relationDbPath) {
+  if (!relationDbPath) return null;
+  if (_relationCache[relationDbPath] === null) {
+    _dropRelationNameCache(relationDbPath);
+    delete _relationCache[relationDbPath];
+  }
+  return _relationNameCache[relationDbPath] || null;
+}
+
+function _relationMapIsFresh(entry) {
+  if (!entry) return false;
+  return typeof _dbCacheIsFresh === 'function' ? _dbCacheIsFresh(entry, 'relation') : (Date.now() - (entry.timestamp || 0)) < 30000;
+}
+
+// 参照先の名前を引くための対応表。全部の控えが新しければそれを、無ければ名前とIDだけを読む。
+async function _getRelationNameMap(relationDbPath) {
+  const now = Date.now();
+  const names = _relationNameCacheEntry(relationDbPath);
+  const full = _relationCache[relationDbPath];
+  if (_relationMapIsFresh(full)) return full;
+  if (_relationMapIsFresh(names)) return names;
+  if (_isRelationTargetMissing(relationDbPath)) {
+    return { idToName: {}, nameToId: {}, entities: {}, new_format: false, timestamp: now };
+  }
+  // 全部の読み込みが進行中なら、それを待つ（同じシートへ2本出さない）。
+  if (_relationMapPromises[relationDbPath]) return _relationMapPromises[relationDbPath];
+  if (_relationNameMapPromises[relationDbPath]) return _relationNameMapPromises[relationDbPath];
+  const promise = (async () => {
+    try {
+      const data = await apiFetch('/pivot?path=' + encodeURIComponent(relationDbPath) + '&tree_only=true', {
+        silentError: true,
+        skipBrowseCache: true,
+        headers: { 'X-Meldex-Relation-Probe': 'true' },
+      });
+      const unavailable = data && typeof data === 'object' ? data.relation_target_unavailable : '';
+      if (unavailable) {
+        _relationMissingCache[relationDbPath] = { missing: true, timestamp: now, forbidden: unavailable === 'forbidden' };
+        return { idToName: {}, nameToId: {}, entities: {}, new_format: false, timestamp: now };
+      }
+      delete _relationMissingCache[relationDbPath];
+      const entry = _buildRelationMapEntry(data);
+      entry.namesOnly = true;
+      // 読んでいる間に控えが捨てられていたら、古い内容を控えへ入れない。
+      if (_relationNameMapPromises[relationDbPath] === promise) _relationNameCache[relationDbPath] = entry;
+      return entry;
+    } catch (e) {
+      const message = String(e?.message || '');
+      if (e && (e.status === 404 || /見つかりません|not found/i.test(message)
+        || (e.status === 403 && /許可されていないパス/.test(message)))) {
+        _relationMissingCache[relationDbPath] = { missing: true, timestamp: now, forbidden: e.status === 403 };
+      }
+      return { idToName: {}, nameToId: {}, entities: {}, new_format: false, timestamp: now };
+    } finally {
+      if (_relationNameMapPromises[relationDbPath] === promise) delete _relationNameMapPromises[relationDbPath];
+    }
+  })();
+  _relationNameMapPromises[relationDbPath] = promise;
+  return promise;
+}
 
 // 参照先へエントリを追加・変更したとき、名前解決とロールアップが同じ世代の
 // データを参照するよう、関連キャッシュを一括で破棄する。
@@ -12,6 +88,7 @@ function _invalidateRelationTargetCaches(relationDbPath) {
   if (!relationDbPath) return;
   delete _relationCache[relationDbPath];
   delete _relationMapPromises[relationDbPath];
+  _dropRelationNameCache(relationDbPath);
   delete _relationMissingCache[relationDbPath];
   if (typeof clearRollupCache === 'function') clearRollupCache(relationDbPath);
 }
@@ -108,16 +185,22 @@ async function _getRelationMap(relationDbPath) {
       // 警告アイコンで可視化する（本体シートの読み込みエラーは従来どおり表示される）。
       // 参照先が読めない時（許可された場所の外・見つからない）は、失敗の応答ではなく
       // relation_target_unavailable で返してもらう（コンソールの失敗・問題の自己記録を増やさない）。
-      const data = await apiFetch('/pivot?path=' + encodeURIComponent(relationDbPath), {
-        silentError: true,
-        headers: { 'X-Meldex-Relation-Probe': 'true' },
-      });
+      // 読み込みはロールアップと共有する（同じシートを丸ごと読む要求を1回にまとめる）。
+      const data = typeof _loadRelationTargetPivot === 'function'
+        ? await _loadRelationTargetPivot(relationDbPath)
+        : await apiFetch('/pivot?path=' + encodeURIComponent(relationDbPath), {
+          silentError: true,
+          headers: { 'X-Meldex-Relation-Probe': 'true' },
+        });
       const unavailable = data && typeof data === 'object' ? data.relation_target_unavailable : '';
       if (unavailable) {
         _relationMissingCache[relationDbPath] = { missing: true, timestamp: now, forbidden: unavailable === 'forbidden' };
         return { idToName: {}, nameToId: {}, entities: {}, new_format: false, timestamp: now };
       }
       delete _relationMissingCache[relationDbPath];
+      // 共有の読み込みが、届いた内容をすでに控えへ入れている（同じ全件の走査を繰り返さない）。
+      const primed = _relationCache[relationDbPath];
+      if (primed && primed.entities === data?.entities) return primed;
       return _setRelationMapCache(relationDbPath, data) || _buildRelationMapEntry({});
     } catch (e) {
       // 参照先シート自体が存在しない（404相当）ときだけ欠落として記録する。
@@ -139,13 +222,16 @@ async function _getRelationMap(relationDbPath) {
 
 function _getRelationDisplayInfo(idOrName, relationDbPath) {
   if (!idOrName) return { label: '', resolved: true };
-  const cached = _relationCache[relationDbPath];
-  if (!cached) return { label: idOrName, resolved: false };
-  if (Object.prototype.hasOwnProperty.call(cached.idToName, idOrName)) {
-    return { label: cached.idToName[idOrName] || idOrName, resolved: true };
-  }
-  if (Object.prototype.hasOwnProperty.call(cached.nameToId, idOrName)) {
-    return { label: idOrName, resolved: true };
+  // 全部の控えと、名前だけの控えの両方を見る（どちらかにあれば名前が分かる）。
+  const names = _relationNameCacheEntry(relationDbPath);
+  for (const cached of [_relationCache[relationDbPath], names]) {
+    if (!cached) continue;
+    if (Object.prototype.hasOwnProperty.call(cached.idToName, idOrName)) {
+      return { label: cached.idToName[idOrName] || idOrName, resolved: true };
+    }
+    if (Object.prototype.hasOwnProperty.call(cached.nameToId, idOrName)) {
+      return { label: idOrName, resolved: true };
+    }
   }
   return { label: idOrName, resolved: false };
 }
@@ -153,14 +239,14 @@ function _getRelationDisplayInfo(idOrName, relationDbPath) {
 function _resolveRelationNameSync(idOrName, relationDbPath) {
   const info = _getRelationDisplayInfo(idOrName, relationDbPath);
   if (!info.resolved && relationDbPath) {
-    try { _getRelationMap(relationDbPath); } catch {}
+    try { _getRelationNameMap(relationDbPath); } catch {}
   }
   return info.label || idOrName;
 }
 
 async function _resolveRelationName(idOrName, relationDbPath) {
   if (!idOrName) return '';
-  const map = await _getRelationMap(relationDbPath);
+  const map = await _getRelationNameMap(relationDbPath);
   return map.idToName[idOrName] || idOrName;
 }
 
@@ -190,8 +276,9 @@ async function _preloadRelationMapsForDb(dbPath, pivotData, ctx) {
     }
   });
   if (targets.size === 0) return;
+  // 開いた時の先読みは、表示に要る「名前とIDだけ」にする（参照先シートを丸ごと読まない）。
   await Promise.all([...targets].map(async relDb => {
-    try { await _getRelationMap(relDb); } catch {}
+    try { await _getRelationNameMap(relDb); } catch {}
   }));
 }
 
@@ -661,6 +748,15 @@ function _renderDerivedCellContent(container, ptc, entityName, propName, entityD
       span.style.color = 'var(--red)';
       span.textContent = '#ERROR';
       span.title = result.error;
+      // 計算に使うロールアップの参照先を読み込み中だった時は、読めたら1回だけ計算し直す。
+      if (result.pending && !options.rollupRetried) {
+        span.style.color = 'var(--fg2)';
+        span.textContent = '...';
+        result.pending.then(() => {
+          if (container._derivedRenderRevision !== renderRevision || !container.isConnected) return;
+          _renderDerivedCellContent(container, ptc, entityName, propName, entityData, { ...options, rollupRetried: true });
+        });
+      }
     } else {
       const formulaValue = result.value === '' ? '' : String(result.value);
       span.textContent = formulaValue;

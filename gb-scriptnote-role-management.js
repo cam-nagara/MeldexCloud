@@ -521,6 +521,20 @@ Object.assign(ScriptNoteEditor.prototype, {
     };
   },
 
+  _syncRoleManagementDirection(viewMode) {
+    const last = this._lastRoleManagementRender;
+    if (last?.doc !== this.doc || !last.roleRoot?.isConnected) return;
+    const table = last.roleRoot.querySelector('.sn2-role-manage-table--types');
+    const vertical = viewMode === 'vertical';
+    if (!table || table.hasAttribute('data-vertical') === vertical) return;
+    table.toggleAttribute('data-vertical', vertical);
+    last.roleRoot.querySelector('.sn2-role-manage-separator')?._syncDefaultHeight?.();
+    table.querySelectorAll('.sn2-role-column-resizer').forEach(handle =>
+      handle.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical'));
+    this._applyRoleManagementColumnWidths(table, 'type');
+    table.parentElement.scrollTo(0, 0);
+  },
+
   _fitRoleManagementColumnsAfterRender(root, container) {
     const doc = this.doc, host = this.host, path = this._path;
     const fit = () => {
@@ -585,7 +599,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     separator.setAttribute('aria-valuemax', '80');
     const storedValue = localStorage.getItem(storageKey);
     const stored = storedValue == null ? Number.NaN : Number(storedValue);
-    let percent = Number.isFinite(stored) ? Math.max(20, Math.min(80, stored)) : 40;
+    // 縦書きは見本の列が上下に並ぶ。手動で高さを指定したときは両方向でその値を優先する。
+    const defaultHeight = () => typeSection.querySelector('table[data-vertical]') ? 60 : 40;
+    let percent = Number.isFinite(stored) ? Math.max(20, Math.min(80, stored)) : defaultHeight();
+    separator._syncDefaultHeight = () => {
+      if (localStorage.getItem(storageKey) == null) apply(defaultHeight(), false);
+    };
     const apply = (next, persist = true) => {
       percent = Math.max(20, Math.min(80, Math.round(next)));
       // 表は行数に合わせた高さで描き、ボタン群とキャラ表をその直下へ続ける。
@@ -943,19 +962,24 @@ Object.assign(ScriptNoteEditor.prototype, {
         }
       }
       if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-      if (isText && !current.readOnly && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const vertical = table.hasAttribute('data-vertical');
+      const back = vertical ? 'ArrowUp' : 'ArrowLeft';
+      const forward = vertical ? 'ArrowDown' : 'ArrowRight';
+      if (isText && !current.readOnly && (event.key === back || event.key === forward)) {
         const start = current.selectionStart ?? 0;
         const end = current.selectionEnd ?? start;
         if (start !== end) return;
-        if (event.key === 'ArrowLeft' && start > 0) return;
-        if (event.key === 'ArrowRight' && end < current.value.length) return;
+        if (event.key === back && start > 0) return;
+        if (event.key === forward && end < current.value.length) return;
       }
       if (current.matches('select') && current.dataset.roleSelectEditing === 'true'
         && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
       const rowIndex = Number(current.dataset.roleGridRow);
       const columnIndex = Number(current.dataset.roleGridColumn);
-      const rowDelta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-      const columnDelta = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+      const rowDelta = vertical
+        ? (event.key === 'ArrowRight' ? -1 : event.key === 'ArrowLeft' ? 1 : 0)
+        : (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0);
+      const columnDelta = event.key === back ? -1 : event.key === forward ? 1 : 0;
       const targetRow = rowIndex + rowDelta;
       const targetColumn = columnIndex + columnDelta;
       let next = table.querySelector(`[data-role-grid-row="${targetRow}"][data-role-grid-column="${targetColumn}"]`);
@@ -1097,6 +1121,13 @@ Object.assign(ScriptNoteEditor.prototype, {
     const unset = isType ? 0 : items.filter(item => !item.typeId).length;
     count.textContent = isType ? `${items.length}件` : `${items.length}件・未設定${unset}件`;
     title.appendChild(count);
+    const shortcut = document.createElement('span');
+    shortcut.className = 'sn2-role-manage-shortcut';
+    const registry = window.MeldexShortcutRegistry;
+    const key = registry?.keyFor?.(isType ? 'scenario.selectType' : 'scenario.tab');
+    const display = key === undefined ? (isType ? 'Ctrl＋Tab' : 'Tab') : registry.formatKey(key).replaceAll('+', '＋');
+    shortcut.textContent = display ? display + 'で選択' : '';
+    title.appendChild(shortcut);
     header.appendChild(title);
     if (!isType) {
       // 表全体への入口は、表のタイトル行の右端に置く（フッターは置かない。UI共通ルール §6）。
@@ -1116,6 +1147,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const table = document.createElement('table');
     table.className = `sn2-role-manage-table sn2-role-manage-table--${isType ? 'types' : 'characters'}`;
     table.dataset.roleManagementKind = kind;
+    table.toggleAttribute('data-vertical', isType && this.doc.editor?.viewMode === 'vertical');
     const tableColumns = isType ? this._roleManagementTableColumns() : [];
     const customColumnCount = tableColumns.filter(column => !column.id.startsWith('_')).length;
     table.style.setProperty('--sn2-role-custom-cols', String(customColumnCount));
@@ -1136,7 +1168,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         const key = `preview-${column.id}`;
         if (column.id === '_role') addColumn(key, 86);
         else if (column.id === '_text') addColumn(key, 0);
-        else addColumn(key, 50);
+        else addColumn(key, 62);
       });
       addColumn('settings', 60);
     } else {
@@ -1447,7 +1479,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     const FLEX_MIN_WIDTH = 48;
     const MIN_WIDTH = 28;
     const saved = this._roleManagementColumnWidthStore();
-    const available = Math.floor(Number.isFinite(availableWidth) ? availableWidth : (table.parentElement?.clientWidth || 0));
+    const vertical = table.hasAttribute('data-vertical');
+    // 縦書き時の列幅は上下方向。見本の高さを表自身の高さから再計算しない。
+    const available = vertical ? 0 : Math.floor(Number.isFinite(availableWidth) ? availableWidth : (table.parentElement?.clientWidth || 0));
     if (table.isConnected) table._sn2MeasuredWidth = available;
     const cols = [...table.querySelectorAll(':scope > colgroup > col[data-role-col-key]')];
     const pinned = pinnedKey || table.dataset.rolePinnedKey || '';
@@ -1457,7 +1491,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const key = col.dataset.roleColKey;
       const fallback = Number(col.dataset.roleColDefault) || 0;
       if (!fallback) {
-        col.style.width = '';
+        col.style.inlineSize = '';
         hasFlexible = true;
         return;
       }
@@ -1484,11 +1518,11 @@ Object.assign(ScriptNoteEditor.prototype, {
     let fixedSum = 0;
     fixed.forEach(entry => {
       const width = Math.max(MIN_WIDTH, Math.floor(entry.width));
-      entry.col.style.width = `${width}px`;
+      entry.col.style.inlineSize = `${width}px`;
       fixedSum += width;
     });
-    table.style.width = '100%';
-    table.style.minWidth = `${fixedSum + reserve}px`;
+    table.style.inlineSize = vertical ? `${fixedSum + 100}px` : '100%';
+    table.style.minInlineSize = `${fixedSum + reserve}px`;
   },
 
   // 表示領域（パネル幅）が変わったら列幅を収め直す。
@@ -1524,7 +1558,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       resizer.dataset.roleResizeKey = targetKey;
       resizer.tabIndex = -1;
       resizer.setAttribute('role', 'separator');
-      resizer.setAttribute('aria-orientation', 'vertical');
+      resizer.setAttribute('aria-orientation', table.hasAttribute('data-vertical') ? 'horizontal' : 'vertical');
       resizer.setAttribute('aria-label', `${resize.label || '列'}の幅を調整`);
       resizer.title = 'ドラッグで列幅を変更／ダブルクリックで元の幅に戻す／右クリックで数値指定';
       // 見出しのクリック（書式の一括設定）へ伝わらないようにする。
@@ -1541,13 +1575,15 @@ Object.assign(ScriptNoteEditor.prototype, {
         event.preventDefault();
         event.stopPropagation();
         try { resizer.setPointerCapture?.(event.pointerId); } catch (_) { /* 合成イベントでは捕捉できない */ }
-        const startX = event.clientX;
+        const vertical = table.hasAttribute('data-vertical');
+        const axis = vertical ? 'clientY' : 'clientX';
+        const start = event[axis];
         const zoom = table.currentCSSZoom || 1;
-        const startWidth = headerFor(targetKey).offsetWidth;
+        const startWidth = headerFor(targetKey)[vertical ? 'offsetHeight' : 'offsetWidth'];
         let width = startWidth;
         resizer.classList.add('is-resizing');
         const move = pointerEvent => {
-          width = clamp(startWidth + sign * (pointerEvent.clientX - startX) / zoom);
+          width = clamp(startWidth + sign * (pointerEvent[axis] - start) / zoom);
           this._applyRoleManagementColumnWidths(table, kind, { [targetKey]: width }, targetKey);
         };
         const finish = commit => {
@@ -1602,7 +1638,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const stored = Number(this._roleManagementColumnWidthStore()[`${kind}:${key}`]);
     const current = Number.isFinite(stored) && stored > 0
       ? stored
-      : Math.round(header?.getBoundingClientRect?.().width || 0);
+      : Math.round(header?.getBoundingClientRect?.()[table.hasAttribute('data-vertical') ? 'height' : 'width'] || 0);
     return this._showScriptNoteColumnWidthModal({
       targetLabel: label,
       current,
@@ -2403,7 +2439,9 @@ Object.assign(ScriptNoteEditor.prototype, {
         });
         const targetId = targetRow.dataset.roleId || item.id;
         const rect = targetRow.getBoundingClientRect();
-        const dropAfter = pointerEvent.clientY >= rect.top + rect.height / 2;
+        const dropAfter = row.closest('table').hasAttribute('data-vertical')
+          ? pointerEvent.clientX <= rect.left + rect.width / 2
+          : pointerEvent.clientY >= rect.top + rect.height / 2;
         targetRow.classList.add(dropAfter ? 'sn2-drop-below' : 'sn2-drop-above');
         destination = dropAfter ? { afterId: targetId } : { beforeId: targetId };
       };

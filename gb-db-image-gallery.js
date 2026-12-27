@@ -318,6 +318,7 @@ async function uploadImagePropertyFiles(files, entityPath, propName, val, ptc, s
   // 添付先シートを渡すと、そのシートフォルダ内の添付フォルダへ元のファイル名のまま保存される。
   // 渡せない場合はサーバー側が従来の保存先へ退避する（後方互換）。
   const sheetPath = _imagePropDbPathForEntity(entityPath) || '';
+  const createdCopies = [];
   for (const file of targetFiles) {
     try {
       const fd = new FormData();
@@ -333,6 +334,8 @@ async function uploadImagePropertyFiles(files, entityPath, propName, val, ptc, s
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const meta = await res.json();
+      const createdCopy = _imagePropCreatedCopy(meta);
+      if (createdCopy) { createdCopies.push(createdCopy); writeOptions.trackCreatedCopy?.(createdCopy); }
       current.push({
         id: (typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID()
@@ -358,9 +361,7 @@ async function uploadImagePropertyFiles(files, entityPath, propName, val, ptc, s
     }
   }
   if (added > 0) {
-    const saved = typeof writeOptions.saveItems === 'function'
-      ? await writeOptions.saveItems(current)
-      : await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+    const saved = await _imagePropSaveImported(entityPath, propName, val, current, writeOptions, sheetPath, createdCopies);
     if (saved === false) {
       if (failed) showStatus(`画像の変更は未保存です。取り込めなかったファイルが ${failed} 件あります`, true);
       return current;
@@ -401,6 +402,7 @@ async function importImagePropertyNodes(event, entityPath, propName, val, ptc, s
     return current;
   }
   const sheetPath = _imagePropDbPathForEntity(entityPath) || '';
+  const createdCopies = [];
   let added = 0;
   let failed = sources.length - candidates.length;
   for (const item of candidates.slice(0, room)) {
@@ -411,6 +413,8 @@ async function importImagePropertyNodes(event, entityPath, propName, val, ptc, s
         filename: item.name || '',
         thumbnail_size: options.thumbSize,
       });
+      const createdCopy = _imagePropCreatedCopy(meta);
+      if (createdCopy) { createdCopies.push(createdCopy); writeOptions.trackCreatedCopy?.(createdCopy); }
       current.push({
         id: (typeof crypto !== 'undefined' && crypto.randomUUID
           ? crypto.randomUUID() : ('img_' + Date.now() + '_' + Math.random().toString(16).slice(2))),
@@ -429,9 +433,7 @@ async function importImagePropertyNodes(event, entityPath, propName, val, ptc, s
   if (added) {
     let saved;
     try {
-      saved = typeof writeOptions.saveItems === 'function'
-        ? await writeOptions.saveItems(current)
-        : await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+      saved = await _imagePropSaveImported(entityPath, propName, val, current, writeOptions, sheetPath, createdCopies);
     } catch (error) {
       MeldexDnD.failDrop?.(resolved);
       throw error;
@@ -448,6 +450,44 @@ async function importImagePropertyNodes(event, entityPath, propName, val, ptc, s
   if (candidates.length > room) showStatus('画像数の上限を超えた分は追加しませんでした');
   if (failed) showStatus(added ? `一部を追加できませんでした（成功 ${added} 件 / 失敗 ${failed} 件）` : '画像追加に失敗しました', true);
   return current;
+}
+
+// 取り込みは「添付フォルダへ複製 → 値を保存」の順に進む。値の保存が拒否された時に片付けるのは、
+// その取り込みが新しく作った複製だけ（応答の created が true のもの）。元のファイルや、
+// もともと添付フォルダにあって使い回したファイルは対象にしない。
+function _imagePropCreatedCopy(meta) {
+  const hash = String(meta?.content_hash || meta?.hash || '');
+  return meta?.created === true && meta.path && hash
+    ? { path: String(meta.path), content_hash: hash, size: Number(meta.size) || 0 } : null;
+}
+
+// 保存が「書き込む前に拒否された」と確定できる失敗だけを片付けの対象にする（_apiPostValue と同じ判定）。
+// 通信の切断や競合は、保存済みの可能性が残るので複製を消さない。
+function _imagePropSaveRejected(error) {
+  return [400, 403, 422, 423].includes(Number(error?.status)) || error?.code === 'value_target_unknown';
+}
+
+// 片付けは補助の処理。失敗しても利用者の操作（エラー表示・再試行）を壊さないよう、例外を外へ出さない。
+async function _imagePropDiscardCreatedCopies(sheetPath, copies) {
+  const items = (Array.isArray(copies) ? copies : []).filter(copy => copy?.path && copy.content_hash);
+  if (!sheetPath || !items.length || typeof apiPost !== 'function') return;
+  try {
+    await apiPost('/media/discard-import', { sheet_path: sheetPath, items }, { silentError: true });
+  } catch (error) {
+    console.warn('[image-property] 保存できなかった取り込みの複製を片付けられませんでした:', error);
+  }
+}
+
+// 値の保存を行い、拒否が確定した時だけ、この取り込みで作った複製を片付けてから失敗を伝える。
+// 画像の管理ダイアログ（trackCreatedCopy を渡す側）は再試行のために複製を保持し、片付けは自分で行う。
+async function _imagePropSaveImported(entityPath, propName, val, current, writeOptions, sheetPath, createdCopies) {
+  if (typeof writeOptions.saveItems === 'function') return await writeOptions.saveItems(current);
+  try {
+    return await saveImagePropertyItems(entityPath, propName, val, current, writeOptions);
+  } catch (error) {
+    if (_imagePropSaveRejected(error)) await _imagePropDiscardCreatedCopies(sheetPath, createdCopies);
+    throw error;
+  }
 }
 
 async function saveImagePropertyItems(entityPath, propName, val, items, options = {}) {
@@ -800,6 +840,16 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
   const dbPath = saveOptions.dbPath || saveOptions.ctx?.dbPath || _imagePropDbPathForEntity(entityPath);
   let items = parseImagePropertyValue(val?.value);
   let pendingItems = null;
+  // この画面の取り込みで作り、まだ一度も値として保存できていない複製。再試行に必要なので保持し、
+  // 保存できた時に一覧へ無いもの・再試行を諦めて閉じた時に残っているものだけを片付ける。
+  let unsavedCopies = [];
+  let lastSaveRejected = false;
+  const discardUnsavedCopies = (keepItems) => {
+    const kept = new Set((keepItems || []).map(item => _imagePropNormalizePath(item?.path)));
+    const discard = unsavedCopies.filter(copy => !kept.has(_imagePropNormalizePath(copy.path)));
+    unsavedCopies = [];
+    return _imagePropDiscardCreatedCopies(_imagePropDbPathForEntity(entityPath) || dbPath, discard);
+  };
   const lockMsg = _imagePropLockMessage(entityPath, propName);
   const canEdit = !lockMsg;
   let busy = false;
@@ -850,8 +900,13 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
           return true;
         });
       }
-      return !pendingItems || (typeof cfConfirm === 'function'
-        ? cfConfirm('保存できていない画像の変更を破棄して閉じますか？') : false);
+      if (!pendingItems) return true;
+      if (typeof cfConfirm !== 'function') return false;
+      return Promise.resolve(cfConfirm('保存できていない画像の変更を破棄して閉じますか？')).then(confirmed => {
+        // 再試行を諦めた時だけ、保存されなかった複製を片付ける（拒否が確定している場合に限る）。
+        if (confirmed && lastSaveRejected) void discardUnsavedCopies([]);
+        return !!confirmed;
+      });
     },
   });
   const overlay = modalApi.overlay;
@@ -982,7 +1037,10 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
       await saveImagePropertyItems(entityPath, propName, val, nextItems, saveOptions);
       pendingItems = null;
       saveError.setMessage('');
+      // 保存できた一覧に入った複製は添付として確定。入らなかった複製（保存前に一覧から外したもの）は片付ける。
+      if (unsavedCopies.length) void discardUnsavedCopies(nextItems);
     } catch (err) {
+      lastSaveRejected = _imagePropSaveRejected(err);
       pendingItems = _imagePropCloneItems(nextItems);
       saveError.setMessage('画像を保存できませんでした。変更はこの画面に保持しています。' + (err?.message || ''));
     } finally {
@@ -990,11 +1048,12 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
     }
     return !pendingItems;
   };
+  const trackCreatedCopy = (copy) => { unsavedCopies.push(copy); };
   const addFiles = async (files) => {
     if (!canAdd()) return;
     setBusy(true);
     try {
-      await uploadImagePropertyFiles(files, entityPath, propName, val, ptc, { ...saveOptions, galleryItems: items, saveItems: saveNextItems });
+      await uploadImagePropertyFiles(files, entityPath, propName, val, ptc, { ...saveOptions, galleryItems: items, saveItems: saveNextItems, trackCreatedCopy });
     } catch (err) {
       showStatus(err?.message || '画像追加に失敗しました', true);
     } finally {
@@ -1013,7 +1072,7 @@ function showImageGalleryModal(entityPath, propName, val, ptc, modalOptions = {}
     if (!internal) { await addFiles(e.dataTransfer.files); return; }
     if (!canAdd()) return;
     setBusy(true);
-    try { await importImagePropertyNodes(e, entityPath, propName, val, ptc, { ...saveOptions, galleryItems: items, saveItems: saveNextItems }); }
+    try { await importImagePropertyNodes(e, entityPath, propName, val, ptc, { ...saveOptions, galleryItems: items, saveItems: saveNextItems, trackCreatedCopy }); }
     catch (error) { showStatus(error?.message || '画像追加に失敗しました', true); }
     finally { setBusy(false); }
   });

@@ -965,6 +965,11 @@
     });
   }
 
+  function _setRootViewportVar(name, value) {
+    if (typeof setMeldexRootHeightVar === 'function') setMeldexRootHeightVar(name, value, { whileResizing: true });
+    else if (document.documentElement.style.getPropertyValue(name) !== value) document.documentElement.style.setProperty(name, value);
+  }
+
   function refreshCloudMobileViewport() {
     if (!document.body) return;
     const visualViewport = window.visualViewport || null;
@@ -979,8 +984,6 @@
     const visualBottomGap = visualViewport
       ? Math.max(0, Math.round((window.innerHeight || innerHeight || visualViewport.height) - visualViewport.height - (visualViewport.offsetTop || 0)))
       : 0;
-    document.documentElement.style.setProperty('--cloud-visual-vh', `${visibleHeight}px`);
-    document.documentElement.style.setProperty('--cloud-visual-offset-top', `${offsetTop}px`);
 
     const dropboxMode = _isDropboxMode();
     const localMobileMode = !dropboxMode && _isLocalMobileUiAllowed();
@@ -1016,6 +1019,9 @@
         : _isFocusedTextInput()
     );
     _setDatasetFlag('cloudMobileKeyboard', keyboardOpen);
+    // 高さの変数は、電話用の表示の印を付け終えてから書く（使われていない時は動きが止まるまで見送られる）。
+    _setRootViewportVar('--cloud-visual-vh', `${visibleHeight}px`);
+    _setRootViewportVar('--cloud-visual-offset-top', `${offsetTop}px`);
     const detail = {
       mobile,
       editingUiEnabled,

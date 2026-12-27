@@ -454,6 +454,21 @@
     };
   }
 
+  // 状態の行に失敗の知らせが出ている間は、裏の知らせで上書きしない。消えてから出す
+  // （失敗の知らせは数秒で自動的に消える）。text() が空を返したら出さない。
+  let statusWaitTimer = null;
+  function showStatusAfterError(text) {
+    if (statusWaitTimer) { clearTimeout(statusWaitTimer); statusWaitTimer = null; }
+    const message = text();
+    if (!message || typeof global.showStatus !== 'function') return;
+    const el = document.getElementById('sb-msg');
+    if (el?.dataset.statusKind === 'error' && el.textContent) {
+      statusWaitTimer = setTimeout(() => showStatusAfterError(text), 500);
+      return;
+    }
+    global.showStatus(message);
+  }
+
   global.MeldexDuplicateFormat = {
     safeText,
     filePath,
@@ -479,5 +494,6 @@
     fileTypeSettingsHtml,
     onlineOnlyRestoreWarning,
     selectedSettings,
+    showStatusAfterError,
   };
 })(window);

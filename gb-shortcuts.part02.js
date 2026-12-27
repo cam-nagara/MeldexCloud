@@ -148,6 +148,13 @@
   'explorer.selectAll': () => {
     if (state.view !== 'folder') return false;
     if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.selectAll(); return; }
+    // 残りの項目を待っている間（見える範囲だけ先に描いた直後）は、全項目が届いてから選ぶ（欠けた一覧を選ばない）
+    const pendingHead = typeof _folderBrowseIncomplete !== 'undefined' ? _folderBrowseIncomplete?.head : null;
+    if (pendingHead && !pendingHead.done) {
+      const waitedPath = _folderPath;
+      pendingHead.afterSettle.push(() => { if (_folderPath === waitedPath && state.view === 'folder') _shortcutHandlers['explorer.selectAll']?.(); });
+      return;
+    }
     // 操作している面（メイン／サブパネル）の一覧を対象にする
     const surfaceGrid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
     const els = surfaceGrid ? surfaceGrid.querySelectorAll('.fv-item') : document.querySelectorAll('#folder-grid .fv-item');
@@ -223,10 +230,11 @@ document.addEventListener('keydown', (e) => {
   const pressed = _normalizeKeyEvent(e);
   if (!pressed) return;
   if (pressed === 'ctrl+c' && _hasChatMessageTextSelection()) return;
-  // ツールバーのボタン（メインメニューボタン等）にフォーカスがある時の Enter / Space は、
+  // ツールバーのボタンや開いているメニュー項目にフォーカスがある時の Enter / Space は、
   // ボタン自身を押す操作としてブラウザへ任せる。アプリのショートカットとして横取りしない。
   if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey
-      && e.target?.closest?.('button, [role="button"]')?.closest?.('.gb-toolbar, .folder-toolbar, [role="toolbar"], .sa-toolbar, .qm-header, #rp-chat')) return;
+      && e.target?.closest?.('button, [role="button"], [role="menuitem"]')
+        ?.closest?.('.gb-toolbar, .folder-toolbar, [role="toolbar"], .sa-toolbar, .qm-header, #rp-chat, .tool-menu-dropdown, .gb-context-menu, [role="menu"]')) return;
 
   // モーダルダイアログが開いている場合はスキップ（ダイアログ自身が処理する）
   if (document.querySelector('.modal-overlay')) return;

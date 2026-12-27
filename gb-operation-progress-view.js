@@ -487,6 +487,20 @@
       if (nextTop >= actionTop) break;
       actionTop = nextTop;
     }
+    if (phone) {
+      // 画面の上端に出る相手（エラー通知）は、上へずらしても避けられない。枠が伸びて届く時は、
+      // 枠の上端を相手の下端より下で止める（中身は枠の中でスクロールする）。通知の「×」を覆わない。
+      let ceiling = 0;
+      for (const other of obstacles) {
+        if (other.width && other.height && other.top <= topLimit && other.left < placed.right && other.right > placed.left
+            && other.top < placed.bottom && other.bottom > placed.top) ceiling = Math.max(ceiling, other.bottom);
+      }
+      const room = placed.bottom - ceiling - 8;
+      if (ceiling && room >= 34) {
+        tray.style.setProperty('--meldex-operation-available-height', (room / zoom) + 'px');
+        placed = tray.getBoundingClientRect();
+      }
+    }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.
     const overlaps = (candidate, other) => other.width && other.height && candidate.left < other.right

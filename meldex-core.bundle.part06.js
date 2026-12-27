@@ -1,3 +1,60 @@
+}, true);
+
+// ============================================================
+// 確認ダイアログ（モーダル）
+// ============================================================
+let _showConfirmDialogSeq = 0;
+function showConfirmDialog(message, onOk, onCancel) {
+  const focusReturnTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const dialogId = 'show-confirm-dialog-' + (++_showConfirmDialogSeq);
+  if (typeof window.GBUI?.createModal !== 'function') {
+    throw new Error('確認ダイアログを初期化できませんでした。');
+  }
+
+  const body = document.createElement('div');
+  body.id = dialogId + '-body';
+  body.className = 'modal-body show-confirm-dialog-body';
+  body.dataset.e2eId = 'show-confirm-dialog-body';
+  body.textContent = String(message ?? '');
+
+  const buttonRow = document.createElement('div');
+  buttonRow.className = 'btn-row show-confirm-dialog-actions';
+  buttonRow.dataset.e2eId = 'show-confirm-dialog-actions';
+
+  // 2026-08-13: 133ダイアログ統一で外枠が旧 .modal から共通の .gb-modal へ変わり、
+  // .modal button 側にしか無かった見た目（パディング・枠線・サイズ）が当たらなくなって
+  // いた。cancel-btn/ok-btn/primary は既存のE2E・呼び出し側が参照するクラス名なので残し、
+  // 見た目は他の共通ダイアログ（例: db-template-editor-ui の cancel/save ボタン）と揃える
+  // 共通ボタンクラスを追加する。
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'gb-btn gb-btn-sm cancel-btn';
+  cancelBtn.dataset.e2eId = 'show-confirm-dialog-cancel';
+  cancelBtn.textContent = 'キャンセル';
+
+  const okBtn = document.createElement('button');
+  okBtn.type = 'button';
+  okBtn.className = 'gb-btn gb-btn-sm gb-btn-primary primary ok-btn';
+  okBtn.dataset.e2eId = 'show-confirm-dialog-ok';
+  okBtn.textContent = 'OK';
+
+  buttonRow.append(cancelBtn, okBtn);
+  let confirmed = false;
+  const modalApi = window.GBUI.createModal({
+    id: dialogId,
+    title: '確認',
+    body,
+    footer: buttonRow,
+    variant: 'standard',
+    extraClass: 'show-confirm-dialog',
+    geometryKey: 'show-confirm-dialog',
+    initialFocus: okBtn,
+    returnFocus: focusReturnTarget || undefined,
+    closeLabel: '確認を閉じる',
+    closeOnEsc: true,
+    closeOnOverlay: true,
+    onClose: () => {
+      if (confirmed) onOk?.();
       else onCancel?.();
     },
   });

@@ -233,12 +233,18 @@ async function openFolder(label, path, opts) {
     _folderVisibleItems = [];
   }
   let hadError = false;
+  let headState = null;
+  window.MeldexDocumentSnapshots?._setLastInputAt?.(Date.now());
   try {
     if (showOpenLoading) { loading = showLoading('フォルダを読み込み中...', { key: 'folder:' + path }); loadingShown = true; }
     if (typeof _primeFileLockCacheFromStorage === 'function') _primeFileLockCacheFromStorage();
     if (!openOpts.skipGlobalUi && typeof clearFileStyleForPanel === 'function') clearFileStyleForPanel('folder-view');
     _folderPath = path;
-    _folderBrowseIncomplete = null;
+    // 先頭だけ描いて残りを待っている同じフォルダを、別の経路（パネルの並べ直し等）がもう一度開いた時は、
+    // 先に描いたカードを引き継いで続きを足す（先の読み込みはこの読み込みに追い越されて終わる）。
+    const pendingHead = !switchingFolder && !Array.isArray(openOpts.items) ? _folderBrowseIncomplete?.head : null;
+    if (pendingHead && !pendingHead.done && !pendingHead.cancelled && pendingHead.path === path) headState = pendingHead;
+    else _folderBrowseIncomplete = null;
     clearTimeout(_folderUnifiedSearchTimer);
     _folderUnifiedSearchTimer = 0;
     ++_folderUnifiedSearchSeq;
@@ -252,6 +258,31 @@ async function openFolder(label, path, opts) {
       _folderSelected = null;
       _folderSelectedItems = [];
     }
+    // 表示形式・表示設定はフォルダごと（gb-folder-display-settings.js）。画面の切り替えより先に要求を送り、待ち時間を重ねる。
+    const folderDisplayReady = window.MeldexFolderDisplaySettings?.activate?.(path, { isCurrent: () => !isStaleFolderLoad() });
+    const listingStartedAt = Date.now();
+    // 大きなフォルダ（項目数がしきい値を超える）は、一覧をページごとに取り、見えている範囲だけ描く（gb-folder-large.js）。
+    // 小さなフォルダは同じ応答の一覧で描く。
+    let initialItems, folderWatchToken, listingProbe, headNames;
+    const smallItemsWanted = !!globalThis.MeldexFolderLarge && !Array.isArray(openOpts.items) && !openOpts.forceRefresh && !isFolderSubfolderContentsEnabled() && !_folderHasSmallListing(path);
+    const openedLargePromise = !Array.isArray(openOpts.items) && globalThis.MeldexFolderLarge
+      ? globalThis.MeldexFolderLarge.open(path, {
+        isCurrent: () => !isStaleFolderLoad(), displayReady: folderDisplayReady, resetScroll: switchingFolder,
+        restoreScrollTop: returnScroll?.top || 0,
+        forceRefresh: openOpts.forceRefresh, onSmallFolder: items => { initialItems = items; },
+        onWatchToken: token => { folderWatchToken = token; },
+        onSmallProbe: probe => { listingProbe = probe; },
+        // 手元に写しが無い時だけ、小さなフォルダの詳細つき一覧を件数確認と同じ要求で受け取る
+        wantSmallFolderItems: smallItemsWanted,
+        // 初めて開く小さなフォルダは、見える範囲だけ先に描く（残りは届いてから足す）
+        wantHead: smallItemsWanted && switchingFolder && !openOpts.renamePath && openOpts.selectedPath === undefined
+          && !Array.isArray(openOpts.selectedPaths) && !(returnScroll?.top > 0),
+        onSmallNames: probe => { headNames = probe; },
+        selectedPaths: Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
+          ? [...(Array.isArray(openOpts.selectedPaths) ? openOpts.selectedPaths : []), openOpts.selectedPath].filter(Boolean) : undefined,
+      })
+      : (globalThis.MeldexFolderLarge?.deactivate?.(), Promise.resolve(false));
+
     if (!openOpts.skipShowView) showView('folder');
     if (!openOpts.skipGlobalUi && typeof applyFolderFileStyle === 'function') applyFolderFileStyle(path);
     if (!openOpts.skipGlobalUi || _folderIsIndependentSurface()) {
@@ -275,29 +306,18 @@ async function openFolder(label, path, opts) {
     // 明示的な「フォルダツリーで表示」は gb-current-reveal.js が担当する。
     if (openOpts.revealInTree) _syncFolderPanelPathToOutliner(path, { noScroll: !!openOpts.noScrollHighlight });
 
-    // 表示形式・表示設定はフォルダごと（gb-folder-display-settings.js）。一覧の取得と並行して読み、描画の前に反映する。
-    const folderDisplayReady = window.MeldexFolderDisplaySettings?.activate?.(path, { isCurrent: () => !isStaleFolderLoad() });
-    const listingStartedAt = Date.now();
-    // 大きなフォルダ（項目数がしきい値を超える）は、一覧をページごとに取り、見えている範囲だけ描く（gb-folder-large.js）。
-    // 小さなフォルダは同じ応答の一覧で描く。
-    let initialItems, folderWatchToken, listingProbe;
-    const openedLarge = !Array.isArray(openOpts.items) && globalThis.MeldexFolderLarge
-      ? await globalThis.MeldexFolderLarge.open(path, {
-        isCurrent: () => !isStaleFolderLoad(), displayReady: folderDisplayReady, resetScroll: switchingFolder,
-        restoreScrollTop: returnScroll?.top || 0,
-        forceRefresh: openOpts.forceRefresh, onSmallFolder: items => { initialItems = items; },
-        onWatchToken: token => { folderWatchToken = token; },
-        onSmallProbe: probe => { listingProbe = probe; },
-        // 手元に写しが無い時だけ、小さなフォルダの詳細つき一覧を件数確認と同じ要求で受け取る
-        wantSmallFolderItems: !openOpts.forceRefresh && !isFolderSubfolderContentsEnabled() && !_folderHasSmallListing(path),
-        selectedPaths: Array.isArray(openOpts.selectedPaths) || openOpts.selectedPath !== undefined
-          ? [...(Array.isArray(openOpts.selectedPaths) ? openOpts.selectedPaths : []), openOpts.selectedPath].filter(Boolean) : undefined,
-      })
-      : (globalThis.MeldexFolderLarge?.deactivate?.(), false);
+    const openedLarge = await openedLargePromise;
     if (isStaleFolderLoad()) return;
     if (!openedLarge) {
-    let previewing = false;
+    let previewing = !!headState;
     let listingPending = true;
+    if (headNames && !headState) {
+      const opened = await _folderOpenHead(path, headNames, { isStale: isStaleFolderLoad, displayReady: folderDisplayReady, listingStartedAt });
+      if (isStaleFolderLoad()) return;
+      headState = opened.head || null;
+      previewing = !!headState;
+      if (opened.items) { initialItems = opened.items; listingProbe = opened.probe; }
+    }
     const canPreview = switchingFolder && !openOpts.renamePath && !openOpts.selectedPath
       && !Array.isArray(openOpts.selectedPaths) && window.MeldexRuntimeAdapter?.isDropboxMode?.();
     const onBrowsePreview = canPreview
@@ -334,6 +354,8 @@ async function openFolder(label, path, opts) {
     // 一覧の取得中に名前の変更・移動が確定していたら、届いた一覧は古い。古い名前のまま描くと、
     // そのカードへのドロップが存在しない場所への移動になる（2026-11-24 利用者の報告）。
     if (!Array.isArray(openOpts.items)) fetchedItems = _folderApplyPathChangesSince(fetchedItems, listingStartedAt);
+    // 先に描いた項目は、同じ中身ならその項目をそのまま使う（カード・選択とのつながりを保つ）
+    if (headState && !headState.cancelled) fetchedItems = _folderHeadKeepShownItems(headState, fetchedItems);
     const verifiedDesktopSelection = openOpts.reconcileDesktopSelection
       ? new Map((_folderSelectedItems || []).map(item => [item.path, item])) : null;
     _folderItems = fetchedItems;
@@ -354,7 +376,8 @@ async function openFolder(label, path, opts) {
       openSelectedPaths = fetchedItems.filter(item => _folderSameDesktopWatchItem(verifiedDesktopSelection.get(item.path), item)).map(item => item.path);
     }
     await renderFolderGrid({ preserveSelectedPaths: openOpts.renamePath ? [openOpts.renamePath] : openSelectedPaths, renamePath: openOpts.renamePath,
-      restoreScroll: _folderGridEl()?.scrollTop > 0 ? null : returnScroll });
+      restoreScroll: _folderGridEl()?.scrollTop > 0 ? null : returnScroll, headExtend: headState || undefined });
+    if (headState) _folderHeadSettle(headState);
     // 手元の写しで描いた時は、裏で最新の一覧と比べ、違えば描き直す（先頭を選べるまでを待たせない）
     if (reusedSnapshotItems && !isStaleFolderLoad()) {
       void _folderRevalidateSmallListing(path, listingProbe, reusedSnapshotItems, () => !isStaleFolderLoad(), listingStartedAt);
@@ -398,6 +421,8 @@ async function openFolder(label, path, opts) {
       showStatus('フォルダ読み込みエラー: ' + (e?.message || e), true);
     }
   } finally {
+    window.MeldexDocumentSnapshots?._setLastInputAt?.(Date.now());
+    if (headState && !headState.done && !isStaleFolderLoad()) _folderHeadAbandon(headState);
     if (folderLoadingGrid && (!isStaleFolderLoad() || _folderGridEl() !== folderLoadingGrid)) {
       folderLoadingGrid.removeAttribute('aria-busy');
       // 読み込み中に描かれたテーマ等の右パネルは「読み込み中...」のまま。対象が同じだと対象の変更通知が
@@ -596,7 +621,10 @@ function applyWaterfallLayout() {
 
   // 書き込みと読み取りを分ける（幅をすべて書く→高さをまとめて読む→位置を書く）。以前はカードごとに位置を書いた直後に
   // 高さを読み、カードの数だけ配置の計算をやり直していた（三千件で約9秒: 2026-11-22 M-014 フォルダパネル網羅テスト）。
-  items.forEach(el => _setStyleIfChanged(el, 'width', colW + 'px'));
+  items.forEach(el => {
+    if (el.classList.contains('fv-staged-document')) el.classList.remove('fv-staged-document');
+    _setStyleIfChanged(el, 'width', colW + 'px');
+  });
   // 複製から戻った要素などで、印（fv-parked）だけが残り配置の値を持たないカードは、描画対象へ戻して測る。
   for (const el of items) if (!el._folderParked && el.classList.contains('fv-parked')) el.classList.remove('fv-parked');
   // 描画対象から外しているカード（fv-parked）は高さを測れないので、外す前に測った高さを使う。
@@ -699,24 +727,54 @@ function _folderStampStagedFlowCards(grid, staged) {
   grid._folderFlowBasis = _folderFlowBasisOf(grid);
   grid._folderFlowProvisionalQueue = fresh;
 }
-// 仮の大きさを持たせたカードを、少しずつ実際に描いて測り、実際の大きさを持たせ直す。ドラッグ中は休む。
+// マウスのボタン・指が押されている間（ドラッグの始まりを含む）は、裏の測り直しを休む。
+let _folderPointerHeld = false;
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('pointerdown', () => { _folderPointerHeld = true; }, { capture: true, passive: true });
+  for (const type of ['pointerup', 'pointercancel', 'dragend', 'blur']) {
+    window.addEventListener(type, () => { _folderPointerHeld = false; }, { capture: true, passive: true });
+  }
+}
+// 1回の測り直しは、行数によらず一覧全体の配置の計算がかかる（2,000項目で約20ms）。
+// 少しずつに分けすぎると回数だけ増えるので、1回にまとめる行数は多めにする。
+const FOLDER_FLOW_VERIFY_BATCH = 32;
+// 測り終えた行へ実際の大きさを持たせ、中身を描かない状態へ戻す。
+function _folderFlushVerifiedFlowCards(grid) {
+  const measured = grid?._folderFlowVerifyMeasured;
+  if (!measured) return;
+  grid._folderFlowVerifyMeasured = null;
+  for (const [el, width, height] of measured) {
+    if (!el._folderFlowProvisional) continue;
+    el._folderFlowProvisional = false;
+    if (!el._folderFlowParked || el.parentElement !== grid) continue;
+    el.style.setProperty('contain-intrinsic-size', width + 'px ' + height + 'px');
+    el.classList.add('fv-flow-parked');
+  }
+}
+// 仮の大きさを持たせたカードを、少しずつ実際に描いて測り、実際の大きさを持たせ直す。ドラッグ中・ボタンを押している間は休む。
+// 前の回に測った行の書き戻しと、次の行の読み取りを同じ回にまとめる（一覧全体の配置の計算を1回で済ませる）。
 function _folderVerifyFlowCards(grid) {
-  if (!grid || grid._folderFlowVerifyTimer || !grid._folderFlowProvisionalQueue?.length) return;
+  if (!grid || grid._folderFlowVerifyTimer || !(grid._folderFlowProvisionalQueue?.length || grid._folderFlowVerifyMeasured)) return;
   grid._folderFlowVerifyTimer = setTimeout(() => {
     grid._folderFlowVerifyTimer = 0;
     const queue = grid._folderFlowProvisionalQueue;
-    if (!queue?.length) return;
-    if (!grid.isConnected || !grid._folderFlowParking) { grid._folderFlowProvisionalQueue = null; return; }
-    if (_folderDragInProgress || !(grid.clientHeight > 0)) { _folderVerifyFlowCards(grid); return; }
+    if (!grid.isConnected || !grid._folderFlowParking) {
+      _folderFlushVerifiedFlowCards(grid);
+      grid._folderFlowProvisionalQueue = null;
+      return;
+    }
+    if (_folderDragInProgress || _folderPointerHeld || !(grid.clientHeight > 0)) { _folderVerifyFlowCards(grid); return; }
+    _folderFlushVerifiedFlowCards(grid);
+    if (!queue?.length) { grid._folderFlowParkWatch?.(); return; }
     const batch = [];
-    while (queue.length && batch.length < 16) {
+    while (queue.length && batch.length < FOLDER_FLOW_VERIFY_BATCH) {
       const el = queue.pop();
       if (el._folderFlowProvisional && el._folderFlowParked && el.parentElement === grid) batch.push(el);
     }
     for (const el of batch) el.classList.remove('fv-flow-parked');
     const rects = batch.map(el => el.getBoundingClientRect());
     let inset = null;
-    batch.forEach((el, index) => {
+    grid._folderFlowVerifyMeasured = batch.map((el, index) => {
       if (!inset) {
         const style = getComputedStyle(el);
         inset = {
@@ -724,12 +782,9 @@ function _folderVerifyFlowCards(grid) {
           y: parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth),
         };
       }
-      el._folderFlowProvisional = false;
-      el.style.setProperty('contain-intrinsic-size', Math.max(0, rects[index].width - inset.x) + 'px ' + Math.max(0, rects[index].height - inset.y) + 'px');
-      el.classList.add('fv-flow-parked');
+      return [el, Math.max(0, rects[index].width - inset.x), Math.max(0, rects[index].height - inset.y)];
     });
-    if (queue.length) _folderVerifyFlowCards(grid);
-    else grid._folderFlowParkWatch?.();
+    _folderVerifyFlowCards(grid);
   }, 40);
 }
 // 高さ揃え・リストで項目が多い時: 見えている範囲と前後1画面分の外のカードは、大きさを保ったまま中身だけ描かない。
@@ -817,6 +872,11 @@ function _folderParkOffscreenCards(grid, items) {
       && (el._folderWfTop + el._folderWfHeight < top || el._folderWfTop > bottom)
       && !el.classList.contains('dragging') && !el.contains(document.activeElement);
     if (!!el._folderParked === park && el.classList.contains('fv-parked') === park) continue;
+    if (park && !el._folderParked) {
+      const thumb = el.querySelector(':scope > .fv-thumb');
+      const img = thumb?.querySelector('img[data-content-thumbnail], img:not(.fv-format-icon-img):not(.fv-folder-preview-image):not(.fv-document-shot)');
+      el._folderLoadedThumbH = (img && img.complete && img.naturalWidth > 0) ? thumb.getBoundingClientRect().height : 0;
+    }
     el._folderParked = park;
     el.classList.toggle('fv-parked', park);
   }
@@ -834,8 +894,16 @@ function applyFolderZoom() {
   const grid = _folderGridEl();
   if (!grid) return;
   const size = Math.max(48, Math.min(1000, Math.round(120 * _folderZoom)));
+  const prevW = grid.style.getPropertyValue('--fv-card-w');
   grid.style.setProperty('--fv-card-w', size + 'px');
   grid.style.setProperty('--fv-card-h', size + 'px');
+  if (prevW && prevW !== size + 'px') {
+    grid.querySelectorAll(':scope > .fv-item > .fv-thumb[data-kept-thumb-h]').forEach(thumb => {
+      delete thumb.dataset.keptThumbH;
+      thumb.style.removeProperty('height');
+      thumb.style.removeProperty('overflow');
+    });
+  }
   if (globalThis.MeldexFolderLarge?.active?.()) { globalThis.MeldexFolderLarge.relayout(); return; }
   if (_folderIsColumnLayout()) _scheduleWaterfallLayout();
   else grid._folderFlowParkWatch?.();
@@ -1295,10 +1363,12 @@ function _folderCreateItemCard(item, idx, context) {
         // 日時順はサーバーの先頭1件、名前順とその他はページ畳み込みで
         // 現在のフォルダ順と同じ先頭を求める。全項目は保持しない。
         const apiSort = ['name', 'modified', 'created'].includes(sort.key) ? sort.key : 'name';
+        const canPreviewThumb = candidate => !!(candidate && candidate.path
+          && (THUMB_TYPES.has(candidate.type) || /\.blend$/i.test(String(candidate.path))));
         const query = (after, at, limit, detail) => '/browse-page?path=' + encodeURIComponent(item.path)
           + '&sort=' + encodeURIComponent(apiSort)
           + '&order=' + encodeURIComponent(sort.order === 'desc' ? 'desc' : 'asc')
-          + '&kinds=image,video,audio,note,other&limit=' + limit + '&at=' + at
+          + '&kinds=image,video,other&limit=' + limit + '&at=' + at
           + (after ? '&after=' + encodeURIComponent(after) : '') + '&all_files=true'
           + (detail ? '&detail=true' : '');
         const cacheKey = [item.path, sort.key, sort.order].join('\n');
@@ -1337,15 +1407,14 @@ function _folderCreateItemCard(item, idx, context) {
         };
         const consume = result => {
           if (!result || result.pending || !Array.isArray(result.items)) return;
-          consumeFirst(result.items.find(candidate => candidate && candidate.type !== 'folder' && candidate.type !== 'database' && candidate.path));
+          consumeFirst(result.items.find(canPreviewThumb));
         };
         if (_folderPreviewCached(cacheKey)) {
           const cached = _folderPreviewCache.get(cacheKey);
           if (cached) consumeFirst(cached, false);
           return;
         }
-        const eligible = result => (result?.items || []).filter(candidate =>
-          candidate && candidate.type !== 'folder' && candidate.type !== 'database' && candidate.path);
+        const eligible = result => (result?.items || []).filter(canPreviewThumb);
         const manualOrder = sort.key === 'manual' && typeof getManualOrder === 'function'
           ? getManualOrder(item.path) : [];
         const manualRanks = new Map(manualOrder.map((name, index) => [String(name), index]));
@@ -1375,7 +1444,7 @@ function _folderCreateItemCard(item, idx, context) {
           if (cloudPreview) {
             const listed = await apiFetch('/browse?path=' + encodeURIComponent(item.path)
               + '&sort=' + encodeURIComponent(apiSort) + '&order=' + encodeURIComponent(sort.order)
-              + '&all_files=true', { silentError: true });
+              + '&all_files=true', { silentError: true, background: true });
             if (!listed) { _folderPreviewForget(cacheKey); return; }
             const rows = Array.isArray(listed) ? listed : (Array.isArray(listed?.items) ? listed.items : []);
             const images = rows.filter(candidate => candidate && candidate.type === 'image' && candidate.path
@@ -1391,7 +1460,7 @@ function _folderCreateItemCard(item, idx, context) {
           // name は /browse-page の辞書順と通常一覧の numeric Collator が異なるため、
           // 通常一覧と同じ比較関数で全ページから先頭を確定する。
           if (['modified', 'created'].includes(sort.key)) {
-            consume(await apiFetch(query('', 0, 1, false), { silentError: true }));
+            consume(await apiFetch(query('', 0, 1, false), { silentError: true, background: true }));
             return;
           }
           let after = '';
@@ -1399,7 +1468,7 @@ function _folderCreateItemCard(item, idx, context) {
           let best = null;
           let completed = false;
           for (let page = 0; page < 10000; page++) {
-            const result = await apiFetch(query(after, at, 200, true), { silentError: true });
+            const result = await apiFetch(query(after, at, 200, true), { silentError: true, background: true });
             if (!result || result.pending || !Array.isArray(result.items)) break;
             for (const candidate of eligible(result)) if (better(candidate, best)) best = candidate;
             if (sort.key === 'manual' && best && manualRank(best) === 0) {
@@ -2090,7 +2159,9 @@ function _folderScrollPosition(container) {
   const limit = top + container.clientHeight * 1.5;
   let cover = 0;
   for (const card of container.children) {
-    if (card.offsetTop >= limit || !card.classList.contains('fv-item')) continue;
+    if (!card.classList.contains('fv-item')) continue;
+    const cardTop = card._folderParked && Number.isFinite(card._folderWfTop) ? card._folderWfTop : card.offsetTop;
+    if (cardTop >= limit) continue;
     const index = Number(card.dataset.idx);
     if (index > cover) cover = index;
   }
@@ -2118,24 +2189,88 @@ function renderFolderGrid(opts) {
   const renderSurface = _folderResolveRenderOverride() || null;
   const renderedFolderPath = _folderPath;
   const renderStillCurrent = () => _folderEnterSurface(renderSurface) && renderSeq === _folderRenderSeq;
-  _folderUpdateStatusCounts(_folderItems);
+  // 先頭の画面だけ先に描く開き方（_folderOpenHead）: headPreview = 先頭を描く、headExtend = 残りを足す。
+  const headPreview = renderOpts.headPreview || null;
+  let headExtend = renderOpts.headExtend || null;
+  const headShown = container._folderHead || null;
+  if (headShown && !headPreview && headShown !== headExtend) {
+    // 残りを待つ間の別の描き直し（絞り込み・並べ替え・表示形式の変更など）は、欠けた一覧で行わない。
+    // 先に描いた分をやめて「読み込み中...」に戻し、全項目が届いてから通常どおり描く。
+    headShown.cancelled = true;
+    container._folderHead = null;
+    if (_folderBrowseIncomplete?.head === headShown) {
+      ++_folderRenderSeq;
+      container.innerHTML = '';
+      const waiting = document.createElement('div');
+      waiting.className = 'fv-loading-state';
+      waiting.style.cssText = 'padding:24px;color:var(--fg2);';
+      waiting.setAttribute('role', 'status');
+      waiting.textContent = '読み込み中...';
+      container.appendChild(waiting);
+      return Promise.resolve(false);
+    }
+  }
+  let extendList = null;
+  if (headExtend) {
+    // 先に描いたカードが、全項目での並びの先頭と同じ時だけ、そのまま残して続きを足す。違えば通常どおり描き直す。
+    const shown = headExtend.visible;
+    if (!headExtend.cancelled && headShown === headExtend && Array.isArray(shown)
+        && container.querySelectorAll(':scope > .fv-item').length === shown.length) {
+      extendList = _folderSortVisibleItems(_getFolderFilteredItems())
+        .filter(item => !_folderPendingMovePaths.has(_folderMembershipKey(item.path)));
+      if (extendList.length < shown.length || shown.some((item, index) => extendList[index] !== item)) extendList = null;
+    }
+    if (!extendList) { headExtend.replaced = true; headExtend = null; }
+    container._folderHead = null;
+  }
+  if (!headPreview) _folderUpdateStatusCounts(_folderItems);
   const renderSeq = ++_folderRenderSeq;
   container._folderRenderedPath = null;
-  window.GBOutlinerThumbnails?.detachWithin?.(container);
-  for (const thumb of _folderPreviewObserved) {
-    if (thumb.isConnected && !container.contains(thumb)) continue;
-    _folderPreviewObserver.unobserve(thumb);
-    _folderPreviewObserved.delete(thumb);
+  if (!headExtend) {
+    window.GBOutlinerThumbnails?.detachWithin?.(container);
+    for (const thumb of _folderPreviewObserved) {
+      if (thumb.isConnected && !container.contains(thumb)) continue;
+      _folderPreviewObserver.unobserve(thumb);
+      _folderPreviewObserved.delete(thumb);
+    }
   }
   // 位置を保つ描き直しは、見えていた所までのカードを最初のひとまとまりで置き、同じ描画の中で位置を戻す。
-  let keepScroll = resetScrollTop ? null : (renderOpts.restoreScroll || _folderScrollPosition(container));
-  container.innerHTML = '';
+  let keepScroll = resetScrollTop || headExtend ? null : (renderOpts.restoreScroll || _folderScrollPosition(container));
+  // ウォーターフォール・幅揃えで位置を保つ描き直しでは、読み込み済みの画像サムネイル枠の高さを新しい画像の到着まで保ち、
+  // 再読込の一瞬の高さ変化による位置ずれを防ぐ。
+  let keptThumbHeights = null;
+  if (keepScroll && !headExtend && _folderIsColumnLayout() && container.classList.contains('waterfall-layout')) {
+    keptThumbHeights = new Map();
+    for (const card of container.children) {
+      if (!card.classList.contains('fv-item')) continue;
+      let th = 0;
+      if (card._folderParked) {
+        th = card._folderLoadedThumbH || 0;
+      } else {
+        const thumb = card.querySelector(':scope > .fv-thumb');
+        const img = thumb?.querySelector('img[data-content-thumbnail], img:not(.fv-format-icon-img):not(.fv-folder-preview-image):not(.fv-document-shot)');
+        if (img && img.complete && img.naturalWidth > 0) th = thumb.getBoundingClientRect().height;
+      }
+      if (th > 0) {
+        if (card.dataset.path) keptThumbHeights.set(card.dataset.path, th);
+        const fid = card._folderItem?.file_id;
+        if (fid) keptThumbHeights.set('id:' + fid, th);
+      }
+    }
+    if (!keptThumbHeights.size) keptThumbHeights = null;
+  }
+  if (!headExtend) container.innerHTML = '';
   // グリッドの片付け（画面外の描画を省く指定を外す）は、古いカードを消した後に行う。
   // 先に外すと、消す直前の2,000枚をすべて描く配置計算が1回走る（約0.4秒）。
+  // 位置を保つ描き直しでは、グリッドの行の高さ（そろえた高さ）を引き継ぐ。片付けで外したままだと、最初のカードが
+  // 仮の高さの行で並び、その座標で位置を戻した後に行の高さが決まって、見えている位置が数pxずれる（2026-12-25）。
+  const keptGridRowHeight = keepScroll && container.classList.contains('grid-layout')
+    ? container.style.getPropertyValue('--fv-grid-row-height') : '';
   container._folderGridRowsCleanup?.();
   container._folderGridRowsCleanup = null;
-  if (resetScrollTop) container.scrollTop = 0;
+  if (resetScrollTop && !headExtend) container.scrollTop = 0;
   const layoutClass = FOLDER_LAYOUT_CLASSES[_folderLayout] || 'grid-layout';
+  if (keptGridRowHeight && layoutClass === 'grid-layout') container.style.setProperty('--fv-grid-row-height', keptGridRowHeight);
   // レイアウトモードclassをまるごと差し替える（containerが#folder-gridの場合は
   // 元々classを持たないため問題ない）。独立した描画先（サブパネル等）は自身の
   // 識別class（gb-subpanel-folder-root。gb-subpanel.cssの対応スタイルが参照する）
@@ -2146,8 +2281,10 @@ function renderFolderGrid(opts) {
   _installFolderGridInteractions(container);
   applyFolderZoom();
 
-  _folderSelectedItems = [];
-  _folderSelected = null;
+  if (!headExtend) {
+    _folderSelectedItems = [];
+    _folderSelected = null;
+  }
   _updateFolderBulkBar();
   // パネルレイアウトを適用
   applyFvPanelLayout();
@@ -2173,10 +2310,17 @@ function renderFolderGrid(opts) {
   const tagLoadPromise = (showTags || activeTagFilter)
     ? _folderEnsureTags(_folderItems, { rerender: activeTagFilter })
     : null;
-  const filteredItems = _folderSortVisibleItems(_getFolderFilteredItems())
+  let filteredItems = extendList || _folderSortVisibleItems(_getFolderFilteredItems())
     .filter(item => !_folderPendingMovePaths.has(_folderMembershipKey(item.path)));
   const renameItem = renderOpts.renamePath && _folderItems.find(item => item.path === renderOpts.renamePath);
   if (renameItem && !filteredItems.includes(renameItem)) filteredItems.unshift(renameItem);
+  const headCount = headExtend ? headExtend.visible.length : 0;
+  if (headExtend) {
+    // 先に描いたカードは、最初の一覧（配列）を見ている。同じ配列へ続きを足して、範囲選択などが全項目を扱えるようにする。
+    for (let index = headCount; index < filteredItems.length; index += 1) headExtend.visible.push(filteredItems[index]);
+    filteredItems = headExtend.visible;
+  }
+  if (headPreview) headPreview.visible = filteredItems;
   _folderVisibleItems = filteredItems;
   if (selectedBeforeRender?.path && !filteredItems.some(item =>
     item.path === selectedBeforeRender.path || preserveSelectedPaths.has(item.path))) {
@@ -2184,15 +2328,17 @@ function renderFolderGrid(opts) {
   }
   _updateFolderDisplayFilterButton(dcfg);
   const folderCountEl = folderToolbarElement('folder-item-count');
-  if (folderCountEl) folderCountEl.textContent = filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
+  if (folderCountEl) folderCountEl.textContent = headPreview ? headPreview.total + ' 項目'
+    : filteredItems.length + (_folderItems.length !== filteredItems.length ? ' / ' + _folderItems.length : '') + ' 項目';
   const isListLayout = _folderIsListLayout();
   // リスト・小はサムネイルを出さずアイコンだけ（フォルダツリーと同じ大きさ）
   const compactList = _folderLayout === 'list-small';
   const showThumbForLayout = isListLayout || showThumb;
   _folderConfigureListLayout(container, isListLayout);
-  if (isListLayout) _folderRenderListHeader(container);
+  if (isListLayout && !headExtend) _folderRenderListHeader(container);
 
-  if (_folderBrowseIncomplete) {
+  // 先頭だけ先に描く時の「残りを読み込み中」は、カードの位置を動かさないよう一覧の末尾（高さの確保）に出す
+  if (_folderBrowseIncomplete && !headPreview) {
     const warning = document.createElement('div');
     warning.className = 'fv-browse-warning';
     warning.setAttribute('role', 'status');
@@ -2265,7 +2411,8 @@ function renderFolderGrid(opts) {
     return;
   }
 
-  let nextRenderIndex = 0;
+  let nextRenderIndex = headCount;
+  const headReserve = headExtend ? container.querySelector(':scope > .fv-head-reserve') : null;
   // 先頭のカードをすぐ表示し、残りは画面から外した場所で組み立てて最後に一度だけ置く。
   // 各80件を画面へ置くたびに周辺の寸法計算と描画が走り、三千件で数秒かかっていた。
   // 数百件は末尾の一括挿入でも長いフレームになる。少数ずつ表示し、
@@ -2280,6 +2427,9 @@ function renderFolderGrid(opts) {
   const finishFolderGridRender = () => {
     if (!renderStillCurrent()) { resolveRender(false); return; }
     container._folderRenderedPath = renderedFolderPath;
+    if (headPreview) container._folderHead = headPreview;
+    const hadHeadReserve = !!headReserve?.isConnected;
+    headReserve?.remove();
     _syncFolderCheckboxes();
     _updateFolderBulkBar();
     if (preserveSelectedPaths.size > 0 && _folderSelected) {
@@ -2289,6 +2439,7 @@ function renderFolderGrid(opts) {
 
     // 後から挿入される画像も含め、カード全体の寸法を監視する。
     if (_folderIsColumnLayout()) {
+      if (hadHeadReserve) applyWaterfallLayout();
       _scheduleWaterfallLayout();
       _ensureWaterfallResizeObserver();
     } else if (_folderLayout === 'grid') _folderObserveGridRows(container);
@@ -2313,8 +2464,9 @@ function renderFolderGrid(opts) {
     const fragment = document.createDocumentFragment();
     const firstChunk = nextRenderIndex === 0;
     const batch = _folderPanelRenderChunkSize(filteredItems.length);
-    const endIndex = Math.min(filteredItems.length, Math.max(firstChunk && keepScroll ? keepScroll.cover + 1 : 0,
-      nextRenderIndex + (!stagedCards && filteredItems.length > batch ? 24 : batch)));
+    const endIndex = headPreview ? Math.min(filteredItems.length, firstChunk ? 32 : filteredItems.length)
+      : Math.min(filteredItems.length, Math.max(firstChunk && keepScroll ? keepScroll.cover + 1 : 0,
+        nextRenderIndex + (!stagedCards && filteredItems.length > batch ? 24 : batch)));
     for (; nextRenderIndex < endIndex; nextRenderIndex++) {
       const item = filteredItems[nextRenderIndex];
       const idx = nextRenderIndex;
@@ -2323,9 +2475,42 @@ function renderFolderGrid(opts) {
         container, filteredItems, preserveSelectedPaths, showThumbForLayout, showDocumentThumb: showThumb,
         isListLayout, compactList, showName, showSize, showDate, showType, showDimensions, showRating, showTags,
       });
+      if (keptThumbHeights) {
+        const keptH = keptThumbHeights.get(item.path) || (item.file_id ? keptThumbHeights.get('id:' + item.file_id) : 0);
+        const thumb = keptH > 0 ? el.querySelector(':scope > .fv-thumb') : null;
+        if (thumb) {
+          thumb.dataset.keptThumbH = '1';
+          thumb.style.height = keptH + 'px';
+          thumb.style.overflow = 'hidden';
+          const clearKeptThumb = (ev) => {
+            if (ev?.target?.tagName === 'IMG' && !ev.target.classList.contains('fv-format-icon-img')) {
+              delete thumb.dataset.keptThumbH;
+              thumb.style.removeProperty('height');
+              thumb.style.removeProperty('overflow');
+              thumb.removeEventListener('load', clearKeptThumb, true);
+              thumb.removeEventListener('error', clearKeptThumb, true);
+            }
+          };
+          thumb.addEventListener('load', clearKeptThumb, true);
+          thumb.addEventListener('error', clearKeptThumb, true);
+        }
+      }
       fragment.appendChild(el);
     }
-    (stagedCards && !firstChunk ? stagedCards : container).appendChild(fragment);
+    const liveHeadReserve = headPreview && !firstChunk ? container.querySelector(':scope > .fv-head-reserve') : null;
+    if (stagedCards && !firstChunk) stagedCards.appendChild(fragment);
+    else if (headReserve?.isConnected) {
+      container.insertBefore(fragment, headReserve);
+      _folderHeadReserveShrink(headReserve, filteredItems.length - nextRenderIndex);
+    } else if (liveHeadReserve) {
+      container.insertBefore(fragment, liveHeadReserve);
+    } else container.appendChild(fragment);
+    if (headPreview) {
+      if (firstChunk) container._folderHead = headPreview;
+      // 全体の高さを先に確保する（残りが届いた時にスクロールバーの長さが跳ねない）
+      if (_folderIsColumnLayout()) applyWaterfallLayout();
+      _folderHeadReserve(container, headPreview.total, nextRenderIndex);
+    }
     if (firstChunk && keepScroll) {
       if (_folderIsColumnLayout()) applyWaterfallLayout();
       container.scrollTop = keepScroll.top;
@@ -2341,7 +2526,9 @@ function renderFolderGrid(opts) {
     }
     if (stagedCards) {
       _folderStampStagedFlowCards(container, stagedCards);
+      headReserve?.remove();
       container.appendChild(stagedCards);
+      if (_folderIsColumnLayout()) applyWaterfallLayout();
       for (const thumb of stagedPreviews) _folderObservePreview(thumb);
       stagedPreviews.length = 0;
     }

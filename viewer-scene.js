@@ -2145,14 +2145,14 @@
   function setFitUI(flash = true) {
     // モードごとに異なるアイコンを割り当てる（ビューワー残課題修正計画 2026-08-04
     // 「5. フィット切替ボタンのアイコン」）。
-    const fitLabels = {original_contain:'フィット: 原寸（収める）',contain:'フィット: 全体',height:'フィット: 高さ',width:'フィット: 幅',none:'フィット: 原寸'};
+    const fitLabels = {original_contain:window.MeldexStandaloneNative ? 'フィット: 縮小のみ' : 'フィット: 原寸（収める）',contain:'フィット: 全体',height:'フィット: 高さ',width:'フィット: 幅',none:'フィット: 原寸'};
     const fitIcons = {original_contain:'minimize2',contain:'maximize2',height:'moveVertical',width:'moveHorizontal',none:'scanLine'};
     const btn = document.getElementById('btn-fit');
     btn.classList.toggle('active', fitMode !== 'original_contain' && fitMode !== 'contain');
     btn.innerHTML = viewerIcon(fitIcons[fitMode] || 'maximize2');
     btn.title = fitLabels[fitMode] || 'フィット';
     btn.setAttribute('aria-label', btn.title);
-    if (flash) flashStatus(({original_contain:'原寸（収める）',contain:'全体フィット',height:'高さフィット',width:'幅フィット',none:'原寸表示'})[fitMode] || fitMode);
+    if (flash) flashStatus(({original_contain:window.MeldexStandaloneNative ? '縮小のみ' : '原寸（収める）',contain:'全体フィット',height:'高さフィット',width:'幅フィット',none:'原寸表示'})[fitMode] || fitMode);
   }
 
   let flashStatusTimer = 0;
@@ -2182,7 +2182,7 @@
 
   function updateHud() {
     document.getElementById('hud-info').hidden = !hudVisible;
-    const fitLabels = {original_contain:'原寸（収める）',contain:'全体',width:'幅',height:'高さ',none:'原寸'};
+    const fitLabels = {original_contain:window.MeldexStandaloneNative ? '縮小のみ' : '原寸（収める）',contain:'全体',width:'幅',height:'高さ',none:'原寸'};
     const info = [isPdf ? 'PDF: ' + pdfPath.split('/').pop() : isEpub ? 'EPUB: ' + epubPath.split(/[\\/]/).pop() : isSingle ? singleFile.split('/').pop() : '画像: ' + items.length + '枚'];
     info.push('モード: ' + ({single:'単ページ',spread:'見開き'}[mode] || mode));
     info.push('進む方向: ' + ({up:'上へ',down:'下へ',left:'左へ',right:'右へ'}[direction] || direction));
@@ -2199,12 +2199,12 @@
   // 動画・音声は showGroup() で作り直すと <video>/<audio> ごと差し替わり、再生位置が
   // 先頭へ戻ってしまう。表示対象が変わらない再表示（フィット切替・表示モード・背景ブラー）は
   // DOMを作り直さず、その場でフィットだけ適用し直す。
-  function refreshCurrentGroupInPlace() {
+  function refreshCurrentGroupInPlace(fitOnly = false) {
     if (isPdf || items.length === 0) return false;
     const type = items[idx]?.type;
-    if (type !== 'video' && type !== 'audio') return false;
     const layer = document.getElementById('layer' + activeLayer);
-    if (!layer || !layer.querySelector('video, audio')) return false;
+    const image = fitOnly && !incomingLayer && layer?.querySelector('img.img-single, .spread img');
+    if (!image && (type !== 'video' && type !== 'audio' || !layer?.querySelector('video, audio'))) return false;
     resetPan();
     reapplyMediaFitStyle();
     clampPan();
@@ -2276,7 +2276,7 @@
     renderCache.clear();
     applyFit();
     setFitUI();
-    if (refreshCurrentGroupInPlace()) return true;
+    if (refreshCurrentGroupInPlace(true)) return true;
     showGroup(idx);
     return true;
   }

@@ -622,6 +622,18 @@
       row2.appendChild(_makeToggleBtn('<s>S</s>', '取消線', !!values.strike, (on) => emit('strike', on)));
     }
 
+    if (fields.has('textBefore')) {
+      const lbl = _makeLabel('前');
+      const inp = _makeTextInput(values.textBefore || '', '「', (v) => emit('textBefore', v));
+      lbl.title = inp.title = 'テキスト列の先頭に表示する文字を設定します';
+      row2.appendChild(_makeGroup([lbl, inp]));
+    }
+    if (fields.has('textAfter')) {
+      const lbl = _makeLabel('後');
+      const inp = _makeTextInput(values.textAfter || '', '」', (v) => emit('textAfter', v));
+      lbl.title = inp.title = 'テキスト列の末尾に表示する文字を設定します';
+      row2.appendChild(_makeGroup([lbl, inp]));
+    }
     if (row2.childElementCount) popup.appendChild(row2);
 
     // --- Row 3: 装飾設定 ---
@@ -645,7 +657,7 @@
     if (row3.childElementCount) popup.appendChild(row3);
 
     // --- Row 4: タイプ管理固有設定 + リセット ---
-    const hasRow4Fields = ['textBefore', 'textAfter', 'textAlign', 'textValign', 'textOverflow']
+    const hasRow4Fields = ['textAlign', 'textValign', 'textOverflow']
       .some((f) => fields.has(f));
     const row4Extra = Array.isArray(options.extraRow2) ? options.extraRow2.filter(Boolean) : [];
     const hasRow4Extra = row4Extra.length > 0;
@@ -655,18 +667,6 @@
       const row4 = document.createElement('div');
       row4.className = 'gb-fmt-popup-row gb-fmt-popup-row--wrap gb-fmt-popup-row--specific';
 
-      if (fields.has('textBefore')) {
-        const lbl = _makeLabel('前');
-        const inp = _makeTextInput(values.textBefore || '', '「', (v) => emit('textBefore', v));
-        lbl.title = inp.title = 'テキスト列の先頭に表示する文字を設定します';
-        row4.appendChild(_makeGroup([lbl, inp]));
-      }
-      if (fields.has('textAfter')) {
-        const lbl = _makeLabel('後');
-        const inp = _makeTextInput(values.textAfter || '', '」', (v) => emit('textAfter', v));
-        lbl.title = inp.title = 'テキスト列の末尾に表示する文字を設定します';
-        row4.appendChild(_makeGroup([lbl, inp]));
-      }
       const verticalWriting = !!options.verticalWriting;
       if (fields.has('textAlign')) {
         const lbl = _makeLabel(verticalWriting ? '垂直' : '水平');

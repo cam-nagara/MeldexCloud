@@ -319,7 +319,7 @@
   white-space: normal;
   padding: 6px 4px;
   width: auto !important;
-  border-bottom: var(--sn2-border-width, 1px) solid var(--fg2, #888);
+  border-bottom: none;
 }
 /* 各セルの高さをCSS変数で対応 */
 .sn2-header-vertical .sn2-header-cell[data-col-id="_handle"] { height: var(--sn2-vcol-_handle, 54px); padding: 2px 4px 0; box-sizing: border-box; }

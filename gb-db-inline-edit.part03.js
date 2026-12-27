@@ -1347,7 +1347,7 @@ function _dbActiveNativeEditingCell() {
 
 function _dbActiveNativeElementInTransientUi() {
   const el = document.activeElement;
-  return !!(_dbIsNativeEditingElement(el) && el.closest?.('.status-dropdown,.cell-inline-dd,.user-dropdown,.gb-context-menu'));
+  return !!(_dbIsNativeEditingElement(el) && el.closest?.('.status-dropdown,.cell-inline-dd,.user-dropdown,.gb-context-menu,.tool-menu-dropdown'));
 }
 
 function _dbShortcutEventCell(e) {
@@ -1417,7 +1417,7 @@ function _dbShortcutShouldCloseTransientUi(e) {
 }
 
 function _dbBlockForTransientUi(e) {
-  const transient = Array.from(document.querySelectorAll('.status-dropdown, .cell-inline-dd, .user-dropdown, .gb-context-menu'));
+  const transient = Array.from(document.querySelectorAll('.status-dropdown, .cell-inline-dd, .user-dropdown, .gb-context-menu, .tool-menu-dropdown'));
   if (!transient.length) return false;
   if (!_dbShortcutShouldCloseTransientUi(e)) return true;
   transient.forEach(_dbRemoveNodeIfAttached);

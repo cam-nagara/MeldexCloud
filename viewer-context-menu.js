@@ -128,6 +128,16 @@
     ] };
   }
 
+  function fitMenu(scene) {
+    return { label: 'フィット', icon: 'scan', items: [
+        { label: window.MeldexStandaloneNative ? '縮小のみ（画面に収める）' : '原寸（収める）', icon: 'scan', shortcutId: 'viewer.fitOriginalContain', action: () => scene.setFitMode('original_contain') },
+        { label: '全体フィット', icon: 'maximize2', shortcutId: 'viewer.fitContain', action: () => scene.setFitMode('contain') },
+        { label: '高さフィット', icon: 'moveVertical', shortcutId: 'viewer.fitHeight', action: () => scene.setFitMode('height') },
+        { label: '幅フィット', icon: 'moveHorizontal', shortcutId: 'viewer.fitWidth', action: () => scene.setFitMode('width') },
+        { label: window.MeldexStandaloneNative ? '原寸（100%）' : '原寸', icon: 'image', shortcutId: 'viewer.fitNone', action: () => scene.setFitMode('none') },
+      ] };
+  }
+
   function items(target, { main = false } = {}) {
     const scene = Scene();
     const playbackActive = scene.isPlaybackActive?.() ?? scene.isPlaying();
@@ -151,13 +161,7 @@
       sep(),
       { label: 'ズームイン', icon: 'zoomIn', shortcutId: 'viewer.zoomIn', action: () => scene.zoomIn() },
       { label: 'ズームアウト', icon: 'zoomOut', shortcutId: 'viewer.zoomOut', action: () => scene.zoomOut() },
-      { label: 'フィット', icon: 'scan', items: [
-        { label: '原寸（収める）', icon: 'scan', shortcutId: 'viewer.fitOriginalContain', action: () => scene.setFitMode('original_contain') },
-        { label: '全体フィット', icon: 'maximize2', shortcutId: 'viewer.fitContain', action: () => scene.setFitMode('contain') },
-        { label: '高さフィット', icon: 'moveVertical', shortcutId: 'viewer.fitHeight', action: () => scene.setFitMode('height') },
-        { label: '幅フィット', icon: 'moveHorizontal', shortcutId: 'viewer.fitWidth', action: () => scene.setFitMode('width') },
-        { label: '原寸', icon: 'image', shortcutId: 'viewer.fitNone', action: () => scene.setFitMode('none') },
-      ] },
+      fitMenu(scene),
       { label: '全画面', icon: 'maximize', shortcutId: 'viewer.fullscreen', action: () => scene.toggleFullscreen() },
       sep(),
       { label: '表示モード', icon: 'layout', items: [
@@ -240,7 +244,7 @@
       if (files[closeIndex - 1]?.type === 'separator') files.splice(closeIndex - 1, 1);
       files.push(sep(), closeItem);
     }
-    return normalizeSeparators([backgroundMenu(), sep(), ...files]);
+    return normalizeSeparators([...(window.MeldexStandaloneNative ? [fitMenu(scene)] : []), backgroundMenu(), sep(), ...files]);
   }
 
   async function openMenuAt(clientX, clientY, target) {

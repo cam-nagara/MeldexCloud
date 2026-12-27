@@ -34387,7 +34387,56 @@ function _setMeldexRootStyleProperty(root, name, value) {
     root.style.setProperty(name, next);
   }
 }
-function updateMeldexViewportSize() {
+// ルートに置く高さの変数（--meldex-window-inner-height / --cloud-visual-vh）は、値が変わるたびに
+// 画面の全要素のスタイル再計算を起こす。これらを使う規則が有効になるのは、電話用の表示の印が付いている時か、
+// 狭い幅（1024px 以下。電話用の画面へ切り替わり得る幅）・タッチ操作の時だけ。それ以外（広い幅のデスクトップ）でウィンドウの大きさを動かしている間は
+// 書き込みを見送り、動きが止まってから1回だけ書く。最後に入る値は見送らない場合と同じ。
+const MELDEX_ROOT_HEIGHT_VAR_SETTLE_MS = 160;
+const _meldexDeferredRootHeightVars = new Map();
+let _meldexDeferredRootHeightVarsTimer = 0;
+let _meldexRootHeightVarsMedia = null;
+function _meldexRootHeightVarsInUse() {
+  const data = document.body?.dataset;
+  if (data && (data.cloudMobile === '1' || data.cloudMobileEditingUi === '1' || data.mobileNotionUi === '1'
+      || data.e2eCloudMobileForce === '1')) return true;
+  if (typeof window.matchMedia !== 'function') return true;
+  try {
+    _meldexRootHeightVarsMedia ||= window.matchMedia('(pointer: coarse), (max-width: 1024px)');
+    return !!_meldexRootHeightVarsMedia.matches;
+  } catch (_) {
+    return true;
+  }
+}
+function flushMeldexRootHeightVars() {
+  if (_meldexDeferredRootHeightVarsTimer) {
+    clearTimeout(_meldexDeferredRootHeightVarsTimer);
+    _meldexDeferredRootHeightVarsTimer = 0;
+  }
+  if (!_meldexDeferredRootHeightVars.size) return;
+  const root = document.documentElement;
+  if (root) _meldexDeferredRootHeightVars.forEach((value, name) => _setMeldexRootStyleProperty(root, name, value));
+  _meldexDeferredRootHeightVars.clear();
+}
+function setMeldexRootHeightVar(name, value, options) {
+  const root = document.documentElement;
+  if (!root) return;
+  const next = String(value);
+  const current = root.style.getPropertyValue(name);
+  if (current === next) {
+    _meldexDeferredRootHeightVars.delete(name);
+    return;
+  }
+  if (!options?.whileResizing || !current || _meldexRootHeightVarsInUse()) {
+    _meldexDeferredRootHeightVars.delete(name);
+    flushMeldexRootHeightVars();
+    root.style.setProperty(name, next);
+    return;
+  }
+  _meldexDeferredRootHeightVars.set(name, next);
+  if (_meldexDeferredRootHeightVarsTimer) clearTimeout(_meldexDeferredRootHeightVarsTimer);
+  _meldexDeferredRootHeightVarsTimer = setTimeout(flushMeldexRootHeightVars, MELDEX_ROOT_HEIGHT_VAR_SETTLE_MS);
+}
+function updateMeldexViewportSize(options) {
   const root = document.documentElement;
   if (!root) return;
   _clearMeldexRootZoomForDesktop(root);
@@ -34397,7 +34446,7 @@ function updateMeldexViewportSize() {
   ));
   _setMeldexRootStyleProperty(root, '--meldex-layout-zoom', String(zoom));
   _setMeldexRootStyleProperty(root, '--meldex-inverse-layout-zoom', String(1 / zoom));
-  _setMeldexRootStyleProperty(root, '--meldex-window-inner-height', innerHeight + 'px');
+  setMeldexRootHeightVar('--meldex-window-inner-height', innerHeight + 'px', options);
 }
 function scheduleMeldexViewportSizeUpdate() {
   if (_meldexViewportRefreshRaf) return;
@@ -34406,7 +34455,7 @@ function scheduleMeldexViewportSizeUpdate() {
     : ((fn) => setTimeout(fn, 0));
   _meldexViewportRefreshRaf = requestFrame(() => {
     _meldexViewportRefreshRaf = 0;
-    updateMeldexViewportSize();
+    updateMeldexViewportSize({ whileResizing: true });
   });
 }
 updateMeldexViewportSize();
@@ -35076,6 +35125,14 @@ function showStatus(msg, isError, options) {
     _endStatusProgress(text, isError);
   }
   if (!el) {
+    const toast = document.getElementById('standalone-toast');
+    if (toast && text) {
+      toast.textContent = text;
+      toast.classList.toggle('error', !!isError);
+      toast.classList.add('visible');
+      clearTimeout(toast._statusTimer);
+      toast._statusTimer = setTimeout(() => toast.classList.remove('visible'), isError ? 6000 : 2600);
+    }
     console.log((isError ? 'ERROR: ' : '') + text);
     if (_isSaveSuccessStatusMessage(text, isError, options)) _queueSaveDialog(text);
     return;
@@ -38808,7 +38865,7 @@ if (typeof window !== 'undefined') {
  * delegated handlers, editor selection and application state remain intact. */
 (function () {
   'use strict';
-  const hosts = '.gb-toolbar, header.sa-toolbar, .folder-toolbar, .gb-form-toolbar, .gb-form-app-toolbar, #se-toolbar, #sidebar-search-bar, .qm-toolbar-group, .floating-toolbar, .team-room-toolbar, .chat-cli-toolbar, .sn2-detail-toolbar, .gb-production-all-flat-toolbar, .gb-production-template-toolbar, [role="toolbar"]:not([aria-orientation="vertical"]):not([id^="cloud-mobile-"])';
+  const hosts = '.gb-toolbar, header.sa-toolbar, .folder-toolbar, .gb-form-toolbar, .gb-form-app-toolbar, #se-toolbar, #sidebar-search-bar, .qm-toolbar-group, .floating-toolbar, .team-room-toolbar, .chat-cli-toolbar, .sn2-detail-toolbar, .gb-production-all-flat-toolbar, .gb-production-template-toolbar, [role="toolbar"]:not([aria-orientation="vertical"]):not([id^="cloud-mobile-"]):not(.qm-format-popup)';
   // スマホ用の各バー（cloud-mobile-*bar）は1行を横スクロールさせる設計で、中身を1つの行要素に包んでいる。
   // あふれ処理の対象にすると行要素ごと隠れて操作が消えるため対象外にする。
   const hiddenClass = 'gb-tbo-hidden';
@@ -40794,6 +40851,20 @@ if (typeof window !== 'undefined') {
       }
       if (nextTop >= actionTop) break;
       actionTop = nextTop;
+    }
+    if (phone) {
+      // 画面の上端に出る相手（エラー通知）は、上へずらしても避けられない。枠が伸びて届く時は、
+      // 枠の上端を相手の下端より下で止める（中身は枠の中でスクロールする）。通知の「×」を覆わない。
+      let ceiling = 0;
+      for (const other of obstacles) {
+        if (other.width && other.height && other.top <= topLimit && other.left < placed.right && other.right > placed.left
+            && other.top < placed.bottom && other.bottom > placed.top) ceiling = Math.max(ceiling, other.bottom);
+      }
+      const room = placed.bottom - ceiling - 8;
+      if (ceiling && room >= 34) {
+        tray.style.setProperty('--meldex-operation-available-height', (room / zoom) + 'px');
+        placed = tray.getBoundingClientRect();
+      }
     }
     // A tall menu can start near the top edge, leaving no vertical space.
     // Use a free side of the viewport before covering its retry/undo controls.

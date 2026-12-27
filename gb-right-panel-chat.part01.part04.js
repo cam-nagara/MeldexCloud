@@ -57,7 +57,8 @@ function _chatQueueUserInputForNextTurn(options = {}) {
   const queueSaved = _chatPersistQueuedMessages();
   if (queueSaved) window.GBChatDrafts?.clearSubmitted?.();
   if (typeof _chatRenderStoredMessages === 'function') _chatRenderStoredMessages();
-  if (typeof showStatus === 'function') showStatus('待機カードへ追加しました');
+  // 端末内の保存に失敗した時は、その理由の表示を「追加しました」で上書きしない（カードは画面に残り、下書きも消さない）。
+  if (queueSaved && typeof showStatus === 'function') showStatus('待機カードへ追加しました');
   return true;
 }
 
@@ -117,17 +118,24 @@ async function _chatSendQueuedMessagesAfterStream(options = {}) {
   let queued = _chatDrainQueuedMessagesForScope(sendScope);
   if (!queued.length) return false;
   // 割り込み対象は、割り込みを受けた実行から渡されたものだけを使う（別チャットへ混入させない）。
-  const interruptId = String(options.interruptDraftId || '');
-  const requestedId = String(options.queuedMessageId || interruptId || '');
+  let interruptId = String(options.interruptDraftId || '');
+  let requestedId = String(options.queuedMessageId || interruptId || '');
   if (requestedId) {
     const chosen = queued.find(item => String(item?.msg_id || '') === requestedId);
-    const rest = queued.filter(item => item !== chosen);
-    if (rest.length) {
-      _chatState.queuedMessages = rest.concat(_chatQueuedMessages());
-      _chatPersistQueuedMessages();
-    }
-    queued = chosen ? [chosen] : queued.slice(0, 1);
     if (interruptId && String(_chatState.interruptDraftId || '') === interruptId) _chatState.interruptDraftId = '';
+    if (chosen) {
+      const rest = queued.filter(item => item !== chosen);
+      if (rest.length) {
+        _chatState.queuedMessages = rest.concat(_chatQueuedMessages());
+        _chatPersistQueuedMessages();
+      }
+      queued = [chosen];
+    } else {
+      // 指定のカードはもう送ってある。残りは送信方法のとおりに送る
+      // （先頭のカードを待機へ残したまま送ると、同じ本文が二重に送られる）。
+      requestedId = '';
+      interruptId = '';
+    }
   }
   const sendMode = requestedId ? 'one-by-one' : _chatQueueSendMode();
   if (sendMode === 'one-by-one' && queued.length > 1) {
@@ -191,7 +199,11 @@ async function _chatSendQueuedMessagesAfterStream(options = {}) {
     _chatQueuedSendKeys.delete(controlKey);
     if (typeof _chatRefreshMessageDeleteButtons === 'function') _chatRefreshMessageDeleteButtons();
     if (sent && !_chatScopeIsStreaming(scopeMessages) && _chatQueuedMessagesForScope(sendScope).length && _chatStopSerialFor(controlKey) === stopSerial) {
-      setTimeout(() => { _chatSendQueuedMessagesAfterStream(options).catch(() => {}); }, 0);
+      // 続きは、割り込みの指定を外して送る（指定のカードは送信済み）。
+      const followUp = { ...options };
+      delete followUp.queuedMessageId;
+      delete followUp.interruptDraftId;
+      setTimeout(() => { _chatSendQueuedMessagesAfterStream(followUp).catch(() => {}); }, 0);
     }
   }
 }

@@ -522,6 +522,79 @@
     this._textInputUndoOpen = false;
   }
 
+  _applyInlineTextStyles(textEl, styles) {
+    if (!textEl || !Array.isArray(styles) || !styles.length) return;
+    const allowed = new Set([
+      'color', 'background-color', 'font-weight', 'font-style', 'font-size', 'font-family',
+      '-webkit-text-stroke-color', '-webkit-text-stroke-width', 'paint-order',
+      'text-decoration', 'text-decoration-line', 'text-decoration-color',
+      'border-left', 'border-left-color', 'padding-left',
+    ]);
+    const sanitizeCss = (rawCss) => {
+      const probe = document.createElement('span');
+      for (const decl of String(rawCss || '').split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon <= 0) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        const val = decl.slice(colon + 1).trim();
+        if (allowed.has(prop) && val) probe.style.setProperty(prop, val);
+      }
+      return probe.style.cssText.trim();
+    };
+    const collectLeaves = (root) => {
+      const leaves = [];
+      const visit = (node) => {
+        if (node.nodeType === 3) {
+          if (node.nodeValue) leaves.push({ kind: 'text', node, len: node.nodeValue.length });
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node.tagName === 'BR') {
+          leaves.push({ kind: 'br', node, len: 1 });
+          return;
+        }
+        if (node.dataset?.ruby || node.dataset?.manualLink) {
+          const len = (node.textContent || '').length;
+          if (len > 0) leaves.push({ kind: 'atom', node, len });
+          return;
+        }
+        Array.from(node.childNodes).forEach(visit);
+      };
+      Array.from(root.childNodes).forEach(visit);
+      return leaves;
+    };
+    for (const item of styles) {
+      if (!item || !Number.isInteger(item.start) || !Number.isInteger(item.end) || item.end <= item.start) continue;
+      const css = sanitizeCss(item.style);
+      if (!css) continue;
+      let pos = 0;
+      for (const leaf of collectLeaves(textEl)) {
+        const leafStart = pos;
+        const leafEnd = pos + leaf.len;
+        pos = leafEnd;
+        const ovStart = Math.max(item.start, leafStart);
+        const ovEnd = Math.min(item.end, leafEnd);
+        if (ovEnd <= ovStart || leaf.kind === 'br') continue;
+        if (leaf.kind === 'text') {
+          let target = leaf.node;
+          const relStart = ovStart - leafStart;
+          const relEnd = ovEnd - leafStart;
+          if (relEnd < leaf.len) target.splitText(relEnd);
+          if (relStart > 0) target = target.splitText(relStart);
+          const wrap = document.createElement('span');
+          wrap.style.cssText = css;
+          target.parentNode?.insertBefore(wrap, target);
+          wrap.appendChild(target);
+        } else if (leaf.kind === 'atom') {
+          const wrap = document.createElement('span');
+          wrap.style.cssText = css;
+          leaf.node.parentNode?.insertBefore(wrap, leaf.node);
+          wrap.appendChild(leaf.node);
+        }
+      }
+    }
+  }
+
   _syncRowFromDom(textEl, options = {}) {
     const rowId = textEl.dataset.rowId;
     // 照合用の仮の入れ物から呼ばれる時（行の索引を持たない）は、その場で探す。
@@ -530,39 +603,100 @@
       : this.doc.rows.find(candidate => candidate.id === rowId);
     if (!row) return;
     if (typeof _scriptNotePerfCount === 'function') _scriptNotePerfCount('rowDomSync');
+    const styleProps = [
+      'color', 'background-color', 'font-weight', 'font-style', 'font-size', 'font-family',
+      '-webkit-text-stroke-color', '-webkit-text-stroke-width', 'paint-order',
+      'text-decoration', 'text-decoration-line', 'text-decoration-color',
+      'border-left', 'border-left-color', 'padding-left',
+    ];
+    const extractOwnStyle = (el) => {
+      if (el.nodeType !== 1 || el.tagName !== 'SPAN') return null;
+      if (el.dataset?.autoRuby || el.dataset?.autoLink
+          || el.classList?.contains('sn2-tcy') || el.classList?.contains('sn2-tcy-wide')
+          || el.classList?.contains('auto-link')) return null;
+      if (!el.getAttribute('style')) return null;
+      let map = null;
+      for (const prop of styleProps) {
+        const val = el.style?.getPropertyValue?.(prop)?.trim();
+        if (val) {
+          if (!map) map = {};
+          map[prop] = val;
+        }
+      }
+      return map;
+    };
+    const styleMapToCss = (map) => {
+      if (!map) return '';
+      const keys = Object.keys(map).sort();
+      return keys.length ? keys.map(k => `${k}: ${map[k]};`).join(' ') : '';
+    };
+    const styleRuns = [];
+    let plainOffset = 0;
+    const pushStyleRun = (len, css) => {
+      if (len <= 0) return;
+      if (css) {
+        const prev = styleRuns[styleRuns.length - 1];
+        if (prev && prev.end === plainOffset && prev.style === css) prev.end += len;
+        else styleRuns.push({ start: plainOffset, end: plainOffset + len, style: css });
+      }
+      plainOffset += len;
+    };
     // ルビスパンを {漢字|ルビ} 形式に変換（自動ルビはスキップ）。
     // プレーンテキスト部分は `\` `{` `|` `}` をエスケープして保存する（復元時に逆変換される）。
     let text = '';
-    const walk = (node) => {
-      if (node.nodeType === 3) { text += _sn2EscapeScriptNotePlainText(node.textContent); return; }
+    const walk = (node, inheritedStyle) => {
+      if (node.nodeType === 3) {
+        const raw = node.textContent || '';
+        text += _sn2EscapeScriptNotePlainText(raw);
+        pushStyleRun(raw.length, styleMapToCss(inheritedStyle));
+        return;
+      }
       if (node.nodeType === 1) {
+        const ownStyle = extractOwnStyle(node);
+        const activeStyle = ownStyle ? { ...(inheritedStyle || {}), ...ownStyle } : inheritedStyle;
         if (node.dataset?.manualLink && node.dataset?.path && typeof this._formatManualLinkMarkup === 'function') {
-          text += this._formatManualLinkMarkup(node.textContent, node.dataset.path);
+          const raw = node.textContent || '';
+          text += this._formatManualLinkMarkup(raw, node.dataset.path);
+          pushStyleRun(raw.length, styleMapToCss(activeStyle));
           return;
         }
         // 自動ルビ・自動リンクはテキストのみ出力（マークアップを保存しない）
-        if (node.dataset?.autoRuby || node.dataset?.autoLink) { text += _sn2EscapeScriptNotePlainText(node.textContent); return; }
+        if (node.dataset?.autoRuby || node.dataset?.autoLink) {
+          const raw = node.textContent || '';
+          text += _sn2EscapeScriptNotePlainText(raw);
+          pushStyleRun(raw.length, styleMapToCss(activeStyle));
+          return;
+        }
         if (node.dataset?.ruby) {
-          text += `{${_sn2EscapeRubyText(node.textContent)}|${_sn2EscapeRubyText(node.dataset.ruby)}}`;
+          const raw = node.textContent || '';
+          text += `{${_sn2EscapeRubyText(raw)}|${_sn2EscapeRubyText(node.dataset.ruby)}}`;
+          pushStyleRun(raw.length, styleMapToCss(activeStyle));
           return;
         }
         if (node.tagName === 'BR') {
-          if (!this._isTerminalSentinelBrNode(node, textEl)) text += '\n';
+          if (!this._isTerminalSentinelBrNode(node, textEl)) {
+            text += '\n';
+            plainOffset += 1;
+          }
           return;
         }
-        node.childNodes.forEach(walk);
+        node.childNodes.forEach(child => walk(child, activeStyle));
       }
     };
     // \u4E2D\u8EAB\u3092\u6D88\u3057\u305F\u30BB\u30EB\u306B\u30D6\u30E9\u30A6\u30B6\u304C\u6B8B\u3059 <br> 1\u500B\u3060\u3051\u306E\u6642\u306F\u7A7A\u306E\u30BB\u30EB\u3068\u3057\u3066\u6271\u3046\uFF08\u6539\u884C\u3068\u3057\u3066\u4FDD\u5B58\u3057\u306A\u3044\uFF09\u3002
     const meaningful = Array.from(textEl.childNodes).filter(n => !(n.nodeType === 3 && n.textContent === ''));
     if (!(meaningful.length === 1 && meaningful[0].nodeType === 1 && meaningful[0].tagName === 'BR')) {
-      textEl.childNodes.forEach(walk);
+      textEl.childNodes.forEach(child => walk(child, null));
     }
     text = text.replace(/\u00A0/g, ' ');
-    if (row.text !== text) {
+    const prevStylesJson = Array.isArray(row.textStyles) && row.textStyles.length ? JSON.stringify(row.textStyles) : '';
+    const nextStylesJson = styleRuns.length ? JSON.stringify(styleRuns) : '';
+    if (row.text !== text || prevStylesJson !== nextStylesJson) {
       const wasEmpty = !row.text;
       const nowEmpty = !text;
       row.text = text;
+      if (styleRuns.length) row.textStyles = styleRuns;
+      else delete row.textStyles;
       if (wasEmpty !== nowEmpty) this._calcCache = null;
       if (!options.skipDirty) this._markDirty(options.skipUndo ? { skipUndo: true } : {});
     }
@@ -601,7 +735,7 @@
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['data-ruby', 'data-path', 'data-manual-link', 'data-auto-ruby', 'data-auto-link', 'data-row-id'],
+      attributeFilter: ['style', 'data-ruby', 'data-path', 'data-manual-link', 'data-auto-ruby', 'data-auto-link', 'data-row-id'],
     });
     this._textDomObserverHost = host;
   }
@@ -893,6 +1027,7 @@
       span.replaceWith(document.createTextNode(span.textContent));
     });
     textEl.normalize();
+    if (textEl._snAiRuby) this._queueAiRuby?.(textEl);
     if (!rules || !rules.length) return;
     if (!this._displayLayerState().autoRuby) return;
     // 既にルビが付いているテキストを避けるため、テキストノードのみを対象にする
@@ -1153,7 +1288,7 @@
     if (!text) return false;
     this._pushUndo('ルビ追加');
     let rubyNode = this._selectedRubySpan(range, textEl);
-    if (rubyNode) {
+    if (rubyNode && !rubyNode.dataset.autoRuby && !rubyNode.dataset.autoLink) {
       rubyNode.dataset.ruby = ruby;
     } else {
       // 選択範囲を削除してルビスパンを挿入（インラインstyleはCSSに任せる）
@@ -1162,6 +1297,13 @@
       rubyNode.dataset.ruby = ruby;
       rubyNode.textContent = text;
       range.insertNode(rubyNode);
+      // 自動装飾の中に手入力を残すと、本文同期時に自動装飾ごと読みが消える。
+      // 一部分だけを選択した場合にも、前後の文字と新しい手動ルビを残す。
+      let wrapper = rubyNode.parentElement?.closest('[data-auto-ruby], [data-auto-link]');
+      while (wrapper && textEl.contains(wrapper)) {
+        wrapper.replaceWith(...wrapper.childNodes);
+        wrapper = rubyNode.parentElement?.closest('[data-auto-ruby], [data-auto-link]');
+      }
     }
     // insertNodeが作る空テキストノードを除去して改行を防止
     textEl.normalize();

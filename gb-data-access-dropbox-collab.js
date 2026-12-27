@@ -104,6 +104,20 @@
     return normalized;
   }
 
+  // ワークスペースを選んでいる時、画面はワークスペースの番号だけを送る。AIチャットの保存と同じく、
+  // 番号からそのワークスペースのフォルダを引き、ルームと発言をワークスペースごとに分ける。
+  // 引けない時は一番上へ落とさず失敗にする（別の場所へ書かない）。
+  async function _requestScopeFolder(url, body) {
+    const workspaceId = String(body?.workspace_id || body?.workspaceId || url?.searchParams?.get('workspace_id') || '').trim();
+    if (!workspaceId) return _requestSourceFolder(url, body);
+    const resolver = internals._resolveCloudWorkspaceFolder;
+    if (typeof resolver !== 'function') throw new Error('ワークスペースを読み込めません');
+    const normalized = _normalizeFolderPath(await resolver(workspaceId));
+    if (!normalized || normalized === '.') throw new Error('ワークスペースのDropboxフォルダが設定されていません');
+    if (normalized.split('/').filter(Boolean).some(part => part === '.' || part === '..')) throw new Error('workspace_folder が不正です');
+    return normalized;
+  }
+
   function _clientRoomPath(sourceFolder, path) {
     const base = _normalizeFolderPath(sourceFolder);
     const normalized = _normalizeFolderPath(path);
@@ -330,7 +344,7 @@
     if (!/^\/collab(\/|$)/.test(pathname)) return NOT_HANDLED;
     const provider = await _requirePwaProvider(method === 'GET' ? 'read' : 'readwrite');
     const user = _currentUser(url, body);
-    const sourceFolder = _requestSourceFolder(url, body || {});
+    const sourceFolder = await _requestScopeFolder(url, body || {});
 
     if (pathname === '/collab/rooms' && method === 'GET') {
       return _listRooms(provider, user, sourceFolder);

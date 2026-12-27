@@ -71,6 +71,7 @@ function pushCreatedOutlinerItemHistory(item, label, options = {}) {
   // 種類の決め方は通常の削除（_deleteOutlinerTargetsSequentially）と同じ（シートは file として扱う）
   const kind = current.kind === 'folder' || current.type === 'folder' ? 'folder' : 'file';
   const refresh = async (phase) => {
+    _outlinerInMemorySyncedFolders.clear();
     if (typeof options.refresh === 'function') { await options.refresh(phase, current); return; }
     await _runOutlinerDeleteHistoryRefresh(null, 'undo', {});
   };
@@ -642,7 +643,13 @@ async function _outlinerSyncFolderChildren(folderPath) {
     if (typeof applyGlobalFilter === 'function') applyGlobalFilter();
     return true;
   }
-  const parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(folderPath) : null;
+  let resolvedFolderPath = folderPath;
+  let parentNode = typeof _findTreeNodeByPath === 'function' ? _findTreeNodeByPath(resolvedFolderPath) : null;
+  if (!parentNode && typeof _findTreeNodeByPath === 'function' && typeof state !== 'undefined' && state?.vaultPath && folderPath) {
+    const candidate = String(state.vaultPath).replace(/[\\/]+$/, '') + '/' + String(folderPath).replace(/^[\\/]+/, '');
+    parentNode = _findTreeNodeByPath(candidate);
+    if (parentNode) resolvedFolderPath = parentNode._nodeData?.path || candidate;
+  }
   if (!parentNode) return true;
   const container = parentNode.querySelector(':scope > .tree-children');
   if (!container || container.dataset.loaded !== 'true') return true;
@@ -650,22 +657,22 @@ async function _outlinerSyncFolderChildren(folderPath) {
   // シートの子はSQLiteのエントリ。通常のファイル一覧で照合すると既存トピックを消してしまう。
   const sheet = parentNode._nodeData?.type === 'database';
   if (!sheet && typeof _outlinerConsumeFolderSyncedInMemory === 'function'
-      && _outlinerConsumeFolderSyncedInMemory(folderPath)) {
+      && _outlinerConsumeFolderSyncedInMemory(resolvedFolderPath)) {
     return true;
   }
-  const sortCfg = getSortForFolder(folderPath);
+  const sortCfg = getSortForFolder(resolvedFolderPath);
   let items;
   if (sheet) {
-    const pivot = await apiFetch('/pivot?path=' + encodeURIComponent(folderPath) + '&tree_only=true', { skipBrowseCache: true });
+    const pivot = await apiFetch('/pivot?path=' + encodeURIComponent(resolvedFolderPath) + '&tree_only=true', { skipBrowseCache: true });
     if (!pivot?.entities || typeof pivot.entities !== 'object' || Array.isArray(pivot.entities)) return false;
     items = _outlinerSheetTreeItems(parentNode._nodeData, pivot);
   } else {
-    items = await _outlinerFetchFolderListingForConfirm(folderPath, parentNode, {
+    items = await _outlinerFetchFolderListingForConfirm(resolvedFolderPath, parentNode, {
       detail: !['manual', 'name'].includes(sortCfg.sort),
     });
   }
   if (!Array.isArray(items) || !container.isConnected) return false;
-  const ordered = sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, folderPath)
+  const ordered = sortCfg.sort === 'manual' ? _sortItemsByManualOrder(items, resolvedFolderPath)
     : [...items].sort((a, b) => compareItemsForFolderSort(a, b, sortCfg.sort, sortCfg.order));
   const existing = new Map();
   container.querySelectorAll(':scope > .tree-node').forEach(node => {
@@ -891,10 +898,3 @@ function _beginOutlinerPublishedCopyPreview(item, detail, queueRows) {
     type: item.type || 'page', kind: item.type === 'folder' ? 'folder' : 'file' } };
   const markPending = () => _outlinerSetCopyPendingNode(findNode(), true);
   if (queueRows) {
-    queueRows(parent, row, markPending);
-    return finish;
-  }
-  try {
-    _folderApplySavedDropResults(parent, [row], []);
-    markPending();
-  } catch (error) { try { finish(false); } catch {} console.warn('[copy preview] 表示に失敗', error); }

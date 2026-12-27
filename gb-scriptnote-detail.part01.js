@@ -1468,7 +1468,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     ];
     const handleChange = (prop, value) => {
         liveValues[prop] = value;
-        this._pushUndo(UNDO_LABELS[prop] || 'タイプ書式変更');
+        this._pushUndo(prop === 'aiRuby' ? 'AIルビ切替' : UNDO_LABELS[prop] || 'タイプ書式変更');
         style = this._getColStyle(chara, colId);
         if (isTypeOverride) {
           if (prop === 'leftAccent' || prop === 'underline') style[prop] = !!value;
@@ -1550,6 +1550,21 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
       this._showCellStylePopup(anchorEl, chara, colId, panelContainer, options);
     };
+    let aiRubyControl = null;
+    if (isTextCol && !isTypeOverride && this._canUseLocalAiRuby?.()) {
+      aiRubyControl = document.createElement('label');
+      aiRubyControl.className = 'gb-fmt-popup-group';
+      aiRubyControl.title = 'このPCのローカルLLMで読みを補います。手入力・シートのルビを優先します';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.dataset.e2eId = 'scriptnote-type-text-ai-ruby';
+      input.checked = style.aiRuby === true;
+      input.addEventListener('change', () => {
+        if (input.checked && this._snRubyState) this._snRubyState.failedUntil = 0;
+        handleChange('aiRuby', input.checked);
+      });
+      aiRubyControl.append(input, 'AIルビ');
+    }
     const cellStylePopup = openFormatPopup(anchorEl, {
       deferFontCatalog: true,
       values,
@@ -1559,6 +1574,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       positionAnchor: this._detailMultiSelectionPositionAnchor(anchorEl, panelContainer),
       extraRow2: options.includeCountConfig === false ? [] : this._buildCountConfigFormatControls(colId, panelContainer),
       extraRow4: [
+        aiRubyControl,
         ...this._buildStyleCopyPasteControls(() => liveValues, applyCopiedStyle, STYLE_COPY_PROPS),
         this._styleDefaultButton('type', colId, () => Object.fromEntries(
           STYLE_COPY_PROPS.map(key => [key, liveValues[key]]))),
@@ -1566,12 +1582,12 @@ Object.assign(ScriptNoteEditor.prototype, {
       onChange: handleChange,
       onReset: () => {
         this._pushUndo('書式リセット');
-        ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow'].forEach((p) => delete style[p]);
+        ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow','aiRuby'].forEach((p) => delete style[p]);
         if (chara?.typeId && Array.isArray(this.doc?.scenarioTypes)) {
           const linkedType = this.doc.scenarioTypes.find(t => t.id === chara.typeId);
           if (linkedType) {
             const typeStyle = this._getColStyle(linkedType, colId);
-            ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow'].forEach((p) => delete typeStyle[p]);
+            ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow','aiRuby'].forEach((p) => delete typeStyle[p]);
           }
         }
         if (needsLegacySync) {

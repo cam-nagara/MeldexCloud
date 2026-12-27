@@ -415,7 +415,19 @@
     return files;
   }
 
-  async function _savePwaChat(provider, body, sourceFolder) {
+  // 同じ会話への保存は、呼ばれた順に1件ずつ書く。並べないと、先に呼ばれた古い内容の書き込みが後から届いて、
+  // 新しい内容（直後のAIの返事など）を上書きして消す。
+  const _chatSaveQueues = new Map();
+  function _savePwaChat(provider, body, sourceFolder) {
+    const key = _resolveChatPath(sourceFolder, body?.path || '');
+    const previous = _chatSaveQueues.get(key) || Promise.resolve();
+    const current = previous.catch(() => {}).then(() => _savePwaChatNow(provider, body, sourceFolder));
+    const settled = current.catch(() => {}).then(() => { if (_chatSaveQueues.get(key) === settled) _chatSaveQueues.delete(key); });
+    _chatSaveQueues.set(key, settled);
+    return current;
+  }
+
+  async function _savePwaChatNow(provider, body, sourceFolder) {
     const savePath = _resolveChatPath(sourceFolder, body?.path || '');
     await _directoryHandle(provider, _dirname(savePath), true);
     let preservedCreated = '';

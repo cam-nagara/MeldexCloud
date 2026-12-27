@@ -1004,13 +1004,20 @@ async function apiFetch(path, opts) {
     try {
       releaseLane = await _gbAppApiFetchAcquireLane(path, opts);
       let requestOpts = opts;
-      const windowRead = (method === 'POST' && String(path).split('?', 1)[0] === '/pivot/window')
-        || (method === 'GET' && String(path).startsWith('/pivot?') && path.includes('&window_limit='));
+      const endpointPath = String(path).split('?', 1)[0];
+      const pivotCompactEligible = typeof _dbUnpackCompactPivot === 'function'
+        && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.()
+        && ((method === 'POST' && endpointPath === '/pivot/window')
+          || (method === 'GET' && (endpointPath === '/pivot' || endpointPath === '/pivot/window')));
+      const windowRead = (method === 'POST' && endpointPath === '/pivot/window')
+        || (method === 'GET' && String(path).startsWith('/pivot?') && path.includes('&window_limit='))
+        || (pivotCompactEligible && method === 'GET' && endpointPath === '/pivot');
       const acceptsGzip = windowRead && typeof DecompressionStream === 'function'
         && typeof TextDecoderStream === 'function' && typeof window.AbortSignal?.prototype?.throwIfAborted === 'function';
-      if (acceptsGzip) {
+      if (acceptsGzip || pivotCompactEligible) {
         const headers = new Headers(opts?.headers);
-        if (!headers.has('Accept')) headers.set('Accept', 'application/gzip, application/json');
+        if (acceptsGzip && !headers.has('Accept')) headers.set('Accept', 'application/gzip, application/json');
+        if (pivotCompactEligible && !headers.has('X-Meldex-Pivot-Compact')) headers.set('X-Meldex-Pivot-Compact', '1');
         requestOpts = { ...opts, headers };
       }
       if (method === 'GET' && typeof opts?.onBrowsePreview === 'function') {
@@ -1065,6 +1072,9 @@ async function apiFetch(path, opts) {
             : acceptsGzip && res.headers?.get?.('content-type') === 'application/gzip'
               ? await _gbAppReadPivotWindow(res, signal)
               : await res.json();
+          if (data?.compact_rows && typeof _dbUnpackCompactPivot === 'function') {
+            await _dbUnpackCompactPivot(data, signal);
+          }
           // 共有しない初回表示だけ、未読行を既存の展開関数で先に用意する。
           // 行ID登録と表の準備を同一タスクに重ねず、パネルへの反映は読込側の世代確認後。
           if (windowRead && method === 'GET' && opts?.signal && opts.foreground && !inFlightKey

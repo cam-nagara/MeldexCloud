@@ -329,7 +329,7 @@
 
   async function read(item) {
     const path = encodeURIComponent(item.path);
-    const opts = { silentError: true };
+    const opts = { silentError: true, background: true };
     if (item.type === 'calendar' && !/\.json$/i.test(item.path)) {
       return apiFetch('/calendar-db/events?path=' + path, opts);
     }

@@ -788,8 +788,8 @@ class ScriptNoteComponent extends ToolComponent {
       opt.textContent = name;
       sel.appendChild(opt);
     });
-    // 現在のlayoutModeに合わせて選択
-    if (this._editor?.doc?.layoutMode) sel.value = this._editor.doc.layoutMode;
+    const doc = this._editor?.doc;
+    if (doc?.layoutMode) sel.value = doc.editor?.rowsetTemplate?.id || doc.layoutMode;
     this._syncTemplateButton?.();
   }
 
@@ -1009,7 +1009,7 @@ class ScriptNoteComponent extends ToolComponent {
       noteLayoutSel.addEventListener('change', async () => {
         const val = noteLayoutSel.value;
         if (!this._editor?.doc) return;
-        const previous = this._editor.doc.templateId || this._editor.doc.layoutMode || 'manga';
+        const previous = this._editor.doc.editor?.rowsetTemplate?.id || this._editor.doc.templateId || this._editor.doc.layoutMode || 'manga';
         try {
           if (typeof this._applyScriptNoteTemplate !== 'function') throw new Error('テンプレート適用処理を読み込めませんでした');
           await this._applyScriptNoteTemplate(val);
@@ -1407,10 +1407,12 @@ class ScriptNoteComponent extends ToolComponent {
             scenarioTypes: _snToolClone(this._editor.doc.scenarioTypes || []),
             rubyPresentation: _snToolClone(this._editor.doc.rubyPresentation || {}),
           };
+        delete value.editor.rowsetTemplate;
+        value.editor.templateRowset = this._editor._captureTemplateRowset();
         const saved = this._savePresetValue('template', name, value, {
           allowOverwrite: options.allowOverwrite,
           label: 'シナリオ: テンプレート登録',
-          onSaved: options.onSaved,
+          onSaved: () => options.onSaved?.(name),
         });
         if (saved && typeof showStatus === 'function') showStatus(`テンプレート「${name}」を登録しました`);
         return saved;
@@ -1892,7 +1894,8 @@ class ScriptNoteComponent extends ToolComponent {
       if (titleInput) titleInput.value = parsed.title || '';
       window.MeldexFileLockBadge?.apply?.(titleInput, nextPath);
       const layoutSel = this.el?.querySelector?.('#scenario-note-layout-select');
-      if (layoutSel) layoutSel.value = parsed.layoutMode || 'manga';
+      if (layoutSel) layoutSel.value = parsed.editor?.rowsetTemplate?.id || parsed.layoutMode || 'manga';
+      this._syncTemplateButton?.();
       this.state.noteLayoutMode = parsed.layoutMode || 'manga';
       this._syncTabStateFromScenario();
       this._syncEditorToggleButtons();

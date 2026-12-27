@@ -166,7 +166,22 @@ class CanvasComponent extends ToolComponent {
         && bd.nodes?.length && !this.el.querySelector('[data-bd-role="nodes"]')?.children.length) {
       // openBoard can load the model before navigation replaces the canvas shell.
       // The matching path skips another download; mount the retained model here.
-      if (typeof bdRender === 'function') bdRender();
+      // 別のパネルから移ってきたボードは、カードだけを先に描く。取っ手・ライン・枠・詳細欄・コメント数・ミニマップは
+      // 次のコマへ回す（既存の「付随する描画を後へ回す」仕組み）。同じ処理の中で全部描くと、全カードの書き換えと
+      // 大きさの読み取りが交互に起き、タブを移すドロップが約0.2秒止まっていた。
+      const deferExtras = typeof bdBeginFastBoardMutation === 'function' && typeof bdEndFastBoardMutation === 'function'
+        && typeof bdScheduleBoardUpdates === 'function';
+      if (deferExtras) {
+        bdBeginFastBoardMutation();
+        // 続けて呼ばれる右サイドバーの詳細欄の組み立ても、同じ処理の中では行わず次のコマへ回す（_syncDetailPanel）。
+        this._deferDetailSync = true;
+        setTimeout(() => { this._deferDetailSync = false; }, 0);
+      }
+      try {
+        if (typeof bdRender === 'function') bdRender();
+      } finally {
+        if (deferExtras) bdEndFastBoardMutation();
+      }
       if (typeof bdTransform === 'function') bdTransform();
     }
     // Focus in an owned editor rebinds this runtime. Toolbar rebuilding commits
@@ -225,7 +240,17 @@ class CanvasComponent extends ToolComponent {
     if (boardPath) {
       window.GBOptionTargetContext?.set({ path: boardPath, kind: 'board' }, 'board-open');
     }
-    if (typeof bdRefreshSelectionDetails === 'function') bdRefreshSelectionDetails(true);
+    if (typeof bdRefreshSelectionDetails !== 'function') return;
+    if (this._deferDetailSync && typeof requestAnimationFrame === 'function') {
+      // 別のパネルから移ってきた直後: カードを先に見せ、詳細欄は次のコマで組み立てる。
+      this._deferDetailSync = false;
+      const path = bd.path;
+      requestAnimationFrame(() => {
+        if (this.el?.isConnected && CanvasComponent._runtimeOwner === this && bd.path === path) bdRefreshSelectionDetails(true);
+      });
+      return;
+    }
+    bdRefreshSelectionDetails(true);
   }
 
   deactivate() {

@@ -1,3 +1,13 @@
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = 'gb-context-menu-item';
+    row.setAttribute('role', 'menuitem');
+    row.textContent = it.label;
+    row.addEventListener('click', () => { closeMenu(false); try { it.action(); } catch {} });
+    menu.appendChild(row);
+  });
+  document.body.appendChild(menu);
+  const br = btn.getBoundingClientRect();
   if (typeof positionPopup === 'function') {
     positionPopup(menu, br, { prefer: 'bottom', gap: 2 });
   } else {

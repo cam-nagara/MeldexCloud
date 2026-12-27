@@ -313,6 +313,7 @@
       safeName: _pmSafeName,
       entryPath: (sheet, name) => internals._joinPath(_pmCloudRoot(internals), sheet, `${name}.md`),
       notePath: sheet => internals._joinPath(_pmCloudRoot(internals), sheet, '_meldex_sheet.json'),
+      rewriteDefinition: (targetNote, build) => _pmCloudRewriteDefinition(provider, targetNote, build),
       entryExists: path => _pmCloudEntryExists(provider, path, internals),
       moveEntry: (source, target) => internals._moveEntry(provider, source, target),
       readCalendarEvents: () => _pmReadCalendarStore(provider, internals, 'events'),
@@ -398,7 +399,7 @@
     // frontmatter を _pmCloudReadFrontmatter で読み直すため）。
     await internals._repairProductionSheetStoreIfNeeded?.(provider, dir);
     const note = internals._joinPath(dir, '_meldex_sheet.json');
-    const parsed = await _pmCloudReadFrontmatter(provider, note);
+    await _pmCloudRewriteDefinition(provider, note, async (parsed) => {
     const frontmatter = { ...(parsed.frontmatter || {}), type: 'settings-db' };
     const storedSchemaVersion = Number(frontmatter.schema_version || 1);
     if (Number.isFinite(storedSchemaVersion) && storedSchemaVersion > PM_PRODUCTION_SCHEMA_VERSION) {
@@ -432,7 +433,8 @@
       _pmCloudApplyComputedProps(frontmatter);
     }
     if (sheet === 'スケジュール') frontmatter.calendar_mapping = frontmatter.calendar_mapping || { startProp: '予定日時', endProp: '予定日時', titleProp: '予定名', descriptionProp: '備考' };
-    await provider.writeText(note, _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${sheet}\n\n`, note));
+    return _pmCloudFrontmatterText(frontmatter, parsed.body || `# ${sheet}\n\n`, note);
+    });
   }
 
   function _pmCloudMergePropertyTypes(current, expected) {

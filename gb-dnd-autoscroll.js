@@ -67,9 +67,32 @@
   function _applyScroll(container, x, y, measuredRect) {
     if (!container?.isConnected) return false;
     const rect = measuredRect || container.getBoundingClientRect();
-    const dy = _axisDelta(y, rect.top, rect.bottom);
-    const dx = _axisDelta(x, rect.left, rect.right);
-    if (!dy && !dx) return false;
+    let dy = _axisDelta(y, rect.top, rect.bottom);
+    let dx = _axisDelta(x, rect.left, rect.right);
+    if (!dy && !dx) {
+      if (_session) { _session.scrollStreakStart = 0; _session.lastScrollApplyAt = 0; }
+      return false;
+    }
+    let scale = 1;
+    if (_session) {
+      const now = Date.now();
+      const sign = Math.sign(dy) * 4 + Math.sign(dx);
+      if (!_session.scrollStreakStart || _session.scrollSign !== sign || _session.scrollTarget !== container) {
+        _session.scrollStreakStart = now;
+        _session.scrollSign = sign;
+        _session.scrollTarget = container;
+      } else {
+        const heldMs = now - _session.scrollStreakStart;
+        if (heldMs > 800) scale *= Math.min(4, 1 + (heldMs - 800) / 1000);
+      }
+      if (_session.lastScrollApplyAt > 0) {
+        const dt = now - _session.lastScrollApplyAt;
+        if (dt > 18 && dt < 250) scale *= Math.min(3, dt / 16.67);
+      }
+      _session.lastScrollApplyAt = now;
+    }
+    dy *= scale;
+    dx *= scale;
     const style = getComputedStyle(container);
     let moved = false;
     if (dy && _scrollableY(container, style)) {

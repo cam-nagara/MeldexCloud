@@ -1202,6 +1202,16 @@ function renderEntityCell(entityName, propName, ctx, options) {
       span.style.color = 'var(--red)';
       span.textContent = '#ERROR';
       span.title = result.error;
+      // 計算に使うロールアップの参照先を読み込み中だった時は、読めたら1回だけ計算し直す。
+      if (result.pending && typeof _renderDerivedCellContent === 'function') {
+        span.style.color = 'var(--fg2)';
+        span.textContent = '...';
+        const renderToken = ctx?._renderToken || null;
+        result.pending.then(() => {
+          if ((renderToken && ctx?._renderToken !== renderToken) || !td.isConnected || !span.isConnected) return;
+          _renderDerivedCellContent(container, ptc, entityName, propName, entityData, { dbPath, ctx, propTypes, rollupRetried: true });
+        });
+      }
     } else {
       const formulaValue = result.value === '' ? '' : String(result.value);
       let formulaValues = [{ value: formulaValue, status: '採用' }];

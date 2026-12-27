@@ -51,6 +51,9 @@ function _epsInstallDragSuppression() {
   document.__epsDragSuppressInstalled = true;
   document.addEventListener('dragstart', (e) => {
     if (!_epsClosestGrid(e.target)) return;
+    // 画像のサムネイルは文字の選択と関係が無く、ドラッグでほかの場所へ渡す操作を持つので止めない
+    // （値のドラッグを止めた 59c7f84db の後に入ったサムネイルのドラッグを、ここが巻き込んでいた）。
+    if (e.target.closest?.('[data-attachment-path][draggable="true"]')) return;
     if (e.target.closest?.('.cell-value')) {
       e.preventDefault();
       e.stopPropagation();

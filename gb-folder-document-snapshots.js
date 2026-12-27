@@ -753,6 +753,10 @@
   let paused = false; // 試験で通常の見本を確かめる間だけ止める
   function quiet() {
     if (paused || document.visibilityState === 'hidden') return false;
+    if (globalThis._folderBrowseIncomplete || document.querySelector?.('#folder-grid[aria-busy="true"]')) {
+      lastInputAt = Date.now();
+      return false;
+    }
     return Date.now() - lastInputAt >= QUIET_MS;
   }
 

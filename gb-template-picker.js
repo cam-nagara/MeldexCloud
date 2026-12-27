@@ -218,7 +218,15 @@
         status.textContent = String(message || '');
         status.classList.toggle('is-error', !!isError);
       },
-      select(id) { selectedId = String(id || ''); render(); },
+      select(id, { reveal = false } = {}) {
+        selectedId = String(id || '');
+        const item = reveal && items.find(entry => entry.id === selectedId);
+        if (item && !matches(item, query, category, favorites)) {
+          search.value = query = '';
+          category = CATEGORY_ALL;
+        }
+        render();
+      },
       get selected() { return items.find(item => item.id === selectedId) || null; },
       overlay: modal.overlay,
       modal: modal.modal,

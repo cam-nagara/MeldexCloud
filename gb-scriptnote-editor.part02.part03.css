@@ -31,7 +31,7 @@
   box-sizing: border-box; height: var(--ui-toolbar-title-height, 30px); min-height: var(--ui-toolbar-title-height, 30px);
   font-size: var(--ui-font-16); line-height: 30px; font-weight: var(--ui-weight-semibold);
 }
-#se-toolbar .title-input:focus { background: var(--ui-bg-app); border-color: var(--ui-accent); outline: none; border-radius: var(--ui-radius-xs); }
+#se-toolbar .title-input:focus { background: var(--ui-bg-app); border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: -2px; border-radius: var(--ui-radius-xs); }
 
 .sn2-preset-modal {
   min-width: 320px;

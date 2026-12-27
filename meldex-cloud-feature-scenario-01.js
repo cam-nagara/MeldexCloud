@@ -289,6 +289,7 @@ class ScriptNoteEditor {
       if (!current || current.generation !== conflictGeneration) return false;
     }
     const previousDocument = this.doc;
+    const sameRowsetFile = previousDocument && path && path === this._path;
     const previousFilter = JSON.stringify(this._captureScenarioViewFilter?.() ?? null);
     const canKeepReloadBody = !!(previousDocument && path && path === this._path
       && !this._dirty && !this._imeComposing
@@ -316,6 +317,11 @@ class ScriptNoteEditor {
     }
     this._dirty = false;
     this.doc = createScriptNoteDoc(parsed);
+    // 同じファイルの再読み込みでは未登録の組み合わせを維持する。
+    const rowsetSettings = doc => JSON.stringify([doc.layoutMode, doc.editor?.rowsetTemplate, doc.editor?.templateRowset]);
+    if (!sameRowsetFile || rowsetSettings(previousDocument) !== rowsetSettings(this.doc)) {
+      this._restoreTemplateRowset?.(this.doc.editor.templateRowset);
+    }
     // 削除検知用の行ID スナップショット
     this._lastSavedRowIds = createScriptNoteRowIdSet(this.doc);
     // rowsで使用中のタイプをcharactersに自動登録
@@ -382,6 +388,13 @@ class ScriptNoteEditor {
       // 文書の区切りは新しくし、古い確認・ポップアップの変更は無効にする。
       // 表示中の行と書式の参照だけを、内容が同じ新しい文書へ引き継ぐ。
       Object.assign(this.doc, previousDocument);
+      // 同一内容を再利用する場合も、処理途中だったAIルビを新しい文書へ引き継ぐ。
+      if (this._snRubyState?.doc === previousDocument) {
+        this._snRubyState.doc = this.doc;
+        for (const cell of this.host.querySelectorAll('.sn2-text')) {
+          if (cell._snAiRuby && !cell.querySelector('[data-auto-ruby="ai"]')) this._queueAiRuby?.(cell);
+        }
+      }
       if (hasMetadata) this.doc.meldex = metadata; else delete this.doc.meldex;
       this._updateGridCellSelectionUI?.();
       this._updateTextCellSelectionUI?.();
@@ -1257,6 +1270,14 @@ class ScriptNoteEditor {
     if (textEl) {
       const ecText = this._resolveCharaColors(chara, '_text');
       const ts = chara?.textStyle || {};
+      if (!!textEl._snAiRuby !== (ts.aiRuby === true)) {
+        textEl._snAiRuby = ts.aiRuby === true;
+        if (textEl._snAiRuby) this._queueAiRuby?.(textEl);
+        else {
+          textEl._snRubyTicket = null;
+          textEl.querySelectorAll('[data-auto-ruby="ai"]').forEach(span => span.replaceWith(span.textContent));
+        }
+      }
       const roleText = { bgColor: ts.bgColor || ecText.bgColor, textColor: ts.textColor || ecText.textColor, fontWeight: ts.fontWeight || chara?.fontWeight, fontStyle: ts.fontStyle || chara?.fontStyle, fontSize: ts.fontSize || chara?.fontSize, fontFamily: ts.fontFamily || chara?.fontFamily, textStrokeColor: ts.textStrokeColor || chara?.textStrokeColor, textStrokeWidth: ts.textStrokeWidth || chara?.textStrokeWidth, leftAccent: ts.leftAccent, underline: ts.underline, accentColor: ts.accentColor || chara?.accentColor };
       setStyle(textEl, resolve(colStyles._text, roleText), false);
       textEl.style.paddingLeft = '';
@@ -1676,6 +1697,7 @@ class ScriptNoteEditor {
         + (colWidths._text || 300) + customCols.reduce((s, c) => s + (colWidths[c.id] || c.width || 80), 0);
       editor.style.setProperty('--sn2-column-width', estWidth + 'px');
     }
+    this._syncRoleManagementDirection?.(viewMode);
     editor.dataset.border = this.doc.editor?.borderMode || 'all';
     editor.style.setProperty('--sn2-border-color', this.doc.editor?.borderColor || 'var(--border)');
     { const bw = String(this.doc.editor?.borderWidth || '1px');
@@ -2946,6 +2968,9 @@ class ScriptNoteEditor {
         textDiv.appendChild(frag);
       } else {
         textDiv.textContent = _sn2UnescapeScriptNotePlainText(rowText);
+      }
+      if (Array.isArray(row.textStyles) && row.textStyles.length && typeof this._applyInlineTextStyles === 'function') {
+        this._applyInlineTextStyles(textDiv, row.textStyles);
       }
       // 自動リンク（linkDict ルビ含む）→ シナリオ固有ルビの順で適用
       this._applyAutoLinks(textDiv);
@@ -5366,6 +5391,79 @@ class ScriptNoteEditor {
     this._textInputUndoOpen = false;
   }
 
+  _applyInlineTextStyles(textEl, styles) {
+    if (!textEl || !Array.isArray(styles) || !styles.length) return;
+    const allowed = new Set([
+      'color', 'background-color', 'font-weight', 'font-style', 'font-size', 'font-family',
+      '-webkit-text-stroke-color', '-webkit-text-stroke-width', 'paint-order',
+      'text-decoration', 'text-decoration-line', 'text-decoration-color',
+      'border-left', 'border-left-color', 'padding-left',
+    ]);
+    const sanitizeCss = (rawCss) => {
+      const probe = document.createElement('span');
+      for (const decl of String(rawCss || '').split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon <= 0) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        const val = decl.slice(colon + 1).trim();
+        if (allowed.has(prop) && val) probe.style.setProperty(prop, val);
+      }
+      return probe.style.cssText.trim();
+    };
+    const collectLeaves = (root) => {
+      const leaves = [];
+      const visit = (node) => {
+        if (node.nodeType === 3) {
+          if (node.nodeValue) leaves.push({ kind: 'text', node, len: node.nodeValue.length });
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node.tagName === 'BR') {
+          leaves.push({ kind: 'br', node, len: 1 });
+          return;
+        }
+        if (node.dataset?.ruby || node.dataset?.manualLink) {
+          const len = (node.textContent || '').length;
+          if (len > 0) leaves.push({ kind: 'atom', node, len });
+          return;
+        }
+        Array.from(node.childNodes).forEach(visit);
+      };
+      Array.from(root.childNodes).forEach(visit);
+      return leaves;
+    };
+    for (const item of styles) {
+      if (!item || !Number.isInteger(item.start) || !Number.isInteger(item.end) || item.end <= item.start) continue;
+      const css = sanitizeCss(item.style);
+      if (!css) continue;
+      let pos = 0;
+      for (const leaf of collectLeaves(textEl)) {
+        const leafStart = pos;
+        const leafEnd = pos + leaf.len;
+        pos = leafEnd;
+        const ovStart = Math.max(item.start, leafStart);
+        const ovEnd = Math.min(item.end, leafEnd);
+        if (ovEnd <= ovStart || leaf.kind === 'br') continue;
+        if (leaf.kind === 'text') {
+          let target = leaf.node;
+          const relStart = ovStart - leafStart;
+          const relEnd = ovEnd - leafStart;
+          if (relEnd < leaf.len) target.splitText(relEnd);
+          if (relStart > 0) target = target.splitText(relStart);
+          const wrap = document.createElement('span');
+          wrap.style.cssText = css;
+          target.parentNode?.insertBefore(wrap, target);
+          wrap.appendChild(target);
+        } else if (leaf.kind === 'atom') {
+          const wrap = document.createElement('span');
+          wrap.style.cssText = css;
+          leaf.node.parentNode?.insertBefore(wrap, leaf.node);
+          wrap.appendChild(leaf.node);
+        }
+      }
+    }
+  }
+
   _syncRowFromDom(textEl, options = {}) {
     const rowId = textEl.dataset.rowId;
     // 照合用の仮の入れ物から呼ばれる時（行の索引を持たない）は、その場で探す。
@@ -5374,39 +5472,100 @@ class ScriptNoteEditor {
       : this.doc.rows.find(candidate => candidate.id === rowId);
     if (!row) return;
     if (typeof _scriptNotePerfCount === 'function') _scriptNotePerfCount('rowDomSync');
+    const styleProps = [
+      'color', 'background-color', 'font-weight', 'font-style', 'font-size', 'font-family',
+      '-webkit-text-stroke-color', '-webkit-text-stroke-width', 'paint-order',
+      'text-decoration', 'text-decoration-line', 'text-decoration-color',
+      'border-left', 'border-left-color', 'padding-left',
+    ];
+    const extractOwnStyle = (el) => {
+      if (el.nodeType !== 1 || el.tagName !== 'SPAN') return null;
+      if (el.dataset?.autoRuby || el.dataset?.autoLink
+          || el.classList?.contains('sn2-tcy') || el.classList?.contains('sn2-tcy-wide')
+          || el.classList?.contains('auto-link')) return null;
+      if (!el.getAttribute('style')) return null;
+      let map = null;
+      for (const prop of styleProps) {
+        const val = el.style?.getPropertyValue?.(prop)?.trim();
+        if (val) {
+          if (!map) map = {};
+          map[prop] = val;
+        }
+      }
+      return map;
+    };
+    const styleMapToCss = (map) => {
+      if (!map) return '';
+      const keys = Object.keys(map).sort();
+      return keys.length ? keys.map(k => `${k}: ${map[k]};`).join(' ') : '';
+    };
+    const styleRuns = [];
+    let plainOffset = 0;
+    const pushStyleRun = (len, css) => {
+      if (len <= 0) return;
+      if (css) {
+        const prev = styleRuns[styleRuns.length - 1];
+        if (prev && prev.end === plainOffset && prev.style === css) prev.end += len;
+        else styleRuns.push({ start: plainOffset, end: plainOffset + len, style: css });
+      }
+      plainOffset += len;
+    };
     // ルビスパンを {漢字|ルビ} 形式に変換（自動ルビはスキップ）。
     // プレーンテキスト部分は `\` `{` `|` `}` をエスケープして保存する（復元時に逆変換される）。
     let text = '';
-    const walk = (node) => {
-      if (node.nodeType === 3) { text += _sn2EscapeScriptNotePlainText(node.textContent); return; }
+    const walk = (node, inheritedStyle) => {
+      if (node.nodeType === 3) {
+        const raw = node.textContent || '';
+        text += _sn2EscapeScriptNotePlainText(raw);
+        pushStyleRun(raw.length, styleMapToCss(inheritedStyle));
+        return;
+      }
       if (node.nodeType === 1) {
+        const ownStyle = extractOwnStyle(node);
+        const activeStyle = ownStyle ? { ...(inheritedStyle || {}), ...ownStyle } : inheritedStyle;
         if (node.dataset?.manualLink && node.dataset?.path && typeof this._formatManualLinkMarkup === 'function') {
-          text += this._formatManualLinkMarkup(node.textContent, node.dataset.path);
+          const raw = node.textContent || '';
+          text += this._formatManualLinkMarkup(raw, node.dataset.path);
+          pushStyleRun(raw.length, styleMapToCss(activeStyle));
           return;
         }
         // 自動ルビ・自動リンクはテキストのみ出力（マークアップを保存しない）
-        if (node.dataset?.autoRuby || node.dataset?.autoLink) { text += _sn2EscapeScriptNotePlainText(node.textContent); return; }
+        if (node.dataset?.autoRuby || node.dataset?.autoLink) {
+          const raw = node.textContent || '';
+          text += _sn2EscapeScriptNotePlainText(raw);
+          pushStyleRun(raw.length, styleMapToCss(activeStyle));
+          return;
+        }
         if (node.dataset?.ruby) {
-          text += `{${_sn2EscapeRubyText(node.textContent)}|${_sn2EscapeRubyText(node.dataset.ruby)}}`;
+          const raw = node.textContent || '';
+          text += `{${_sn2EscapeRubyText(raw)}|${_sn2EscapeRubyText(node.dataset.ruby)}}`;
+          pushStyleRun(raw.length, styleMapToCss(activeStyle));
           return;
         }
         if (node.tagName === 'BR') {
-          if (!this._isTerminalSentinelBrNode(node, textEl)) text += '\n';
+          if (!this._isTerminalSentinelBrNode(node, textEl)) {
+            text += '\n';
+            plainOffset += 1;
+          }
           return;
         }
-        node.childNodes.forEach(walk);
+        node.childNodes.forEach(child => walk(child, activeStyle));
       }
     };
     // \u4E2D\u8EAB\u3092\u6D88\u3057\u305F\u30BB\u30EB\u306B\u30D6\u30E9\u30A6\u30B6\u304C\u6B8B\u3059 <br> 1\u500B\u3060\u3051\u306E\u6642\u306F\u7A7A\u306E\u30BB\u30EB\u3068\u3057\u3066\u6271\u3046\uFF08\u6539\u884C\u3068\u3057\u3066\u4FDD\u5B58\u3057\u306A\u3044\uFF09\u3002
     const meaningful = Array.from(textEl.childNodes).filter(n => !(n.nodeType === 3 && n.textContent === ''));
     if (!(meaningful.length === 1 && meaningful[0].nodeType === 1 && meaningful[0].tagName === 'BR')) {
-      textEl.childNodes.forEach(walk);
+      textEl.childNodes.forEach(child => walk(child, null));
     }
     text = text.replace(/\u00A0/g, ' ');
-    if (row.text !== text) {
+    const prevStylesJson = Array.isArray(row.textStyles) && row.textStyles.length ? JSON.stringify(row.textStyles) : '';
+    const nextStylesJson = styleRuns.length ? JSON.stringify(styleRuns) : '';
+    if (row.text !== text || prevStylesJson !== nextStylesJson) {
       const wasEmpty = !row.text;
       const nowEmpty = !text;
       row.text = text;
+      if (styleRuns.length) row.textStyles = styleRuns;
+      else delete row.textStyles;
       if (wasEmpty !== nowEmpty) this._calcCache = null;
       if (!options.skipDirty) this._markDirty(options.skipUndo ? { skipUndo: true } : {});
     }
@@ -5445,7 +5604,7 @@ class ScriptNoteEditor {
       childList: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ['data-ruby', 'data-path', 'data-manual-link', 'data-auto-ruby', 'data-auto-link', 'data-row-id'],
+      attributeFilter: ['style', 'data-ruby', 'data-path', 'data-manual-link', 'data-auto-ruby', 'data-auto-link', 'data-row-id'],
     });
     this._textDomObserverHost = host;
   }
@@ -5737,6 +5896,7 @@ class ScriptNoteEditor {
       span.replaceWith(document.createTextNode(span.textContent));
     });
     textEl.normalize();
+    if (textEl._snAiRuby) this._queueAiRuby?.(textEl);
     if (!rules || !rules.length) return;
     if (!this._displayLayerState().autoRuby) return;
     // 既にルビが付いているテキストを避けるため、テキストノードのみを対象にする
@@ -5997,7 +6157,7 @@ class ScriptNoteEditor {
     if (!text) return false;
     this._pushUndo('ルビ追加');
     let rubyNode = this._selectedRubySpan(range, textEl);
-    if (rubyNode) {
+    if (rubyNode && !rubyNode.dataset.autoRuby && !rubyNode.dataset.autoLink) {
       rubyNode.dataset.ruby = ruby;
     } else {
       // 選択範囲を削除してルビスパンを挿入（インラインstyleはCSSに任せる）
@@ -6006,6 +6166,13 @@ class ScriptNoteEditor {
       rubyNode.dataset.ruby = ruby;
       rubyNode.textContent = text;
       range.insertNode(rubyNode);
+      // 自動装飾の中に手入力を残すと、本文同期時に自動装飾ごと読みが消える。
+      // 一部分だけを選択した場合にも、前後の文字と新しい手動ルビを残す。
+      let wrapper = rubyNode.parentElement?.closest('[data-auto-ruby], [data-auto-link]');
+      while (wrapper && textEl.contains(wrapper)) {
+        wrapper.replaceWith(...wrapper.childNodes);
+        wrapper = rubyNode.parentElement?.closest('[data-auto-ruby], [data-auto-link]');
+      }
     }
     // insertNodeが作る空テキストノードを除去して改行を防止
     textEl.normalize();
@@ -6417,7 +6584,7 @@ function _sn2FindRestoreTarget(editor, focusState) {
 // 変わった行が残っていればその行、消えた行なら復元後の同じ位置（無ければ直前）の行を返す。
 function _sn2ChangedRowFocus(beforeRows, afterRows) {
   const key = row => {
-    try { return JSON.stringify([row?.id, row?.text, row?.role, row?.character, row?.status, row?.typeRef, row?.characterRef, row?.columns]); }
+    try { return JSON.stringify([row?.id, row?.text, row?.role, row?.character, row?.status, row?.typeRef, row?.characterRef, row?.columns, row?.textStyles]); }
     catch { return String(row?.id || ''); }
   };
   const before = Array.isArray(beforeRows) ? beforeRows : [];
@@ -6564,15 +6731,18 @@ function _sn2RowsOnlyRestoreData(editor, target, current) {
   return { rows };
 }
 
-function _sn2RecordHistoryTransition(editor, label) {
+function _sn2RecordHistoryTransition(editor, label, rowsetChange) {
   editor._syncAllFromDom();
   const snap = _sn2TakeHistorySnapshot(editor);
-  if (_sn2SameHistorySnapshot(editor._lastPushedSnap, snap)) return;
+  if (!rowsetChange && _sn2SameHistorySnapshot(editor._lastPushedSnap, snap)) return;
   const previous = editor._lastPushedSnap;
   editor._lastPushedSnap = snap;
   const scope = editor._historyScope();
   if (previous && typeof historyPush === 'function') {
-    historyPush(label, () => editor._applySnapshot(previous), () => editor._applySnapshot(snap), scope);
+    // 行セットの編集中の値は文書に未保存でも、テンプレート適用と一緒に戻す。
+    historyPush(label,
+      () => editor._applySnapshot(previous, rowsetChange?.before, rowsetChange?.selected),
+      () => editor._applySnapshot(snap, rowsetChange?.after), scope);
   }
 }
 
@@ -6597,7 +6767,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     return 'scriptnote:' + this._historyScopeId;
   },
 
-  _pushUndo(label = '') {
+  _pushUndo(label = '', rowsetChange) {
     if (this._pushUndoSuppressed) return;
     if (this._undoTimer) {
       clearTimeout(this._undoTimer);
@@ -6612,7 +6782,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     queueMicrotask(() => {
       if (this.doc !== document || this._historyScopeId !== scopeId
           || this._pushUndoSuppressed || this._readOnly || this._imeComposing) return;
-      try { _sn2RecordHistoryTransition(this, label); }
+      try { _sn2RecordHistoryTransition(this, label, rowsetChange); }
       catch (error) { if (typeof showStatus === 'function') showStatus('履歴の記録に失敗しました: ' + (error?.message || error), true); }
     });
   },
@@ -6632,8 +6802,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (typeof historyRedo === 'function') return historyRedo(scope);
   },
 
-  _applySnapshot(snap) {
+  _applySnapshot(snap, rowset, selectedPreset) {
     if (!this.doc || !this.host || this._readOnly || this._imeComposing) return false;
+    if (rowset) this._restoreTemplateRowset(rowset, selectedPreset);
     const focusState = _sn2CaptureSnapshotFocus(this);
     const rowsBefore = this.doc.rows;
     this._pushUndoSuppressed = true;
@@ -13431,6 +13602,20 @@ Object.assign(ScriptNoteEditor.prototype, {
     };
   },
 
+  _syncRoleManagementDirection(viewMode) {
+    const last = this._lastRoleManagementRender;
+    if (last?.doc !== this.doc || !last.roleRoot?.isConnected) return;
+    const table = last.roleRoot.querySelector('.sn2-role-manage-table--types');
+    const vertical = viewMode === 'vertical';
+    if (!table || table.hasAttribute('data-vertical') === vertical) return;
+    table.toggleAttribute('data-vertical', vertical);
+    last.roleRoot.querySelector('.sn2-role-manage-separator')?._syncDefaultHeight?.();
+    table.querySelectorAll('.sn2-role-column-resizer').forEach(handle =>
+      handle.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical'));
+    this._applyRoleManagementColumnWidths(table, 'type');
+    table.parentElement.scrollTo(0, 0);
+  },
+
   _fitRoleManagementColumnsAfterRender(root, container) {
     const doc = this.doc, host = this.host, path = this._path;
     const fit = () => {
@@ -13495,7 +13680,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     separator.setAttribute('aria-valuemax', '80');
     const storedValue = localStorage.getItem(storageKey);
     const stored = storedValue == null ? Number.NaN : Number(storedValue);
-    let percent = Number.isFinite(stored) ? Math.max(20, Math.min(80, stored)) : 40;
+    // 縦書きは見本の列が上下に並ぶ。手動で高さを指定したときは両方向でその値を優先する。
+    const defaultHeight = () => typeSection.querySelector('table[data-vertical]') ? 60 : 40;
+    let percent = Number.isFinite(stored) ? Math.max(20, Math.min(80, stored)) : defaultHeight();
+    separator._syncDefaultHeight = () => {
+      if (localStorage.getItem(storageKey) == null) apply(defaultHeight(), false);
+    };
     const apply = (next, persist = true) => {
       percent = Math.max(20, Math.min(80, Math.round(next)));
       // 表は行数に合わせた高さで描き、ボタン群とキャラ表をその直下へ続ける。
@@ -13853,19 +14043,24 @@ Object.assign(ScriptNoteEditor.prototype, {
         }
       }
       if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-      if (isText && !current.readOnly && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      const vertical = table.hasAttribute('data-vertical');
+      const back = vertical ? 'ArrowUp' : 'ArrowLeft';
+      const forward = vertical ? 'ArrowDown' : 'ArrowRight';
+      if (isText && !current.readOnly && (event.key === back || event.key === forward)) {
         const start = current.selectionStart ?? 0;
         const end = current.selectionEnd ?? start;
         if (start !== end) return;
-        if (event.key === 'ArrowLeft' && start > 0) return;
-        if (event.key === 'ArrowRight' && end < current.value.length) return;
+        if (event.key === back && start > 0) return;
+        if (event.key === forward && end < current.value.length) return;
       }
       if (current.matches('select') && current.dataset.roleSelectEditing === 'true'
         && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) return;
       const rowIndex = Number(current.dataset.roleGridRow);
       const columnIndex = Number(current.dataset.roleGridColumn);
-      const rowDelta = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-      const columnDelta = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+      const rowDelta = vertical
+        ? (event.key === 'ArrowRight' ? -1 : event.key === 'ArrowLeft' ? 1 : 0)
+        : (event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0);
+      const columnDelta = event.key === back ? -1 : event.key === forward ? 1 : 0;
       const targetRow = rowIndex + rowDelta;
       const targetColumn = columnIndex + columnDelta;
       let next = table.querySelector(`[data-role-grid-row="${targetRow}"][data-role-grid-column="${targetColumn}"]`);
@@ -14007,6 +14202,13 @@ Object.assign(ScriptNoteEditor.prototype, {
     const unset = isType ? 0 : items.filter(item => !item.typeId).length;
     count.textContent = isType ? `${items.length}件` : `${items.length}件・未設定${unset}件`;
     title.appendChild(count);
+    const shortcut = document.createElement('span');
+    shortcut.className = 'sn2-role-manage-shortcut';
+    const registry = window.MeldexShortcutRegistry;
+    const key = registry?.keyFor?.(isType ? 'scenario.selectType' : 'scenario.tab');
+    const display = key === undefined ? (isType ? 'Ctrl＋Tab' : 'Tab') : registry.formatKey(key).replaceAll('+', '＋');
+    shortcut.textContent = display ? display + 'で選択' : '';
+    title.appendChild(shortcut);
     header.appendChild(title);
     if (!isType) {
       // 表全体への入口は、表のタイトル行の右端に置く（フッターは置かない。UI共通ルール §6）。
@@ -14026,6 +14228,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const table = document.createElement('table');
     table.className = `sn2-role-manage-table sn2-role-manage-table--${isType ? 'types' : 'characters'}`;
     table.dataset.roleManagementKind = kind;
+    table.toggleAttribute('data-vertical', isType && this.doc.editor?.viewMode === 'vertical');
     const tableColumns = isType ? this._roleManagementTableColumns() : [];
     const customColumnCount = tableColumns.filter(column => !column.id.startsWith('_')).length;
     table.style.setProperty('--sn2-role-custom-cols', String(customColumnCount));
@@ -14046,7 +14249,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         const key = `preview-${column.id}`;
         if (column.id === '_role') addColumn(key, 86);
         else if (column.id === '_text') addColumn(key, 0);
-        else addColumn(key, 50);
+        else addColumn(key, 62);
       });
       addColumn('settings', 60);
     } else {
@@ -14357,7 +14560,9 @@ Object.assign(ScriptNoteEditor.prototype, {
     const FLEX_MIN_WIDTH = 48;
     const MIN_WIDTH = 28;
     const saved = this._roleManagementColumnWidthStore();
-    const available = Math.floor(Number.isFinite(availableWidth) ? availableWidth : (table.parentElement?.clientWidth || 0));
+    const vertical = table.hasAttribute('data-vertical');
+    // 縦書き時の列幅は上下方向。見本の高さを表自身の高さから再計算しない。
+    const available = vertical ? 0 : Math.floor(Number.isFinite(availableWidth) ? availableWidth : (table.parentElement?.clientWidth || 0));
     if (table.isConnected) table._sn2MeasuredWidth = available;
     const cols = [...table.querySelectorAll(':scope > colgroup > col[data-role-col-key]')];
     const pinned = pinnedKey || table.dataset.rolePinnedKey || '';
@@ -14367,7 +14572,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const key = col.dataset.roleColKey;
       const fallback = Number(col.dataset.roleColDefault) || 0;
       if (!fallback) {
-        col.style.width = '';
+        col.style.inlineSize = '';
         hasFlexible = true;
         return;
       }
@@ -14394,11 +14599,11 @@ Object.assign(ScriptNoteEditor.prototype, {
     let fixedSum = 0;
     fixed.forEach(entry => {
       const width = Math.max(MIN_WIDTH, Math.floor(entry.width));
-      entry.col.style.width = `${width}px`;
+      entry.col.style.inlineSize = `${width}px`;
       fixedSum += width;
     });
-    table.style.width = '100%';
-    table.style.minWidth = `${fixedSum + reserve}px`;
+    table.style.inlineSize = vertical ? `${fixedSum + 100}px` : '100%';
+    table.style.minInlineSize = `${fixedSum + reserve}px`;
   },
 
   // 表示領域（パネル幅）が変わったら列幅を収め直す。
@@ -14434,7 +14639,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       resizer.dataset.roleResizeKey = targetKey;
       resizer.tabIndex = -1;
       resizer.setAttribute('role', 'separator');
-      resizer.setAttribute('aria-orientation', 'vertical');
+      resizer.setAttribute('aria-orientation', table.hasAttribute('data-vertical') ? 'horizontal' : 'vertical');
       resizer.setAttribute('aria-label', `${resize.label || '列'}の幅を調整`);
       resizer.title = 'ドラッグで列幅を変更／ダブルクリックで元の幅に戻す／右クリックで数値指定';
       // 見出しのクリック（書式の一括設定）へ伝わらないようにする。
@@ -14451,13 +14656,15 @@ Object.assign(ScriptNoteEditor.prototype, {
         event.preventDefault();
         event.stopPropagation();
         try { resizer.setPointerCapture?.(event.pointerId); } catch (_) { /* 合成イベントでは捕捉できない */ }
-        const startX = event.clientX;
+        const vertical = table.hasAttribute('data-vertical');
+        const axis = vertical ? 'clientY' : 'clientX';
+        const start = event[axis];
         const zoom = table.currentCSSZoom || 1;
-        const startWidth = headerFor(targetKey).offsetWidth;
+        const startWidth = headerFor(targetKey)[vertical ? 'offsetHeight' : 'offsetWidth'];
         let width = startWidth;
         resizer.classList.add('is-resizing');
         const move = pointerEvent => {
-          width = clamp(startWidth + sign * (pointerEvent.clientX - startX) / zoom);
+          width = clamp(startWidth + sign * (pointerEvent[axis] - start) / zoom);
           this._applyRoleManagementColumnWidths(table, kind, { [targetKey]: width }, targetKey);
         };
         const finish = commit => {
@@ -14512,7 +14719,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const stored = Number(this._roleManagementColumnWidthStore()[`${kind}:${key}`]);
     const current = Number.isFinite(stored) && stored > 0
       ? stored
-      : Math.round(header?.getBoundingClientRect?.().width || 0);
+      : Math.round(header?.getBoundingClientRect?.()[table.hasAttribute('data-vertical') ? 'height' : 'width'] || 0);
     return this._showScriptNoteColumnWidthModal({
       targetLabel: label,
       current,
@@ -15313,7 +15520,9 @@ Object.assign(ScriptNoteEditor.prototype, {
         });
         const targetId = targetRow.dataset.roleId || item.id;
         const rect = targetRow.getBoundingClientRect();
-        const dropAfter = pointerEvent.clientY >= rect.top + rect.height / 2;
+        const dropAfter = row.closest('table').hasAttribute('data-vertical')
+          ? pointerEvent.clientX <= rect.left + rect.width / 2
+          : pointerEvent.clientY >= rect.top + rect.height / 2;
         targetRow.classList.add(dropAfter ? 'sn2-drop-below' : 'sn2-drop-above');
         destination = dropAfter ? { afterId: targetId } : { beforeId: targetId };
       };
@@ -17161,7 +17370,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     ];
     const handleChange = (prop, value) => {
         liveValues[prop] = value;
-        this._pushUndo(UNDO_LABELS[prop] || 'タイプ書式変更');
+        this._pushUndo(prop === 'aiRuby' ? 'AIルビ切替' : UNDO_LABELS[prop] || 'タイプ書式変更');
         style = this._getColStyle(chara, colId);
         if (isTypeOverride) {
           if (prop === 'leftAccent' || prop === 'underline') style[prop] = !!value;
@@ -17243,6 +17452,21 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
       this._showCellStylePopup(anchorEl, chara, colId, panelContainer, options);
     };
+    let aiRubyControl = null;
+    if (isTextCol && !isTypeOverride && this._canUseLocalAiRuby?.()) {
+      aiRubyControl = document.createElement('label');
+      aiRubyControl.className = 'gb-fmt-popup-group';
+      aiRubyControl.title = 'このPCのローカルLLMで読みを補います。手入力・シートのルビを優先します';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.dataset.e2eId = 'scriptnote-type-text-ai-ruby';
+      input.checked = style.aiRuby === true;
+      input.addEventListener('change', () => {
+        if (input.checked && this._snRubyState) this._snRubyState.failedUntil = 0;
+        handleChange('aiRuby', input.checked);
+      });
+      aiRubyControl.append(input, 'AIルビ');
+    }
     const cellStylePopup = openFormatPopup(anchorEl, {
       deferFontCatalog: true,
       values,
@@ -17252,6 +17476,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       positionAnchor: this._detailMultiSelectionPositionAnchor(anchorEl, panelContainer),
       extraRow2: options.includeCountConfig === false ? [] : this._buildCountConfigFormatControls(colId, panelContainer),
       extraRow4: [
+        aiRubyControl,
         ...this._buildStyleCopyPasteControls(() => liveValues, applyCopiedStyle, STYLE_COPY_PROPS),
         this._styleDefaultButton('type', colId, () => Object.fromEntries(
           STYLE_COPY_PROPS.map(key => [key, liveValues[key]]))),
@@ -17259,12 +17484,12 @@ Object.assign(ScriptNoteEditor.prototype, {
       onChange: handleChange,
       onReset: () => {
         this._pushUndo('書式リセット');
-        ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow'].forEach((p) => delete style[p]);
+        ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow','aiRuby'].forEach((p) => delete style[p]);
         if (chara?.typeId && Array.isArray(this.doc?.scenarioTypes)) {
           const linkedType = this.doc.scenarioTypes.find(t => t.id === chara.typeId);
           if (linkedType) {
             const typeStyle = this._getColStyle(linkedType, colId);
-            ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow'].forEach((p) => delete typeStyle[p]);
+            ['bgColor','textColor','fontWeight','fontStyle','fontSize','fontFamily','textStrokeColor','textStrokeWidth','leftAccent','underline','accentColor','textBefore','textAfter','textAlign','textValign','textOverflow','aiRuby'].forEach((p) => delete typeStyle[p]);
           }
         }
         if (needsLegacySync) {
@@ -19095,7 +19320,142 @@ function _snRubyConfirmDelete(message) {
   return Promise.resolve(false);
 }
 
+// 手入力・シート・登録ルールを描画した後、まだ読みのない文字だけを装飾する。
+const SN2_AI_RUBY_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+function _snAiRubySettings() {
+  const {base_url, model} = typeof chatLocalLlmSettings === 'function' ? chatLocalLlmSettings() : {
+    base_url: localStorage.getItem('chat-local-llm-base-url') || 'http://127.0.0.1:11434/v1',
+    model: localStorage.getItem('chat-model:local_llm') || localStorage.getItem('chat-local-llm-model'),
+  };
+  if (!model || /cloud|:\/\//i.test(model) || !SN2_AI_RUBY_HOSTS.includes(new URL(base_url).hostname)) return null;
+  return {base_url, model};
+}
+
+function _snAiRubyNodes(cell) {
+  const nodes = [];
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (/[一-鿿㐀-䶿]/u.test(node.data) && !node.parentElement.closest('[data-ruby], [data-auto-ruby]')) nodes.push(node);
+  }
+  return nodes;
+}
+
+function _snPaintAiRuby(cell, readings) {
+  const words = readings.filter(pair => /^[一-鿿㐀-䶿々〆ヶ]{1,32}$/u.test(pair?.text)
+    && /^[ぁ-ゖァ-ヺー]{1,64}$/u.test(pair?.ruby)).sort((a,b) => b.text.length - a.text.length);
+  if (!words.length) return;
+  const pattern = new RegExp(words.map(pair => pair.text).join('|'), 'gu');
+  const lookup = new Map(words.map(pair => [pair.text, pair.ruby]));
+  for (const node of _snAiRubyNodes(cell)) {
+    const fragment = document.createDocumentFragment();
+    let offset = 0;
+    for (const match of node.data.matchAll(pattern)) {
+      const span = document.createElement('span');
+      span.dataset.autoRuby = 'ai';
+      span.dataset.ruby = lookup.get(match[0]);
+      span.textContent = match[0];
+      fragment.append(node.data.slice(offset, match.index), span);
+      offset = match.index + match[0].length;
+    }
+    if (offset) {
+      fragment.append(node.data.slice(offset));
+      node.replaceWith(fragment);
+    }
+  }
+}
+
 Object.assign(ScriptNoteEditor.prototype, {
+
+  // Cloudで本体の原稿を開いた時も設定を保持し、生成や接続エラー表示は行わない。
+  _canUseLocalAiRuby() {
+    return SN2_AI_RUBY_HOSTS.includes(location.hostname) && typeof API_BASE === 'string'
+      && new URL(API_BASE, location.href).origin === location.origin
+      && typeof apiPost === 'function' && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
+  },
+
+  _queueAiRuby(cell) {
+    const ticket = {};
+    cell._snRubyTicket = ticket;
+    if (!cell._snAiRuby || !this._canUseLocalAiRuby()) return;
+    const state = this._snRubyState ||= { pending: new Map(), cache: new Map() };
+    if (state.doc !== this.doc) {
+      state.doc = this.doc;
+      state.pending.clear();
+      state.cache.clear();
+      state.failedUntil = 0;
+    }
+    state.pending.set(cell, ticket);
+    if (!state.timer && !state.running) {
+      state.timer = setTimeout(() => this._drainAiRuby(state), 200);
+    }
+  },
+
+  async _drainAiRuby(state) {
+    state.timer = null;
+    state.running = true;
+    try {
+      while (state.pending.size) {
+        const [cell, ticket] = state.pending.entries().next().value;
+        state.pending.delete(cell);
+        const doc = this.doc;
+        const current = () => cell.isConnected && this.host?.contains(cell) && this.doc === doc
+          && cell._snAiRuby && cell._snRubyTicket === ticket;
+        const editing = () => {
+          if (!cell.contains(document.activeElement)) return false;
+          if (!cell._snRubyAwaitBlur) {
+            cell._snRubyAwaitBlur = true;
+            cell.addEventListener('focusout', () => {
+              cell._snRubyAwaitBlur = false;
+              if (cell.isConnected && cell._snAiRuby) this._queueAiRuby(cell);
+            }, {once: true});
+          }
+          return true;
+        };
+        if (!current() || editing() || !this._canUseLocalAiRuby() || !_snAiRubyNodes(cell).length) continue;
+        if (state.failedUntil > Date.now()) continue;
+        const text = cell.textContent;
+        try {
+          const settings = _snAiRubySettings();
+          if (!settings) throw new Error('local');
+          const results = [];
+          // 長文でもリクエストを直列化し、同じ設定・本文の再描画では再生成しない。
+          for (const chunk of text.match(/[\s\S]{1,1200}/gu) || []) {
+            if (!current() || cell.textContent !== text || editing()) break;
+            if (!/[一-鿿㐀-䶿]/u.test(chunk)) continue;
+            const key = JSON.stringify([settings, chunk]);
+            let pairs = state.cache.get(key);
+            if (!pairs) {
+              const wait = (state.nextRequest || 0) - Date.now();
+              if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+              if (!current() || cell.textContent !== text || editing() || !this._canUseLocalAiRuby()
+                  || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings())) break;
+              const response = await apiPost('/chat/local-llm/ruby', {...settings, text: chunk},
+                {silentError: true, timeoutMs: 50000, redirect: 'error'});
+              state.nextRequest = Date.now() + 1050;
+              if (!Array.isArray(response?.readings)) throw new Error('invalid');
+              pairs = response.readings;
+              if (this.doc !== doc) break;
+              if (state.cache.size >= 256) state.cache.delete(state.cache.keys().next().value);
+              state.cache.set(key, pairs);
+            }
+            results.push(...pairs);
+          }
+          if (!current() || cell.textContent !== text || editing()
+              || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings())) continue;
+          _snPaintAiRuby(cell, results);
+          this._adjustRubySpacing?.();
+        } catch {
+          if (!current()) continue;
+          state.failedUntil = Date.now() + 30000;
+          if (typeof showStatus === 'function') showStatus('AIルビを取得できません。このPCのローカルLLM設定を確認し、AIルビを入れ直してください', true);
+        }
+      }
+    } finally {
+      state.running = false;
+    }
+  },
 
   _refreshAutoRubyDisplay() {
     this.host?.querySelectorAll('.sn2-text, .sn2-custom-text').forEach((textEl) => {
@@ -19520,27 +19880,27 @@ function _snRowsetConfirmDelete(message) {
   return Promise.resolve(false);
 }
 
-function _snRowsetCaptureStorageHistory() {
+function _snRowsetCaptureStorageHistory(key) {
   if (typeof captureLocalStorageSettings !== 'function') return null;
   if (typeof isLocalStorageSettingsHistorySuppressed === 'function'
     && isLocalStorageSettingsHistorySuppressed()) return null;
-  return captureLocalStorageSettings([SN2_ROWSET_PRESETS_STORAGE_KEY]);
+  return captureLocalStorageSettings([key]);
 }
 
-function _snRowsetRefreshAfterHistory() {
+function _snRowsetRefreshAfterHistory(key) {
   if (typeof forEachComponent !== 'function') return;
   forEachComponent(component => {
-    if (!component?._editor || component._editor._detailActiveTab !== 'rowset') return;
+    if (component?._editor?._detailActiveTab !== 'rowset' || component._editor._rowsetStorageKey() !== key) return;
     if (typeof component._syncDetailPanel === 'function') component._syncDetailPanel();
   });
 }
 
-function _snRowsetPushStorageHistory(label, beforeSnapshot, detail) {
+function _snRowsetPushStorageHistory(key, label, beforeSnapshot, detail) {
   if (!beforeSnapshot || typeof historyPush !== 'function'
     || typeof captureLocalStorageSettings !== 'function'
     || typeof restoreLocalStorageSettings !== 'function'
     || typeof _normalizeLocalStorageSettingsSnapshots !== 'function') return false;
-  const afterSnapshot = captureLocalStorageSettings([SN2_ROWSET_PRESETS_STORAGE_KEY]);
+  const afterSnapshot = captureLocalStorageSettings([key]);
   const snapshots = _normalizeLocalStorageSettingsSnapshots(beforeSnapshot, afterSnapshot);
   let beforeKey = '';
   let afterKey = '';
@@ -19551,8 +19911,8 @@ function _snRowsetPushStorageHistory(label, beforeSnapshot, detail) {
   if (beforeKey && beforeKey === afterKey) return false;
   historyPush(
     label || 'シナリオ: 行セットプリセット変更',
-    () => restoreLocalStorageSettings(snapshots.before, _snRowsetRefreshAfterHistory),
-    () => restoreLocalStorageSettings(snapshots.after, _snRowsetRefreshAfterHistory),
+    () => restoreLocalStorageSettings(snapshots.before, () => _snRowsetRefreshAfterHistory(key)),
+    () => restoreLocalStorageSettings(snapshots.after, () => _snRowsetRefreshAfterHistory(key)),
     SN2_ROWSET_STORAGE_HISTORY_SCOPE,
     detail || '行セットプリセット'
   );
@@ -19561,26 +19921,49 @@ function _snRowsetPushStorageHistory(label, beforeSnapshot, detail) {
 
 Object.assign(ScriptNoteEditor.prototype, {
 
-  _readRowsetPresets() {
+  // 名前を再利用しても、削除前のテンプレートの保存先と混ざらないよう作成日時で区別する。
+  _rowsetStorageKey() {
+    const ref = this.doc?.editor?.rowsetTemplate;
+    const id = ref?.id || this.doc?.layoutMode || 'manga';
+    return SN2_ROWSET_PRESETS_STORAGE_KEY + ':' + JSON.stringify([id, ref?.createdAt || '']);
+  },
+
+  // プリセット一覧や選択名はテンプレートへ持ち出さない。
+  _captureTemplateRowset() {
+    return {
+      rows: (this._rowsetRows || []).map(entry => ({ role: String(entry.role || '') })),
+      repeat: Math.max(1, Math.min(100, parseInt(this._rowsetRepeat, 10) || 1)),
+    };
+  },
+
+  _restoreTemplateRowset(value, selectedPreset = '') {
+    this._rowsetRows = Array.isArray(value?.rows)
+      ? value.rows.map(entry => ({ role: typeof entry?.role === 'string' ? entry.role : '' })) : [];
+    this._rowsetRepeat = Math.max(1, Math.min(100, parseInt(value?.repeat, 10) || 1));
+    this._rowsetSelectedPreset = selectedPreset;
+  },
+
+  _readRowsetPresets(key = this._rowsetStorageKey()) {
     let raw = null;
     try {
-      raw = localStorage.getItem(SN2_ROWSET_PRESETS_STORAGE_KEY);
+      raw = localStorage.getItem(key);
       const parsed = JSON.parse(raw || '{}');
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
     } catch {}
     // 読めない内容を空として扱うと、次の保存で全プリセットが上書きされて消える。
     // 上書きの前に元の内容を退避しておく（既に退避済みなら上書きしない）。
-    if (typeof _snPreserveUnreadableStorage === 'function') _snPreserveUnreadableStorage(SN2_ROWSET_PRESETS_STORAGE_KEY, raw);
+    if (typeof _snPreserveUnreadableStorage === 'function') _snPreserveUnreadableStorage(key, raw);
     return {};
   },
 
   _writeRowsetPresets(presets, options = {}) {
-    const beforeStorage = options.skipHistory ? null : _snRowsetCaptureStorageHistory();
-    const previousValue = localStorage.getItem(SN2_ROWSET_PRESETS_STORAGE_KEY);
+    const key = this._rowsetStorageKey();
+    const beforeStorage = options.skipHistory ? null : _snRowsetCaptureStorageHistory(key);
+    const previousValue = localStorage.getItem(key);
     try {
-      localStorage.setItem(SN2_ROWSET_PRESETS_STORAGE_KEY, JSON.stringify(presets && typeof presets === 'object' ? presets : {}));
+      localStorage.setItem(key, JSON.stringify(presets && typeof presets === 'object' ? presets : {}));
       if (!options.skipHistory) {
-        _snRowsetPushStorageHistory(
+        _snRowsetPushStorageHistory(key,
           options.label || 'シナリオ: 行セットプリセット変更',
           beforeStorage,
           options.detail || ''
@@ -19588,8 +19971,8 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
     } catch (error) {
       try {
-        if (previousValue === null) localStorage.removeItem(SN2_ROWSET_PRESETS_STORAGE_KEY);
-        else localStorage.setItem(SN2_ROWSET_PRESETS_STORAGE_KEY, previousValue);
+        if (previousValue === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, previousValue);
       } catch {}
       throw error;
     }
@@ -19601,6 +19984,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     const wrap = document.createElement('div');
     wrap.className = 'sn2-rowset-panel';
 
+    const storageKey = this._rowsetStorageKey();
     // 現在の行セット状態（セッション中保持）
     if (!this._rowsetRows) this._rowsetRows = [];
 
@@ -19635,11 +20019,26 @@ Object.assign(ScriptNoteEditor.prototype, {
     }
     presetSel.addEventListener('change', () => {
       const val = presetSel.value;
+      const option = presetSel.selectedOptions?.[0];
+      if (option?.dataset.legacyPicker) {
+        this._refreshRowsetPresetOptions(presetSel, true);
+        presetSel.value = '';
+        return;
+      }
+      if (option?.dataset.legacyName) {
+        const rows = this._readRowsetPresets(SN2_ROWSET_PRESETS_STORAGE_KEY)[option.dataset.legacyName];
+        if (Array.isArray(rows)) {
+          this._restoreTemplateRowset({ rows, repeat: this._rowsetRepeat });
+          this.renderRowsetPanel(container);
+          if (typeof showStatus === 'function') showStatus('旧版の行セットを読み込みました。「保存」でこのテンプレートに登録できます');
+        }
+        return;
+      }
       this._rowsetSelectedPreset = val || '';
       if (!val) return;
       const presets = this._readRowsetPresets();
       const preset = presets[val];
-      if (preset) {
+      if (Array.isArray(preset)) {
         const hadFocus = document.activeElement === presetSel;
         this._rowsetRows = JSON.parse(JSON.stringify(preset));
         this.renderRowsetPanel(container);
@@ -19714,8 +20113,8 @@ Object.assign(ScriptNoteEditor.prototype, {
         modalApi.modal.setAttribute('aria-busy', 'true');
         status.textContent = '';
         try {
-          const presets = this._readRowsetPresets();
-          presets[name] = JSON.parse(JSON.stringify(this._rowsetRows));
+          if (storageKey !== this._rowsetStorageKey()) throw new Error('テンプレートが変更されました');
+          const presets = { ...this._readRowsetPresets(), [name]: this._captureTemplateRowset().rows };
           this._writeRowsetPresets(presets, {
             label: 'シナリオ: 行セットプリセット保存',
             detail: name,
@@ -19763,13 +20162,16 @@ Object.assign(ScriptNoteEditor.prototype, {
     delPresetBtn.setAttribute('aria-label', '選択中のプリセットを削除');
     delPresetBtn.addEventListener('click', async () => {
       const val = presetSel.value;
-      if (!val) return;
+      if (!val || storageKey !== this._rowsetStorageKey()) return;
       try {
         const presets = this._readRowsetPresets();
         if (!presets[val]) return;
         if (!await _snRowsetConfirmDelete(`プリセット「${val}」を削除しますか？`)) return;
-        delete presets[val];
-        this._writeRowsetPresets(presets, {
+        if (storageKey !== this._rowsetStorageKey()) throw new Error('テンプレートが変更されました');
+        const current = this._readRowsetPresets();
+        if (JSON.stringify(current[val]) !== JSON.stringify(presets[val])) throw new Error('行セットが変更されました');
+        delete current[val];
+        this._writeRowsetPresets(current, {
           label: 'シナリオ: 行セットプリセット削除',
           detail: val,
         });
@@ -19994,7 +20396,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (typeof showStatus === 'function') showStatus(`${newRows.length}行を追加しました`);
   },
 
-  _refreshRowsetPresetOptions(sel) {
+  _refreshRowsetPresetOptions(sel, showLegacy = false) {
     const presets = this._readRowsetPresets();
     const prevVal = sel.value;
     while (sel.options.length) sel.remove(0);
@@ -20008,6 +20410,19 @@ Object.assign(ScriptNoteEditor.prototype, {
       opt.textContent = name;
       sel.appendChild(opt);
     });
+    // 以前の共通一覧は明示的に選んだ1件だけ読み込み、元データは変更しない。
+    const legacy = this._readRowsetPresets(SN2_ROWSET_PRESETS_STORAGE_KEY);
+    const names = Object.keys(legacy).filter(name => Array.isArray(legacy[name]));
+    if (names.length) {
+      for (const name of (showLegacy ? names : [''])) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = showLegacy ? '旧版から読み込み：' + name : '旧版の行セットを表示…';
+        if (showLegacy) opt.dataset.legacyName = name;
+        else opt.dataset.legacyPicker = '1';
+        sel.appendChild(opt);
+      }
+    }
     if (prevVal && [...sel.options].some(o => o.value === prevVal)) sel.value = prevVal;
   },
 

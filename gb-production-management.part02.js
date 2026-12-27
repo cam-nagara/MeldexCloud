@@ -285,15 +285,18 @@
       work = { ...work, ...(await _pmCloudReadFrontmatter(provider, work.path)), path: work.path, name: work.name };
     }
     const labels = _pmCloudPropValue(work.frontmatter, '階層ラベル');
-    const parsed = await _pmCloudReadFrontmatter(provider, note);
+    await _pmCloudRewriteDefinition(provider, note, async (parsed) => {
     const fm = { ...(parsed.frontmatter || {}), property_types: { ...(parsed.frontmatter?.property_types || {}) } };
     _pmResolveLevelPropNames(labels).slice(0, 3).forEach(candidates => { fm.property_types[candidates[0]] ||= { type: 'text' }; });
-    await provider.writeText(note, _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`, note));
+    return _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`, note);
+    });
     return { sheet, work };
   }
   async function _pmCloudEnsureProjectlessTaskSheet(provider, internals, journal) {
     const sheet = 'タスクリスト_未分類', dir = internals._joinPath(_pmCloudRoot(internals), sheet), note = internals._joinPath(dir, '_meldex_sheet.json'); await _pmCloudJournalDirectory(journal, dir); await _pmCloudJournalText(journal, note); await _pmCloudEnsureSheet(provider, internals, sheet, 'タスクリスト');
-    const parsed = await _pmCloudReadFrontmatter(provider, note), fm = { ...(parsed.frontmatter || {}), property_types: { ...(parsed.frontmatter?.property_types || {}) } }; _pmResolveLevelPropNames('中分類,小分類,詳細分類').forEach(names => { fm.property_types[names[0]] ||= { type: 'text' }; }); await provider.writeText(note, _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`, note)); return { sheet };
+    await _pmCloudRewriteDefinition(provider, note, async (parsed) => {
+      const fm = { ...(parsed.frontmatter || {}), property_types: { ...(parsed.frontmatter?.property_types || {}) } }; _pmResolveLevelPropNames('中分類,小分類,詳細分類').forEach(names => { fm.property_types[names[0]] ||= { type: 'text' }; }); return _pmCloudFrontmatterText(fm, parsed.body || `# ${sheet}\n\n`, note);
+    }); return { sheet };
   }
 
   async function _pmCloudCreateEntry(provider, internals, body) {

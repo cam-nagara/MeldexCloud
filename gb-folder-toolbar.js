@@ -46,10 +46,16 @@
     ]));
   }
 
+  function hasInFlightDesktopFolderSelfChange() {
+    return (typeof _outlinerPendingRenames !== 'undefined' && _outlinerPendingRenames?.size > 0)
+      || (typeof _folderPendingMovePaths !== 'undefined' && _folderPendingMovePaths?.size > 0);
+  }
+
   async function applyWatchedDesktopFolder(watch, { deny = false, token = '' } = {}) {
     const { grid, path, surface } = watch;
     const isCurrent = () => desktopFolderWatchCurrent(watch);
     if (!isCurrent() || desktopFolderWatches.get(grid) !== watch || grid.getAttribute('aria-busy') === 'true') return;
+    if (!deny && hasInFlightDesktopFolderSelfChange()) return;
     const focused = document.activeElement;
     if (!deny && grid.contains(focused) && (focused.isContentEditable
         || focused.matches('textarea, input:not([type="checkbox"]):not([type="radio"])'))) return;
@@ -99,6 +105,7 @@
     desktopFolderWatchBusy = true;
     const requests = new Map();
     try {
+      if (hasInFlightDesktopFolderSelfChange()) return;
       for (const [grid, watch] of desktopFolderWatches) {
         if (!grid.isConnected || watch.vault !== state.vaultPath) {
           desktopFolderWatches.delete(grid);
@@ -125,9 +132,9 @@
   // アプリ内の変更（移動・削除・コピー等）の要求に、表示中のフォルダと手元の世代を付け、本体が返した変更後の世代を
   // 監視へ渡す。自分の変更による世代の変化では読み直さず、外部の変更は今までどおり拾う（M-029 方針8。
   // 本体側は meldex_folder_watch_self_changes.py）。
-  // 対象は、応答で画面が差分を全部反映できる移動・削除だけ。コピー・新規作成は、作った項目の大きさ・日時を
+  // 対象は、応答で画面が差分を全部反映できる移動・削除・名前変更。コピー・新規作成は、作った項目の大きさ・日時を
   // 監視の読み直しで埋めているので、今までどおり読み直す。
-  const SELF_CHANGE_ROUTES = new Set(['/outliner/move', '/outliner/move-batch', '/outliner/delete', '/outliner/delete-batch']);
+  const SELF_CHANGE_ROUTES = new Set(['/outliner/move', '/outliner/move-batch', '/outliner/delete', '/outliner/delete-batch', '/outliner/rename']);
   global.MeldexFolderWatchSelfChanges = Object.freeze({
     header(route) {
       if (!SELF_CHANGE_ROUTES.has(route)) return '';
@@ -878,6 +885,92 @@
     );
   }
 
+  async function _folderToolbarPasteOsClipboard(destFolder, options = {}, surface = null, folderPath = '') {
+    const data = await apiPost('/os-clipboard/read', {}, { silentError: true, priority: 'high' });
+    if (!data?.items?.length) return false;
+    if (_folderToolbarIsLockedPath(destFolder)) {
+      showStatus('編集ロック中のフォルダには貼り付けできません', true);
+      return true;
+    }
+    const historyLabel = data.cut ? '外部ファイルの移動' : '外部ファイルの貼り付け';
+    const reservation = typeof historyReserve === 'function'
+      ? historyReserve(historyLabel, '', null, { preserveRedoOnCancel: true })
+      : null;
+    let result;
+    try {
+      result = await runBackgroundJob('/os-clipboard/import', { ticket: data.ticket, path: destFolder }, {
+        label: data.cut ? '外部ファイルを移動中' : '外部ファイルを貼り付け中',
+        operationKind: data.cut ? 'external-file-move' : 'external-file-paste',
+        operationDelayMs: 0,
+        showInTray: true,
+      });
+    } catch (error) {
+      reservation?.cancel();
+      throw error;
+    }
+    if (!result?.ok) {
+      reservation?.cancel();
+      throw new Error(result?.error || '貼り付け処理の完了を確認できませんでした');
+    }
+    const vaultNorm = _folderToolbarNormalizePath(typeof state !== 'undefined' ? state.vaultPath : '');
+    const toClientPath = rawPath => {
+      const norm = _folderToolbarNormalizePath(rawPath);
+      if (!norm) return '';
+      if (vaultNorm && norm.toLowerCase().startsWith(vaultNorm.toLowerCase() + '/')) {
+        return norm.slice(vaultNorm.length + 1);
+      }
+      return norm;
+    };
+    const createdPaths = (result.paths || []).map(toClientPath).filter(Boolean);
+    const refreshBoth = async () => {
+      if (typeof options.refresh === 'function') await options.refresh(createdPaths);
+      const refresh = _folderOnSurface(surface, () => _folderToolbarRefresh(createdPaths, {
+        refreshFolder: _folderToolbarCurrentPath() === folderPath,
+        treeFolders: [destFolder],
+      }));
+      if (refresh !== undefined) await refresh;
+      else {
+        if (typeof _folderNotifyFoldersChanged === 'function') _folderNotifyFoldersChanged([destFolder]);
+        await _folderToolbarSyncTree([destFolder]);
+      }
+    };
+    if (typeof result.count === 'number' && createdPaths.length && typeof _pushCreatedOutlinerItemsHistory === 'function') {
+      const createdItems = createdPaths.map((itemPath, index) => ({
+        path: itemPath,
+        kind: data.items[index]?.directory ? 'folder' : 'file',
+      }));
+      const register = () => _pushCreatedOutlinerItemsHistory(createdItems, historyLabel, '', { refresh: refreshBoth });
+      if (reservation) reservation.capture(register); else register();
+    } else if (typeof result.count !== 'number' && Array.isArray(result.moved) && result.moved.length === createdPaths.length
+        && createdPaths.length && typeof historyPush === 'function') {
+      const moves = createdPaths.map((newPath, index) => {
+        const oldPath = toClientPath(result.moved[index]);
+        return { oldPath, oldParent: _folderToolbarParentPath(oldPath), newPath };
+      });
+      const register = () => historyPush(historyLabel,
+        async () => {
+          for (const move of moves) {
+            const back = await apiPost('/outliner/move', { path: move.newPath, dest_folder: move.oldParent });
+            if (back?.new_path) move.oldPath = toClientPath(back.new_path);
+          }
+          await refreshBoth();
+        },
+        async () => {
+          for (const move of moves) {
+            const forward = await apiPost('/outliner/move', { path: move.oldPath, dest_folder: destFolder });
+            if (forward?.new_path) move.newPath = toClientPath(forward.new_path);
+          }
+          await refreshBoth();
+        },
+        '');
+      if (reservation) reservation.capture(register); else register();
+    }
+    reservation?.cancel();
+    await refreshBoth();
+    showStatus(`${createdPaths.length}件を${data.cut ? '移動' : '貼り付け'}しました`);
+    return true;
+  }
+
   async function folderToolbarPasteToFolder(destFolder, options = {}) {
     const grid = typeof _folderGridEl === 'function' ? _folderGridEl() : null;
     const surface = typeof _folderResolveRenderOverride === 'function' ? _folderResolveRenderOverride() : null;
@@ -891,7 +984,10 @@
     if (!destFolder) return;
     if (window.MeldexOsFileIntake?.isSupported?.()) {
       try {
-        if (await window.MeldexOsFileIntake.pasteIntoFolder(destFolder)) return;
+        const handled = typeof _folderToolbarPasteOsClipboard === 'function'
+          ? await _folderToolbarPasteOsClipboard(destFolder, options, surface, folderPath)
+          : await window.MeldexOsFileIntake.pasteIntoFolder(destFolder);
+        if (handled) return;
       } catch (error) { showStatus(error.message || '貼り付けに失敗しました', true); return; }
     }
     if (!clip?.items?.length) { showStatus('コピーしたファイルがありません'); return; }

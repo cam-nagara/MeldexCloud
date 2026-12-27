@@ -404,7 +404,8 @@ function _mdResolvedMediaPath(src) {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|\/|#)/i.test(raw)) return '';
   const base = String(_mdMediaBasePath || '').replace(/\\/g, '/');
   if (!base) return '';
-  const dir = base.replace(/\/[^/]*$/, '');
+  const lastSlash = base.lastIndexOf('/');
+  const dir = lastSlash >= 0 ? base.slice(0, lastSlash) : '';
   let rel = raw.replace(/&amp;/g, '&');
   try { rel = decodeURIComponent(rel); } catch (_) {}
   rel = rel.replace(/\\/g, '/');
@@ -475,10 +476,11 @@ function inlinemd(text) {
     // 拡張alt解析: ![alt|w=300|path=...|id=id:...](src)。未知の項目は読み飛ばす（旧版も同じ）
     const parts = altFull.split('|');
     const alt = parts[0];
-    let w = 0, dataPath = '', mediaType = '', refId = '', imageSize = 0, imageFit = 'fixed';
+    let w = 0, dataPath = '', mediaType = '', refId = '', imageSize = 0, imageFit = 'fixed', mediaAlign = '';
     for (let i = 1; i < parts.length; i++) {
       if (/^size=\d{1,4}$/.test(parts[i])) imageSize = Number(parts[i].slice(5));
       if (parts[i] === 'fit=panel') imageFit = 'panel';
+      if (parts[i] === 'align=left' || parts[i] === 'align=right') mediaAlign = parts[i].slice(6);
       if (parts[i].startsWith('w=')) w = parseInt(parts[i].slice(2));
       if (parts[i].startsWith('path=')) dataPath = parts[i].slice(5);
       if (parts[i].startsWith('type=')) mediaType = parts[i].slice(5).toLowerCase();
@@ -493,22 +495,29 @@ function inlinemd(text) {
       if (!dataPath) dataPath = esc(resolvedPath);
     }
     const wStyle = w ? `width:${w}px;` : 'max-width:100%;';
-    const isManagedMedia = dataPath || src.includes('/file-raw?') || src.includes('/media/file?');
+    const alignCss = mediaAlign === 'left'
+      ? 'margin-inline-start:0;margin-inline-end:auto;'
+      : mediaAlign === 'right'
+        ? 'margin-inline-start:auto;margin-inline-end:0;'
+        : '';
+    const isManagedMedia = dataPath || src.includes('/file-raw?') || src.includes('/media/file?') || !!mediaAlign;
     const refAttr = refId && dataPath ? ` data-ref-id="${refId}"` : '';
     if (isManagedMedia) {
+      const hostAlignAttr = alignCss ? ` style="${alignCss}"` : '';
       // embed-media構造を復元（リサイズハンドル対応）— altFull/srcは既にesc済み
       if (mediaType === 'video') {
-        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="video"><video src="${src}" controls style="${wStyle}"></video></div>`;
+        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="video"${hostAlignAttr}><video src="${src}" controls style="${wStyle}"></video></div>`;
       }
       if (mediaType === 'audio') {
-        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="audio"><audio src="${src}" controls style="${wStyle}"></audio></div>`;
+        return `<div class="embed-media" contenteditable="false" data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="audio"${hostAlignAttr}><audio src="${src}" controls style="${wStyle}"></audio></div>`;
       }
-      const imageSizing = imageSize >= 1 && imageSize <= 4096
-        ? ' data-image-size="' + imageSize + '" data-image-fit="' + imageFit + '" style="--note-image-size:' + imageSize + 'px"'
-        : '';
+      const hasImageSize = imageSize >= 1 && imageSize <= 4096;
+      const combinedHostStyle = (hasImageSize ? `--note-image-size:${imageSize}px;` : '') + alignCss;
+      const imageSizing = (hasImageSize ? ` data-image-size="${imageSize}" data-image-fit="${imageFit}"` : '')
+        + (combinedHostStyle ? ` style="${combinedHostStyle}"` : '');
       const sourceAttr = globalThis.MeldexRuntimeAdapter?.isBrowserDataMode?.()
         && globalThis.MeldexPwaFileUrl?.extractPath?.(src) ? 'data-meldex-image-source' : 'src';
-      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"${imageSizing}><img data-meldex-content-image ${sourceAttr}="${src}" alt="${alt}" style="${imageSizing ? "" : wStyle}"></div>`;
+      return `<div class="embed-media" contenteditable="false" data-meldex-image-host data-path="${dataPath}"${refAttr} data-name="${alt}" data-type="image"${imageSizing}><img data-meldex-content-image ${sourceAttr}="${src}" alt="${alt}" style="${hasImageSize ? "" : wStyle}"></div>`;
     }
     return `<span class="meldex-content-image-host" data-meldex-image-host><img data-meldex-content-image src="${src}" alt="${alt}" style="${wStyle}"></span>`;
   });
@@ -829,6 +838,10 @@ function htmlToMd(html) {
         const dataPath = embedDiv?.dataset?.path || '';
         const mediaType = embedDiv?.dataset?.type || '';
         const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
+        const ms = embedDiv?.style;
+        const mStart = ms?.marginInlineStart || ms?.marginLeft || '';
+        const mEnd = ms?.marginInlineEnd || ms?.marginRight || '';
+        const mediaAlign = (mStart === '0px' || mStart === '0') ? 'left' : ((mEnd === '0px' || mEnd === '0') ? 'right' : '');
         // 幅・パス・番号を保存: ![alt|w=300|path=...|id=id:...](src)。番号はパスの直後に置く
         let extra = '';
         const size = Number(embedDiv?.dataset.imageSize);
@@ -836,6 +849,7 @@ function htmlToMd(html) {
           extra += '|size=' + size;
           if (embedDiv.dataset.imageFit === 'panel') extra += '|fit=panel';
         } else if (w) extra += '|w=' + w;
+        if (mediaAlign) extra += '|align=' + mediaAlign;
         if (dataPath) extra += '|path=' + dataPath;
         if (dataPath && refId) extra += '|id=' + refId;
         if (mediaType && mediaType !== 'image') extra += '|type=' + mediaType;
@@ -851,8 +865,13 @@ function htmlToMd(html) {
         const type = tag === 'VIDEO' ? 'video' : 'audio';
         const alt = (dataName || src.split('/').pop() || type).replace(/\]/g, '\\]');
         const refId = /^id:[A-Za-z0-9_-]+$/.test(embedDiv?.dataset?.refId || '') ? embedDiv.dataset.refId : '';
+        const ms = embedDiv?.style;
+        const mStart = ms?.marginInlineStart || ms?.marginLeft || '';
+        const mEnd = ms?.marginInlineEnd || ms?.marginRight || '';
+        const mediaAlign = (mStart === '0px' || mStart === '0') ? 'left' : ((mEnd === '0px' || mEnd === '0') ? 'right' : '');
         let extra = '|type=' + type;
         if (w) extra += '|w=' + w;
+        if (mediaAlign) extra += '|align=' + mediaAlign;
         if (dataPath) extra += '|path=' + dataPath;
         if (dataPath && refId) extra += '|id=' + refId;
         return `![${alt}${extra}](${src})`;

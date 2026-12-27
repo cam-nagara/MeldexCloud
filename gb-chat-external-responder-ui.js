@@ -433,11 +433,13 @@
     });
   }
 
-  async function saveKeyRecord(workspaceId, record) {
+  async function saveKeyRecord(workspaceId, record, overwrite = false) {
     const db = await openKeyDb();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('keys', 'readwrite');
-      transaction.objectStore('keys').add(record, workspaceId);
+      const store = transaction.objectStore('keys');
+      if (overwrite) store.put(record, workspaceId);
+      else store.add(record, workspaceId);
       transaction.oncomplete = () => { db.close(); resolve(record); };
       transaction.onabort = () => { db.close(); reject(transaction.error); };
     });
@@ -449,26 +451,41 @@
     if (!workspaceId) throw new Error('対象ワークスペースを選択してください');
     const protocol = window.__MeldexWorkspaceCliSigningProtocol;
     if (!protocol) throw new Error('端末署名機能を利用できません');
+    const currentDeviceId = deviceId();
+    const createAndStoreRecord = async (overwrite) => {
+      const pair = await protocol.generateSigningKey();
+      return saveKeyRecord(workspaceId, { ...pair, device_id: currentDeviceId }, overwrite);
+    };
     let record = await keyRecord(workspaceId);
     if (!record) {
-      const pair = await protocol.generateSigningKey();
-      try { record = await saveKeyRecord(workspaceId, { ...pair, device_id: deviceId() }); }
+      try { record = await createAndStoreRecord(false); }
       catch (error) {
         if (error?.name !== 'ConstraintError') throw error;
         record = await keyRecord(workspaceId);
         if (!record) throw error;
       }
+    } else if (record.device_id !== currentDeviceId) {
+      record = await createAndStoreRecord(true);
     }
-    const now = new Date();
-    const payload = {
-      type: 'workspace-cli-enrollment-request', version: 1, workspace_id: workspaceId, kind: 'device',
-      user_id: user, device_id: record.device_id, node_id: '', public_key: record.public_key,
-      key_id: record.key_id, nonce: crypto.randomUUID(), issued_at: now.toISOString(),
-      expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+    const submitForRecord = async (activeRecord) => {
+      const now = new Date();
+      const payload = {
+        type: 'workspace-cli-enrollment-request', version: 1, workspace_id: workspaceId, kind: 'device',
+        user_id: user, device_id: activeRecord.device_id, node_id: '', public_key: activeRecord.public_key,
+        key_id: activeRecord.key_id, nonce: crypto.randomUUID(), issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+      };
+      const signed = await protocol.signEnrollmentRequest(payload, activeRecord);
+      if (workspaceId !== currentWorkspaceId() || user !== currentUser()) throw new Error('ワークスペースまたは利用者が切り替わりました');
+      return apiPost('/workspace-cli/phase4a/enrollments', signed);
     };
-    const signed = await protocol.signEnrollmentRequest(payload, record);
-    if (workspaceId !== currentWorkspaceId() || user !== currentUser()) throw new Error('ワークスペースまたは利用者が切り替わりました');
-    return apiPost('/workspace-cli/phase4a/enrollments', signed);
+    try {
+      return await submitForRecord(record);
+    } catch (error) {
+      if (!/失効済み/.test(text(error?.message || error))) throw error;
+      record = await createAndStoreRecord(true);
+      return submitForRecord(record);
+    }
   }
 
   async function sendSignedRequest() {
@@ -625,7 +642,12 @@
     notice.append(checkbox, document.createTextNode(' OS通知を許可する（ブラウザー許可後のみ）')); section.append(notice);
     checkbox.addEventListener('change', async () => {
       if (checkbox.checked && typeof Notification !== 'undefined' && Notification.permission !== 'granted') checkbox.checked = (await Notification.requestPermission()) === 'granted';
-      localStorage.setItem(OS_NOTICE_KEY, checkbox.checked ? '1' : '0');
+      try {
+        localStorage.setItem(OS_NOTICE_KEY, checkbox.checked ? '1' : '0');
+      } catch (error) {
+        try { checkbox.checked = localStorage.getItem(OS_NOTICE_KEY) === '1'; } catch { checkbox.checked = false; }
+        showStatus('OS通知設定を保存できませんでした: ' + text(error.message || error), true);
+      }
     });
     (model.pending_enrollments || []).forEach(item => {
       const row = element('div', 'external-responder-setting-row');
@@ -641,6 +663,12 @@
     });
   }
 
+  async function refreshSecuritySettingsSection(target) {
+    const container = target?.closest?.('#settings-workspace-cli-relay-container');
+    target?.closest?.('.external-responder-security-settings')?.remove();
+    if (container && container.isConnected) await renderSecuritySettings(container);
+  }
+
   async function handleClick(event) {
     const target = event.target?.closest?.('button, [data-external-responder-details]'); if (!target) return;
     if (target.dataset.externalResponderSend !== undefined) { await sendExternalResponderSignedRequest(event); return; }
@@ -649,13 +677,13 @@
       event.preventDefault();
       if (target.disabled || (target.dataset.workspaceId && target.dataset.workspaceId !== currentWorkspaceId())) return;
       target.disabled = true;
-      try { await enrollThisDevice(); showStatus('端末登録を申請しました。所有者の承認後に利用できます'); }
+      try { await enrollThisDevice(); showStatus('端末登録を申請しました。所有者の承認後に利用できます'); await refreshSecuritySettingsSection(target); }
       catch (error) { showStatus('端末登録に失敗しました: ' + text(error.message || error), true); }
       finally { target.disabled = false; }
       return;
     }
-    if (target.dataset.approveEnrollment) { event.preventDefault(); try { await requestOwnerAction(target.dataset.approvalAction, target.dataset.approveEnrollment, '/workspace-cli/phase4a/enrollments/approve', { enrollment_id: target.dataset.approveEnrollment }); showStatus('端末を承認しました'); target.closest('.external-responder-security-settings')?.remove(); } catch (error) { showStatus('承認に失敗しました: ' + text(error.message || error), true); } return; }
-    if (target.dataset.revokeKey) { event.preventDefault(); try { await requestOwnerAction('revoke-key', target.dataset.revokeKey, '/workspace-cli/phase4a/enrollments/revoke', { key_id: target.dataset.revokeKey }); showStatus('端末の許可を失効しました'); target.closest('.external-responder-security-settings')?.remove(); } catch (error) { showStatus('失効に失敗しました: ' + text(error.message || error), true); } return; }
+    if (target.dataset.approveEnrollment) { event.preventDefault(); try { await requestOwnerAction(target.dataset.approvalAction, target.dataset.approveEnrollment, '/workspace-cli/phase4a/enrollments/approve', { enrollment_id: target.dataset.approveEnrollment }); showStatus('端末を承認しました'); await refreshSecuritySettingsSection(target); } catch (error) { showStatus('承認に失敗しました: ' + text(error.message || error), true); } return; }
+    if (target.dataset.revokeKey) { event.preventDefault(); try { await requestOwnerAction('revoke-key', target.dataset.revokeKey, '/workspace-cli/phase4a/enrollments/revoke', { key_id: target.dataset.revokeKey }); showStatus('端末の許可を失効しました'); await refreshSecuritySettingsSection(target); } catch (error) { showStatus('失効に失敗しました: ' + text(error.message || error), true); } return; }
     const card = target.closest('.external-responder-request-card'); if (!card) return;
     const item = loadAttempts().find(value => value.request_id === card.dataset.requestId && value.attempt_id === card.dataset.attemptId); if (!item) return;
     if (target.dataset.requestCancel !== undefined) { event.preventDefault(); try { const result = await sendSignedControl(item, 'cancel'); upsertAttempt({ ...item, status: result.control_status === 'cancel_requested' ? 'cancel_pending' : (result.state || 'queued') }); } catch (error) { showStatus('取消に失敗しました: ' + text(error.message || error), true); } }
@@ -678,7 +706,9 @@
     });
     const observer = new MutationObserver((records) => {
       const added = records.flatMap(record => [...record.addedNodes]).filter(node => node.nodeType === 1);
-      if (!added.some(node => node.matches?.('#chat-llm-panel,#chat-team-panel,#settings-workspace-cli-relay-container')
+      const relayReplaced = records.some(record => record.target?.id === 'settings-workspace-cli-relay-container'
+        && ![...record.addedNodes].some(node => node.nodeType === 1 && node.matches?.('[data-external-responder-security]')));
+      if (!relayReplaced && !added.some(node => node.matches?.('#chat-llm-panel,#chat-team-panel,#settings-workspace-cli-relay-container')
         || node.querySelector?.('#chat-llm-panel,#chat-team-panel,#settings-workspace-cli-relay-container'))) return;
       visibleAiPanels().forEach(ensureStatusUi); renderReadiness(); renderRequestCards();
       clearTimeout(settingsTimer); settingsTimer = setTimeout(() => {

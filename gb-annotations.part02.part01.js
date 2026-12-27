@@ -446,6 +446,8 @@ function _installAnnotationNoteResize(note, data, persist) {
       e.preventDefault();
       e.stopPropagation();
       note.classList.add('ann-note-selected');
+      const wasDraggable = note.draggable;
+      note.draggable = false;
       const start = {
         x: e.clientX,
         y: e.clientY,
@@ -481,9 +483,14 @@ function _installAnnotationNoteResize(note, data, persist) {
         note.style.width = width + 'px';
         note.style.height = height + 'px';
       };
+      let ended = false;
       const onUp = () => {
+        if (ended) return;
+        ended = true;
+        note.draggable = wasDraggable;
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
+        document.removeEventListener('pointercancel', onUp);
         const pos = _contentCoordsFromNoteOffset(note);
         data.x = pos.x;
         data.y = pos.y;
@@ -495,6 +502,7 @@ function _installAnnotationNoteResize(note, data, persist) {
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onUp);
     });
     note.appendChild(handle);
   });

@@ -98,6 +98,39 @@
   const _pmCloudFrontmatterText = window.MeldexCloudFrontmatterLite.frontmatterText;
   const _pmCloudIsNotFoundError = window.MeldexCloudFrontmatterLite.isNotFoundError;
   const _pmCloudIsWriteAccessError = window.MeldexCloudFrontmatterLite.isWriteAccessError;
+  // シート定義を「読んで、変えて、書く」時の書き込み。読んだ時の版を付けて書く（通常のシートの設定の保存と同じ）。
+  // 以前は書く直前に分かっている版で書いていたため、読んでから書くまでの間に他から届いた列や表示の保存を
+  // 上書きしていた（2026-12-25）。その間に保存されていた時は、上書きせず更新競合（409）で止まる。
+  // parsed は _pmCloudReadFrontmatter の戻り値（revision: 読んだ時の版、exists: 読んだ時にあったか）。
+  async function _pmCloudWriteDefinitionText(provider, note, parsed, text) {
+    const readRevision = parsed?.revision || null;
+    if (typeof provider.uploadBytesConditional === 'function' && (readRevision || parsed?.exists === false)) {
+      return provider.uploadBytesConditional(note, new TextEncoder().encode(String(text ?? '')), readRevision);
+    }
+    return provider.writeText(note, text);
+  }
+  // シート定義を「読んで、変えて、書く」。書く時に他から保存が届いていたら、上書きせず、読み直して自分の変更だけを
+  // 当て直す（最大3回）。それでも書けない時だけ、何が保存されなかったかを知らせる。
+  // build(parsed) は書く文字列を返す（読み直すたびに呼ばれるので、parsed だけを元に作ること）。
+  const PM_CLOUD_DEFINITION_REWRITE_ATTEMPTS = 3;
+  async function _pmCloudRewriteDefinition(provider, note, build) {
+    let conflict = null;
+    for (let attempt = 0; attempt < PM_CLOUD_DEFINITION_REWRITE_ATTEMPTS; attempt += 1) {
+      const parsed = await _pmCloudReadFrontmatter(provider, note);
+      const text = await build(parsed);
+      try {
+        return await _pmCloudWriteDefinitionText(provider, note, parsed, text);
+      } catch (error) {
+        const isConflict = error?.meldexCode === 'etag_conflict' || error?.code === 'etag_conflict';
+        if (!isConflict) throw error;
+        conflict = error;
+      }
+    }
+    const sheetName = String(note || '').split('/').slice(-2, -1)[0] || 'シート';
+    throw Object.assign(new Error(`「${sheetName}」の設定がほかの画面から続けて変更されたため、制作管理の列の更新を保存できませんでした。ほかの画面の変更はそのまま残っています。もう一度実行してください`), {
+      status: 409, code: 'etag_conflict', meldexCode: 'etag_conflict', cause: conflict,
+    });
+  }
   function _pmTaskRowEntryName(row) {
     return String(row?._entry_name || row?.['エントリ名'] || row?.[PM_TASK_LEGACY_NAME_PROP] || row?.name || '無題').trim() || '無題';
   }

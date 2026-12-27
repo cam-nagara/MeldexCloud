@@ -1273,11 +1273,23 @@ function _showNoteConflictDialog(path, md, pc) {
         if (window.MeldexNoteSaveAdapter?.getConflictGeneration?.(path) !== conflictGeneration) {
           throw new Error('元ファイルの競合状態が更新されたため、別名保存の結果を確定できません');
         }
+        const savedMd = typeof res?.saved_frontmatter === 'string'
+          ? res.saved_frontmatter + md.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '')
+          : md;
         // ダイアログを開いた後にpc(singleton)が別ノートへ切り替わっていたら書き込まない（path/etag汚染防止）
         if (pc && pc.dataset.path === path) {
           pc.dataset.path = nextPath;
-          pc.dataset.lastSavedMd = md;
+          if (typeof res?.saved_frontmatter === 'string') pc.dataset.frontmatter = res.saved_frontmatter;
+          pc.dataset.lastSavedMd = savedMd;
           pc.dataset.lastSavedEtag = res.etag || '';
+          pc.dataset.lastSavedTransportRevision = res.transport_revision || '';
+          delete pc.dataset.documentKey;
+          delete pc.dataset.assetId;
+          delete pc.dataset.providerId;
+          window.MeldexNoteSaveAdapter?.bindHostIdentity?.(pc, nextPath, res);
+          window.MeldexNoteSaveAdapter?.syncResolvedBaseline?.(nextPath, pc, savedMd, res.etag || '');
+          window.MeldexNoteSaveAdapter?.rememberLoadedBaseline?.(pc, savedMd);
+          window.MeldexNoteSaveAdapter?.registerHost?.(pc, nextPath);
           state.currentPagePath = nextPath;
         }
         const resolved = window.MeldexNoteSaveAdapter?.resolveConflict?.(path, conflictGeneration);
@@ -2613,6 +2625,35 @@ function _wireNotePasteHandler(pc) {
       if (/[\\/]/.test(block.textContent)) _decorateNotePastedBlocks(pc, block);
     }
   });
+  function _upgradeNoteFileEmbedLines(editable) {
+    const api = window.MeldexNoteFileEmbed;
+    if (!editable || !editable.isContentEditable || !api?.LINE_RE || !api.parseTarget) return 0;
+    let count = typeof api.upgradeTextLines === 'function' ? api.upgradeTextLines(editable) : 0;
+    editable.querySelectorAll('section.heading-section').forEach(sec => {
+      [...sec.children].forEach(child => {
+        if (child.classList?.contains('meldex-file-embed') || child.children.length > 1) return;
+        const match = String(child.textContent || '').match(api.LINE_RE);
+        const target = match ? api.parseTarget(match[1]) : null;
+        if (!target) return;
+        const host = document.createElement('div');
+        host.className = 'meldex-file-embed';
+        host.setAttribute('contenteditable', 'false');
+        host.dataset.embedSource = match[1].trim();
+        host.dataset.embedPath = target.path;
+        host.dataset.embedKind = api.kindForPath ? api.kindForPath(target.path) : 'file';
+        if (target.size) host.dataset.embedSize = String(target.size);
+        const fallback = document.createElement('a');
+        fallback.className = 'meldex-file-embed-fallback';
+        fallback.setAttribute('href', target.path);
+        fallback.textContent = target.path.split('/').pop() || target.path;
+        host.appendChild(fallback);
+        child.replaceWith(host);
+        api.hydrateElement?.(host);
+        count++;
+      });
+    });
+    return count;
+  }
   pc.addEventListener('paste', async function(e) {
   if (!this.isContentEditable) return;
   const cd = e.clipboardData;
@@ -2620,6 +2661,12 @@ function _wireNotePasteHandler(pc) {
   const textOnly = plainPaste;
   plainPaste = false;
   if (textOnly) e.stopPropagation();
+  if (!textOnly && window.MeldexNoteEmbedBlock?.MIME) {
+    const rawEmbedText = cd.getData('text/plain') || '';
+    if (cd.getData(window.MeldexNoteEmbedBlock.MIME) || window.MeldexNoteEmbedSerializer?.parseMarkdown?.(rawEmbedText)?.[0]?.editable) {
+      return;
+    }
+  }
 
   // OS由来のファイルが含まれている場合は、形式を限定せず汎用保管庫へ保存して挿入する。
   const pastedFile = !textOnly && [...cd.files][0];
@@ -2645,8 +2692,15 @@ function _wireNotePasteHandler(pc) {
   const text = cd.getData('text/plain');
   if (text) {
     e.preventDefault();
+    const hasFileEmbedLine = !textOnly && !!window.MeldexNoteFileEmbed?.LINE_RE
+      && text.split(/\r?\n/).some(line => window.MeldexNoteFileEmbed.LINE_RE.test(line));
+    if (hasFileEmbedLine && typeof _pushCustomUndo === 'function') _pushCustomUndo(this);
     const pasteStartBlock = _notePasteBlock(this, window.getSelection()?.getRangeAt?.(0)?.startContainer);
     document.execCommand('insertText', false, text);
+    if (hasFileEmbedLine && _upgradeNoteFileEmbedLines(this)) {
+      this._customUndoInputPending = true;
+      this.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     // 貼り付けた語にも、このノートの設定どおりに自動リンク・自動ルビを付ける（2026-11-21）。
     if (!textOnly) _decorateNotePastedBlocks(this, pasteStartBlock);
     // 共有リンクだけを貼った時は、その場で動画・ポストの埋め込みを表示する（保存内容は変えない）
@@ -2895,6 +2949,8 @@ function _prepareEmbeddedMediaControls(root) {
   controls.querySelectorAll('[data-align]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!_activeMedia) return;
+      const pc = _activeMediaOwningEditor();
+      if (pc && typeof _pushCustomUndo === 'function') _pushCustomUndo(pc);
       const align = btn.dataset.align;
       controls.querySelectorAll('[data-align]').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
@@ -2904,7 +2960,6 @@ function _prepareEmbeddedMediaControls(root) {
       if (align === 'left') { _activeMedia.style.marginInlineStart = '0'; _activeMedia.style.marginInlineEnd = 'auto'; }
       else if (align === 'right') { _activeMedia.style.marginInlineStart = 'auto'; _activeMedia.style.marginInlineEnd = '0'; }
       else { _activeMedia.style.marginInlineStart = 'auto'; _activeMedia.style.marginInlineEnd = 'auto'; }
-      const pc = _activeMediaOwningEditor();
       if (pc) pc.dispatchEvent(new Event('input', { bubbles: true }));
     });
   });
@@ -2942,6 +2997,7 @@ function _prepareEmbeddedMediaControls(root) {
       _hideMediaControls();
       return;
     }
+    if (owningEditor && typeof _pushCustomUndo === 'function') _pushCustomUndo(owningEditor);
     media.remove();
     _hideMediaControls();
     if (owningEditor) owningEditor.dispatchEvent(new Event('input', { bubbles: true }));
@@ -3063,10 +3119,20 @@ function _positionMediaControls(media) {
 const NOTE_EMBEDDED_MEDIA_MIME = 'application/x-meldex-note-media';
 let _draggedEmbeddedMedia = null;
 
+function _isEditableBlockParent(editable, parent) {
+  if (!parent || !editable) return false;
+  if (parent === editable) return true;
+  return parent.tagName === 'SECTION'
+    && parent.classList.contains('heading-section')
+    && editable.contains(parent);
+}
+
 function _topLevelEditableChild(editable, node) {
   let current = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
-  while (current?.parentElement && current.parentElement !== editable) current = current.parentElement;
-  return current?.parentElement === editable ? current : null;
+  while (current?.parentElement && !_isEditableBlockParent(editable, current.parentElement)) {
+    current = current.parentElement;
+  }
+  return _isEditableBlockParent(editable, current?.parentElement) ? current : null;
 }
 
 function _embeddedMediaDropBefore(editable, block, event) {
@@ -3092,12 +3158,20 @@ function _moveEmbeddedMediaAtDrop(editable, media, event, range) {
   if (block) {
     const sourceBlock = _topLevelEditableChild(sourceEditor, media);
     if (block === media || block === sourceBlock) return false;
-    editable.insertBefore(media, _embeddedMediaDropBefore(editable, block, event) ? block : block.nextSibling);
+  }
+  if (typeof _pushCustomUndo === 'function') {
+    _pushCustomUndo(sourceEditor);
+    if (editable !== sourceEditor) _pushCustomUndo(editable);
+  }
+  if (block && block.parentElement) {
+    block.parentElement.insertBefore(media, _embeddedMediaDropBefore(editable, block, event) ? block : block.nextSibling);
   } else {
     editable.appendChild(media);
   }
   // 旧Markdown由来の空行ラッパーだけを掃除し、文字を持つ行は残す。
-  if (sourceParent && sourceParent !== sourceEditor && sourceParent.isConnected
+  if (sourceParent && sourceParent !== sourceEditor
+      && !(sourceParent.tagName === 'SECTION' && sourceParent.classList.contains('heading-section'))
+      && sourceParent.isConnected
       && !sourceParent.textContent?.trim() && !sourceParent.querySelector('img,video,audio,.embed-media')) {
     sourceParent.remove();
   }

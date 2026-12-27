@@ -1522,26 +1522,102 @@ function renderFavorites() {
   _bindFavoriteFileDropTarget();
   const container = document.getElementById('body-favorites');
   if (!container) return;
+  // 起動時の一覧更新でも、押下からクリック確定までボタンを差し替えない。
+  if (container.querySelector('.fav-toggle:active')) {
+    if (!container._favRefreshQueued) {
+      container._favRefreshQueued = true;
+      const refresh = () => {
+        window.removeEventListener('pointerup', refresh, true);
+        window.removeEventListener('pointercancel', refresh, true);
+        setTimeout(renderFavorites, 0);
+      };
+      window.addEventListener('pointerup', refresh, true);
+      window.addEventListener('pointercancel', refresh, true);
+    }
+    return;
+  }
   window.GBOutlinerThumbnails?.detachWithin?.(container);
   const favs = getFavorites();
-  window.GBOutlinerThumbnails?.detachWithin?.(container);
+  const expanded = new Set(Array.from(container.querySelectorAll('.fav-toggle[aria-expanded="true"]'),
+    button => button.parentElement.dataset.filePath));
   container.innerHTML = '';
 
   if (favs.length === 0) return;
 
-  function _renderFavNode(node, parent, depth) {
+  // 実フォルダの展開はこの表示だけに保持する。配下をお気に入りや通常ツリーへ登録しない。
+  function attachFolderToggle(node, row, div, depth) {
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'fav-toggle';
+    toggle.style.cssText = 'display:inline-flex;flex:none;align-items:center;justify-content:center;width:16px;height:100%;padding:0;border:0;background:transparent;color:inherit;cursor:pointer';
+    toggle.innerHTML = lucide('chevronRight', 16);
+    toggle.setAttribute('aria-label', node.name + 'の展開・折りたたみ');
+    toggle.setAttribute('aria-expanded', 'false');
+    const children = document.createElement('div');
+    children.className = 'fav-children';
+    children.hidden = true;
+    div.appendChild(children);
+    row.prepend(toggle);
+    let generation = 0;
+    toggle.addEventListener('dblclick', e => e.stopPropagation());
+    const changeExpansion = async () => {
+      const current = ++generation;
+      children.hidden = !children.hidden;
+      toggle.setAttribute('aria-expanded', String(!children.hidden));
+      toggle.style.transform = children.hidden ? '' : 'rotate(90deg)';
+      window.GBOutlinerThumbnails?.detachWithin?.(children);
+      children.replaceChildren();
+      if (children.hidden) return;
+      children.textContent = '読み込み中…';
+      try {
+        const {sort, order} = getSortForFolder(node.path);
+        const serverSort = ['name', 'modified', 'created'].includes(sort);
+        const params = new URLSearchParams({path: node.path, sort: serverSort ? sort : 'name', order, all_files: 'true', form_hierarchy: 'true'});
+        if (node.sourceId) params.set('sourceId', node.sourceId);
+        if (!serverSort && sort !== 'manual') params.set('detail', 'true');
+        const result = await apiFetch('/browse?' + params + (window.MeldexFolderListingPrefs?.browseParam?.() || ''));
+        if (current !== generation || !children.isConnected) return;
+        const items = Array.isArray(result) ? result : result?.items;
+        if (!Array.isArray(items)) throw new Error('browse');
+        let list = items.filter(item => {
+          if (!item?.path || item.path === node.path || (typeof isOutlinerDeletePendingPath === 'function' && isOutlinerDeletePendingPath(item.path))) return false;
+          if (item.type === 'folder') return true;
+          if (item.type === 'database') return _showDatabaseByGlobalFilter();
+          if (item.type === 'entity') return _showEntityByGlobalFilter();
+          return _showRegularNodeByGlobalFilter(item);
+        });
+        if (sort === 'manual') list = _sortItemsByManualOrder(list, node.path);
+        else if (!serverSort) list.sort((a,b) => compareItemsForFolderSort(a,b,sort,order));
+        children.textContent = list.length ? '' : '表示する項目がありません';
+        const fragment = document.createDocumentFragment();
+        for (const item of list) {
+          if (node.sourceId && !item.sourceId) item.sourceId = node.sourceId;
+          _renderFavNode(item, fragment, depth + 1, true);
+        }
+        children.appendChild(fragment);
+      } catch {
+        if (current === generation && children.isConnected) children.textContent = '読込失敗。開き直して再試行してください';
+      }
+    };
+    toggle.addEventListener('click', e => { e.stopPropagation(); changeExpansion(); });
+    if (expanded.has(node.path)) queueMicrotask(() => {
+      if (children.isConnected && children.hidden) changeExpansion();
+    });
+  }
+
+  function _renderFavNode(node, parent, depth, browsing = false) {
     const isFavFolder = node.type === 'fav-folder';
     const div = document.createElement('div');
     // 入れ子の各段は親の中に入るため、1段ぶんの字下げ（共通トークン）だけを足す
     if (depth > 0) div.style.marginLeft = 'var(--ui-row-indent)';
-    div.dataset.favPath = node.path;
+    if (!browsing) div.dataset.favPath = node.path;
 
     const row = document.createElement('div');
     row.className = 'fav-item';
     // 選んだ項目のパス。以前はお気に入りの行がパスを持たず、開いた後の追従でツリーの同じファイルの行にも
     // 強調が付き、2か所が強調されていた（R-012。2026-11-22 M-014 横断の検査）
     if (!isFavFolder) row.dataset.filePath = node.path || '';
-    row.draggable = true;
+    row.draggable = !browsing;
     if (typeof _bindFolderItemTooltip === 'function') {
       if (isFavFolder) row.dataset.gbTooltip = node.name;
       else _bindFolderItemTooltip(row, node);
@@ -1613,7 +1689,7 @@ function renderFavorites() {
       lbl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;flex:1 1 auto;min-width:0;';
       lbl.textContent = node.name;
       row.appendChild(lbl);
-      row.appendChild(_createFavoriteMoreButton(node, false));
+      if (!browsing) row.appendChild(_createFavoriteMoreButton(node, false));
       row.title = node.path;
       // 単クリック=選択のみ、ダブルクリック=開く（§2.4・フォルダツリー行と同じ操作語彙に統一）
       row.addEventListener('click', (e) => {
@@ -1628,15 +1704,16 @@ function renderFavorites() {
         if (window.GBOutlinerActivation?.singleClickOpensItems?.()) return; // 単クリックで既に開いている
         window.GBOutlinerActivation?.activateStoredItem(node, { fromExplorer: true });
       });
-      row.oncontextmenu = (e) => _showFavoriteItemMenu(e, node, false);
-      if (typeof addLongPressHandler === 'function') {
+      if (!browsing) row.oncontextmenu = (e) => _showFavoriteItemMenu(e, node, false);
+      if (!browsing && typeof addLongPressHandler === 'function') {
         addLongPressHandler(row, (e) => _showFavoriteItemMenu(e, node, false));
       }
       div.appendChild(row);
+      if (node.type === 'folder') attachFolderToggle(node, row, div, depth);
     }
 
     // D&Dソース
-    row.addEventListener('dragstart', (e) => {
+    if (!browsing) row.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('application/x-fav', JSON.stringify(_favCloneNode(node)));
       e.dataTransfer.effectAllowed = 'move';
     });
