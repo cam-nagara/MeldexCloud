@@ -33769,7 +33769,7 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
 .gb-tpl-card-wrap > .gb-tpl-card { width: 100%; }
 .gb-tpl-favorite {
   position: absolute;
-  top: 4px;
+  top: 25px;
   right: 4px;
   z-index: 1;
   width: 28px;
@@ -33806,17 +33806,27 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
 }
 .gb-tpl-thumb > svg { width: 100%; height: 100%; display: block; }
 .gb-tpl-thumb-fallback { color: var(--fg2); font-size: 12px; padding: 8px; text-align: center; }
-.gb-tpl-card-label { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 32px 0 2px; }
-/* 長いテンプレート名は切らずに折り返して全部見せる（2026-11-21 見た目の検査で「…」で切れていたのを検出）。 */
-.gb-tpl-card-name {
-  flex: 1 1 auto;
+.gb-tpl-card-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 6px;
+  width: 100%;
   min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: normal;
+  height: 46px;
+  flex: none;
+}
+.gb-tpl-card-label::after { content: ""; flex: 0 0 24px; height: 28px; }
+.gb-tpl-card-name {
+  flex: 0 0 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 600;
-  line-height: 1.35;
+  line-height: 18px;
 }
 .gb-tpl-card-badge {
   flex: 0 0 auto;
@@ -33923,11 +33933,57 @@ body[data-board-view-active="1"][data-board-right-pinned="1"] #right-panel {
   .gb-tpl-sort { flex: 1 1 auto; }
   .gb-tpl-preview-actions .gb-btn { min-height: var(--ui-h-touch, 44px); }
   .gb-tpl-card { min-height: 44px; }
-  .gb-tpl-favorite { width: 44px; height: 44px; top: 0; right: 0; }
-  /* スマホのカード幅では名前・バッジ・日付が1行に収まらないため、日付などは次の行へ送る。 */
-  .gb-tpl-card-label { min-height: 44px; padding-right: 46px; flex-wrap: wrap; row-gap: 2px; }
-  .gb-tpl-card-name { flex-basis: 100%; }
+  .gb-tpl-favorite { width: 44px; height: 44px; top: 25px; right: 2px; }
+  .gb-tpl-card-label { height: 62px; column-gap: 2px; }
+  .gb-tpl-card-label::after { flex-basis: 40px; height: 44px; }
+  .gb-tpl-card-wrap { container-type: inline-size; }
+  @container (max-width: 165px) { .gb-tpl-card-date { display: none; } }
 }
+/* シナリオの見本はカードと詳細で同じ組み方を使う。 */
+.gb-tpl-thumb:has(> .sn-tpl-scene, > .sn-print-paper) { container-type: size; }
+.gb-tpl-thumb .sn-print-paper, .sn-tpl-scene {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  width: 100%;
+  height: 100%;
+  padding: 4%;
+  box-sizing: border-box;
+  font-size: 4.3cqw;
+  line-height: 1.25;
+  overflow: hidden;
+}
+.gb-tpl-thumb .sn-print-paper[data-template-id="manga"] { font-size: 5cqw; }
+.gb-tpl-thumb .sn-print-row { opacity: 1; }
+.gb-tpl-thumb .sn-print-row--heading { font-weight: 700; }
+.gb-tpl-thumb .sn-print-row--action, .gb-tpl-thumb .sn-print-row--picture { color: #566174; }
+.gb-tpl-thumb .sn-print-row--action { padding-inline-start: 1em; }
+.gb-tpl-thumb .sn-print-row--cut, .gb-tpl-thumb .sn-print-row--cue, .gb-tpl-thumb .sn-print-row--music { color: #305f92; font-weight: 600; }
+.gb-tpl-thumb .sn-print-band-label { text-align: center; background: #e5edf5; border-block-end: 1px solid #fff; }
+.sn-tpl-scene { font-size: 4.65cqw; text-align: start; }
+.sn-tpl-line { display: flex; flex: 1; min-block-size: 0; align-items: stretch; position: relative; }
+.sn-tpl-line::after { content: ""; position: absolute; inset: 0; box-shadow: inherit; pointer-events: none; }
+.sn-tpl-cue, .sn-tpl-copy {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  align-content: center;
+  padding-inline: .35em;
+  min-inline-size: 0;
+  box-sizing: border-box;
+}
+.sn-tpl-cue { opacity: .8; font-size: .78em; padding-inline: 0; text-align: center; }
+.sn-tpl-number { text-combine-upright: all; }
+.sn-tpl-scene rt, .gb-tpl-thumb .sn-print-paper rt {
+  font-size: var(--sn-tpl-ruby-size, .5em);
+  font-family: var(--sn-tpl-ruby-font, inherit);
+  font-weight: normal;
+}
+.sn-tpl-copy { flex: 1; }
+.sn-tpl-types { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; }
+.sn-tpl-types span { display: inline-flex; align-items: center; gap: 5px; }
+.sn-tpl-types i { width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--border); }
 /* シートのサムネイル（列見出し付きの小さな表） */
 .gb-tpl-sheet {
   width: 100%;

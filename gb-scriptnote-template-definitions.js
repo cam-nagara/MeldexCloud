@@ -133,6 +133,26 @@
     return target;
   }
 
+  // 見本用の読みは固定し、一覧表示では辞書検索やAI推論を実行しない。
+  const sampleReadings = new Map([
+    ['扉', 'とびら'], ['駅前', 'えきまえ'], ['時計塔', 'とけいとう'],
+    ['鍵', 'かぎ'], ['教室', 'きょうしつ'], ['遠雷', 'えんらい'],
+  ]);
+
+  function appendSampleText(host, text) {
+    for (const [word, reading] of sampleReadings) {
+      const index = text.indexOf(word);
+      if (index < 0) continue;
+      const ruby = document.createElement('ruby');
+      const rt = document.createElement('rt');
+      rt.textContent = reading;
+      ruby.append(word, rt);
+      host.append(text.slice(0, index), ruby, text.slice(index + word.length));
+      return;
+    }
+    host.append(text);
+  }
+
   function renderThumbnail(specOrId, host) {
     const spec = typeof specOrId === 'string' ? definition(specOrId) : clone(specOrId);
     validate(spec);
@@ -147,10 +167,17 @@
     (spec.bands || []).forEach(band => {
       const label = document.createElement('span'); label.className = 'sn-print-band-label'; label.textContent = band.label; page.appendChild(label);
     });
-    (spec.sample || []).forEach(([kind, text]) => {
+    // 例文の追加は見本に限定し、保存される印刷定義には含めない。
+    const continuation = {
+      manga: [['cut', 'コマ2　廊下'], ['action', '扉の向こうで足音が止まる'], ['dialogue', '友人「……聞こえた？」']],
+      drama: [['action', '　終電のベルが鳴る。'], ['dialogue', '主人公「走ろう」'], ['heading', '○ 改札口'], ['action', '　ふたり、駆け込む。']],
+      afureko: [['heading', 'C 13'], ['picture', '扉が開く'], ['music', 'SE　足音'], ['dialogue', '相棒「待って！」']],
+      stage: [['action', '（照明、下手へ）'], ['dialogue', '妹「兄さん！」'], ['cue', 'Ｍ　雨の歌'], ['action', '（暗転）']],
+    };
+    [...(spec.sample || []), ...(continuation[spec.id] || [])].forEach(([kind, text]) => {
       const row = document.createElement('div');
       row.className = `gb-tpl-doc-line sn-print-row sn-print-row--${kind}`;
-      row.textContent = text;
+      appendSampleText(row, text);
       page.appendChild(row);
     });
     host.appendChild(page);
@@ -165,6 +192,7 @@
     prepareBuiltin,
     prepareCustom,
     commit,
+    appendSampleText,
     renderThumbnail,
   });
 }(typeof globalThis !== 'undefined' ? globalThis : window));

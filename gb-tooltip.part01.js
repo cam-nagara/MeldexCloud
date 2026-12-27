@@ -503,7 +503,8 @@
     if (el.matches('.cmt-highlight,.cmt-line-highlight') && el.hasAttribute(ATTR_PRIMARY)) return !isBlockedByActiveModal(el);
     if (isTabLike(el)) return false;
     if (isCustomLinkTooltipTarget(el)) return false;
-    if (isCellContentTooltipTarget(el)) return false;
+    // タイプ名そのものは説明にしない。シナリオ行のキー操作だけを案内する。
+    if (isCellContentTooltipTarget(el) && !el.matches('.sn2-role-btn[data-gb-tooltip-key="scenario.row"]')) return false;
     if (isTransientTooltipTarget(el)) return false;
     if (isBlockedByActiveModal(el)) return false;
     if (isExplicitTooltip(el)) return true;

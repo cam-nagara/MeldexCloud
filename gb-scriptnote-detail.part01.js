@@ -1550,18 +1550,27 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
       this._showCellStylePopup(anchorEl, chara, colId, panelContainer, options);
     };
-    let aiRubyControl = null;
+    let aiRubyControl = null, aiRubyProvider = null;
     if (isTextCol && !isTypeOverride && this._canUseLocalAiRuby?.()) {
       aiRubyControl = document.createElement('label');
       aiRubyControl.className = 'gb-fmt-popup-group';
-      aiRubyControl.title = 'このPCのローカルLLMで読みを補います。手入力・シートのルビを優先します';
+      aiRubyControl.title = '手入力・シートのルビを優先します。Codex CLIは送信前に確認します';
+      aiRubyProvider = document.createElement('select');
+      aiRubyProvider.className = 'gb-select gb-select-sm';
+      aiRubyProvider.setAttribute('aria-label', 'AIルビの実行先');
+      aiRubyProvider.title = 'このシナリオの全タイプに適用し、次に開くシナリオの初期値にします';
+      aiRubyProvider.add(new Option('Codex CLI', 'codex'));
+      aiRubyProvider.add(new Option('ローカルLLM', 'local_llm'));
+      aiRubyProvider.value = this._aiRubyProvider();
+      aiRubyProvider.addEventListener('change', () => this._changeAiRubyProvider(aiRubyProvider.value));
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.dataset.e2eId = 'scriptnote-type-text-ai-ruby';
       input.checked = style.aiRuby === true;
       input.addEventListener('change', () => {
-        if (input.checked && this._snRubyState) this._snRubyState.failedUntil = 0;
         handleChange('aiRuby', input.checked);
+        if (input.checked) this._queueAiRuby();
+        else if (!this.doc.scenarioTypes.some(type => type.textStyle?.aiRuby)) this._stopAiRuby(true);
       });
       aiRubyControl.append(input, 'AIルビ');
     }
@@ -1574,7 +1583,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       positionAnchor: this._detailMultiSelectionPositionAnchor(anchorEl, panelContainer),
       extraRow2: options.includeCountConfig === false ? [] : this._buildCountConfigFormatControls(colId, panelContainer),
       extraRow4: [
-        aiRubyControl,
+        aiRubyControl, aiRubyProvider,
         ...this._buildStyleCopyPasteControls(() => liveValues, applyCopiedStyle, STYLE_COPY_PROPS),
         this._styleDefaultButton('type', colId, () => Object.fromEntries(
           STYLE_COPY_PROPS.map(key => [key, liveValues[key]]))),

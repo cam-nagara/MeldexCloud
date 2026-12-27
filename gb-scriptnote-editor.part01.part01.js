@@ -1270,6 +1270,8 @@ class ScriptNoteEditor {
         textEl._snAiRuby = ts.aiRuby === true;
         if (textEl._snAiRuby) this._queueAiRuby?.(textEl);
         else {
+          textEl._snRubyTicket?.controller?.abort();
+          this._snRubyState?.pending.delete(textEl);
           textEl._snRubyTicket = null;
           textEl.querySelectorAll('[data-auto-ruby="ai"]').forEach(span => span.replaceWith(span.textContent));
         }
@@ -1636,6 +1638,7 @@ class ScriptNoteEditor {
 
   *_renderSteps(cooperative) {
     if (!this.host || !this.doc) return;
+    if (this._snRubyState && this._snRubyState.doc !== this.doc) this._stopAiRuby?.();
     const renderId = this._renderId = (this._renderId || 0) + 1;
     this._repackWrapForResize = null;
     this._wrapRowSizeUnchanged = null;
@@ -1930,6 +1933,7 @@ class ScriptNoteEditor {
           cell.setAttribute('aria-haspopup', 'menu');
           cell.setAttribute('aria-expanded', 'false');
           cell.setAttribute('aria-label', `${colLabel(col)}列メニュー`);
+          if (!this._readOnly) cell.dataset.gbTooltipKey = 'scenario.column';
           cell.addEventListener('click', (ev) => {
             ev.stopPropagation();
             if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }

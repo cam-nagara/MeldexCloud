@@ -316,7 +316,9 @@
         thumb.setAttribute('aria-hidden', 'true');
         renderThumb(item, thumb, 'card');
         const label = el('span', 'gb-tpl-card-label');
-        label.appendChild(el('span', 'gb-tpl-card-name', item.name));
+        const name = el('span', 'gb-tpl-card-name', item.name);
+        name.title = item.name;
+        label.appendChild(name);
         const badgeText = item.id === options.currentId ? '使用中' : (item.badge || (item.builtin ? '' : 'カスタム'));
         if (badgeText) label.appendChild(el('span', 'gb-tpl-card-badge', badgeText));
         const dateText = formatItemDate(item.updatedAt || item.updated_at || item.modifiedAt || item.modified_at)

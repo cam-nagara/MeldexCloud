@@ -38,7 +38,9 @@
       const row = document.createElement('div');
       row.className = kind === 'h2' ? 'gb-tpl-doc-h2' : 'gb-tpl-doc-line';
       if (kind === 'say') row.style.fontWeight = '600';
-      row.textContent = text;
+      if (global.MeldexScriptNoteTemplateDefinitions?.appendSampleText) {
+        global.MeldexScriptNoteTemplateDefinitions.appendSampleText(row, text);
+      } else row.textContent = text;
       page.appendChild(row);
     });
     host.appendChild(page);
@@ -47,6 +49,78 @@
   // 名前入力ダイアログを二重に開かない（連打・二度押し対策）。
   function nameDialogOpen() {
     return !!document.querySelector('[data-e2e-id="scriptnote-name-overlay"]');
+  }
+
+  // 原稿やキャラ名は使わず、登録した書式だけで見本を組む。
+  const sampleText = new Map([
+    ['ト書き', '扉が開く'], ['セリフ', 'ここだ'], ['心の声', '誰だ'],
+    ['柱', '駅前・夜'], ['擬音', 'ガタン'], ['プロット', '鍵を発見'],
+    ['右ページ', '扉絵'], ['左ページ', '時計塔'],
+  ]);
+
+  function renderCustom(host, types, template, vertical) {
+    const editor = template.editor || {};
+    // 表示中の原稿には触れず、見本の設定で本文と同じ番号書式を使う。
+    const formatter = Object.create(ScriptNoteEditor.prototype);
+    formatter.doc = template;
+    const page = document.createElement('span');
+    page.className = 'sn-tpl-scene';
+    const ruby = global.MeldexRubyPresentation?.cssValues(template.rubyPresentation);
+    if (ruby) {
+      page.style.setProperty('--sn-tpl-ruby-size', ruby.size);
+      page.style.setProperty('--sn-tpl-ruby-font', ruby.fontFamily);
+    }
+    page.style.writingMode = vertical ? 'vertical-rl' : 'horizontal-tb';
+    page.style.backgroundColor = editor['--sn2-page-bg'] || editor.pageBgColor || editor['--content-bg'] || 'var(--bg)';
+    page.style.color = editor.baseTextColor || editor['--sn2-base-text-color'] || editor['--fg'] || 'var(--fg)';
+    const visible = editor.visibleStandardColumns || {};
+    const order = editor.columnOrder || ['_gutter', '_gutter2', '_character', '_role', '_text'];
+    const columns = order.filter(id => visible[id] !== false && id !== '_handle' && (id !== '_status' || editor.statusEnabled));
+    const beforeText = columns.slice(0, Math.max(0, columns.indexOf('_text')));
+    let pageNumber = 0, panelNumber = 0;
+    const rows = types.slice(0, vertical ? 9 : 7);
+    // ページ区切りから読み始め、残りは登録順に並べる。
+    const firstBreak = rows.findIndex(type => type.kind === 'break');
+    if (firstBreak > 0) rows.unshift(...rows.splice(firstBreak, 1));
+    rows.forEach(type => {
+      const row = document.createElement('span');
+      row.className = 'sn-tpl-line';
+      const style = type.textStyle || {};
+      if (type.outline) row.style.boxShadow = 'inset 0 0 0 1px ' + (type.outlineColor || 'currentColor');
+      const shift = type.textShiftDir ? Math.min(10, Math.max(0, Number(type.textShiftCols) || 0)) : 0;
+      const start = Math.max(0, beforeText.length + (type.textShiftDir === 'before' ? -shift : shift));
+      const label = document.createElement('span');
+      label.className = 'sn-tpl-cue';
+      label.style.flexBasis = Math.min(50, start * 13) + '%';
+      const cue = type.kind === 'break' ? '_gutter' : type.kind === 'dialogue' && !shift ? '_character' : '_gutter2';
+      if (beforeText.slice(0, start).includes(cue)) {
+        if (cue === '_gutter') {
+          label.textContent = formatter._formatGutterPrimary({ page: ++pageNumber });
+          panelNumber = 0;
+        } else if (cue === '_gutter2') {
+          label.textContent = formatter._formatGutterSecondary({ showPanel: true, panel: ++panelNumber });
+        } else label.textContent = '凛';
+        if (vertical) formatter._wrapTcy(label, 'sn-tpl-number');
+        const cueStyle = cue === '_character' ? editor.defaultCharacterStyle : editor.columnStyles?.[cue];
+        label.style.color = cueStyle?.textColor || '';
+        label.style.backgroundColor = cueStyle?.bgColor || '';
+      }
+      const text = document.createElement('span');
+      text.className = 'sn-tpl-copy';
+      text.append(style.textBefore ?? type.textBefore ?? '');
+      global.MeldexScriptNoteTemplateDefinitions.appendSampleText(text, sampleText.get(type.name) || type.name || '本文');
+      text.append(style.textAfter ?? type.textAfter ?? '');
+      text.style.color = style.textColor || type.textColor || '';
+      text.style.backgroundColor = style.bgColor || type.bgColor || '';
+      text.style.fontWeight = style.fontWeight || type.fontWeight || '';
+      text.style.fontFamily = style.fontFamily || type.fontFamily || '';
+      text.style.fontStyle = style.fontStyle || type.fontStyle || '';
+      text.style.textAlign = style.textAlign || '';
+      if (style.underline) text.style.textDecoration = 'underline';
+      row.append(label, text);
+      page.appendChild(row);
+    });
+    host.appendChild(page);
   }
 
   function items() {
@@ -60,13 +134,34 @@
       },
     }));
     const custom = readCustom().map(({ name, value }) => {
+      const types = Array.isArray(value.scenarioTypes) ? value.scenarioTypes.filter(type => type?.name) : [];
+      const settings = value.editor || {};
       const base = BUILTIN.find(item => item.id === value.layoutMode) || BUILTIN[0];
       const vertical = (value.editor?.viewMode || value.viewMode || value.rubyPresentation?.writingMode) === 'vertical';
       return {
         id: 'custom:' + name, name, builtin: false, badge: 'カスタム', category: 'custom', categoryLabel: 'カスタム',
         createdAt: value.createdAt, updatedAt: value.updatedAt,
-        description: `「${base.name}」をもとにした書式${vertical ? '（縦書き）' : ''}。タイプの書式とエディタ設定を保存しています。`,
-        renderThumbnail: host => renderSample(host, base.sample, { vertical }),
+        description: [base.name, vertical ? '縦書き' : '横書き', types.length + 'タイプ',
+          settings.__themeName, settings.templateRowset?.rows?.length
+            ? `行セット ${settings.templateRowset.rows.length}行 × ${settings.templateRowset.repeat}回` : '行セットなし',
+        ].filter(Boolean).join(' · '),
+        details(host) {
+          if (!types.length) return;
+          const list = document.createElement('div');
+          list.className = 'sn-tpl-types';
+          types.forEach(type => {
+            const entry = document.createElement('span');
+            entry.textContent = type.name;
+            const dot = document.createElement('i');
+            dot.style.backgroundColor = type.textStyle?.textColor || type.textColor || settings['--sn2-base-text-color'] || 'currentColor';
+            entry.prepend(dot);
+            list.appendChild(entry);
+          });
+          host.appendChild(list);
+        },
+        renderThumbnail: host => types.length
+          ? renderCustom(host, types, value, vertical)
+          : renderSample(host, base.sample, { vertical }),
       };
     });
     return [...builtins, ...custom];
@@ -137,6 +232,7 @@
       editor._render();
       editor._markDirty();
       this._syncDetailPanel?.();
+      this._syncEditorToggleButtons?.();
       const select = this.el?.querySelector('#scenario-note-layout-select');
       if (select) select.value = id;
       this._syncTemplateButton?.();

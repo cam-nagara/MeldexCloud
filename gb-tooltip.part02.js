@@ -79,6 +79,8 @@
   regAction('clearfilesearch',   { label: '検索を閉じる', desc: 'ファイル内検索バーを閉じます' });
 
   // ====== Registry seed (B4: シナリオツールバー) ======
+  regSemantic('scenario.row', { label: 'Tabでキャラ変更　Ctrl＋Tabでタイプ変更' });
+  regSemantic('scenario.column', { label: '列メニュー', desc: 'この列の文字配置（左寄せ・中央・右寄せなど）を設定できます' });
   regData('sn-action', 'saveTemplate',  { label: 'テンプレート保存', desc: '現在のシナリオ設定をテンプレートとして登録します' });
   regData('sn-action', 'horizontal',    { label: '横書き表示', desc: 'シナリオの本文を横書きで表示します' });
   regData('sn-action', 'vertical',      { label: '縦書き表示', desc: 'シナリオの本文を縦書きで表示します' });

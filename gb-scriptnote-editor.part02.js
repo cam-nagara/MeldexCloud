@@ -160,6 +160,11 @@
     const appendCell = (colId, cell) => {
       if (!cell) return;
       cell.dataset.colId = colId;
+      // data-align はセルの表示状態。配置ボタン用の説明より行の操作案内を優先する。
+      if (colId !== '_handle' && colId !== '_status') {
+        if (this._readOnly) cell.dataset.gbTooltipDisabled = 'true';
+        else cell.dataset.gbTooltipKey = 'scenario.row';
+      }
       const gridKey = `${row.id}\u001f${colId}`;
       if (this._gridCellSelection?.has(gridKey)) cell.classList.add('sn2-grid-cell-selected');
       el.appendChild(cell);
@@ -173,7 +178,7 @@
       if (visCols._handle === false) handle.classList.add('gb-mobile-row-only');
       // 注意: HTML5 draggable は使わない (ドラッグ中 wheel がブロックされるため)。
       // pointer events ベースの自前ドラッグ (_bind 内) で移動を実装する。
-      // シナリオ上ではツールチップを出さない（title属性は付けない）
+      // ハンドルには行メニュー固有の案内を残す。
       // クリック（ドラッグなし）で行メニュー。Shift/Ctrl+クリックは従来どおり行選択。
       handle.dataset.e2eId = `sn-row-${rowId}-handle`;
       handle.setAttribute('aria-label', `${idx + 1}行目のメニュー`);
@@ -641,7 +646,8 @@
       if (sel && sel.rangeCount && !sel.isCollapsed) return;
       // textEl がまだ DOM に接続されている必要がある
       if (!textEl.isConnected) return;
-      const offset = this._getTextOffset(textEl);
+      // 入力直後にセルを離れた場合、選択を復元するとフォーカスが戻りAIルビも保留される。
+      const offset = textEl.contains(document.activeElement) ? this._getTextOffset(textEl) : -1;
       // 既存装飾を剥がして text node を結合してから再適用する
       textEl.querySelectorAll('[data-auto-ruby], [data-auto-link], .sn2-tcy, .sn2-tcy-wide').forEach(span => {
         // data-ruby などユーザー定義のルビ span は剥がさない

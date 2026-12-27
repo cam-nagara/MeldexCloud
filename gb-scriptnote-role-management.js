@@ -521,6 +521,37 @@ Object.assign(ScriptNoteEditor.prototype, {
     };
   },
 
+  _syncRoleManagementTcy(table) {
+    if (!table || !this._wrapTcy) return;
+    const vertical = table.hasAttribute('data-vertical');
+    const targets = table.querySelectorAll('.sn2-role-heading-text, [data-role-preview-column]');
+    for (const target of targets) {
+      const input = target.tagName === 'INPUT';
+      const label = input ? target.value : target.textContent;
+      if (input) target.parentElement.querySelector('.sn2-role-name-tcy')?.remove();
+      if (!vertical) {
+        if (!input && target.childElementCount) target.textContent = label;
+        continue;
+      }
+      // 本文と同じ規則で、区切り列だけ幅を圧縮せずに組む。flex 内でも一続きの文にする。
+      const flow = document.createElement('span');
+      flow.textContent = label;
+      const col = target.dataset.rolePreviewColumn;
+      this._wrapTcy(flow, col === '_gutter' || col === '_gutter2' ? 'sn2-tcy-wide' : 'sn2-tcy');
+      if (!flow.childElementCount) continue;
+      if (input) {
+        // input 内では文字の一部を横組みにできない。表示時だけ重ね、編集は元の入力欄で行う。
+        flow.className = 'sn2-role-name-tcy';
+        flow.setAttribute('aria-hidden', 'true');
+        flow.style.cssText = target.style.cssText;
+        target.after(flow);
+      } else {
+        target.replaceChildren(flow);
+      }
+    }
+    if (vertical && table.isConnected) this._adjustTcyAlignment?.(table);
+  },
+
   _syncRoleManagementDirection(viewMode) {
     const last = this._lastRoleManagementRender;
     if (last?.doc !== this.doc || !last.roleRoot?.isConnected) return;
@@ -532,6 +563,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     table.querySelectorAll('.sn2-role-column-resizer').forEach(handle =>
       handle.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical'));
     this._applyRoleManagementColumnWidths(table, 'type');
+    this._syncRoleManagementTcy(table);
     table.parentElement.scrollTo(0, 0);
   },
 
@@ -545,6 +577,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         .map(table => ({ table, width: table.parentElement?.clientWidth || 0 }));
       widths.forEach(({ table, width }) => {
         this._applyRoleManagementColumnWidths(table, table.dataset.roleManagementKind, null, null, width);
+        if (table.hasAttribute('data-vertical')) this._adjustTcyAlignment?.(table);
       });
     };
     // 本文の再配置と表の構築を終えてから、描画直前に全表をまとめて測る。
@@ -882,6 +915,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const row = preview.closest('.sn2-role-manage-row');
       if (row) this._applyRoleManagementRowDecoration(row, appearance);
     });
+    root.querySelectorAll?.('.sn2-role-manage-table--types[data-vertical]').forEach(table => this._syncRoleManagementTcy(table));
   },
 
   _markRoleManagementGridControls(row, rowIndex) {
@@ -1216,7 +1250,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     const headingRow = document.createElement('tr');
     headings.forEach((heading, columnIndex) => {
       const th = document.createElement('th');
-      th.textContent = heading.label;
+      if (isType && heading.column) {
+        const label = document.createElement('span');
+        label.className = 'sn2-role-heading-text';
+        label.textContent = heading.label;
+        th.appendChild(label);
+      } else th.textContent = heading.label;
       th.title = heading.tooltip;
       th.className = `sn2-role-manage-col sn2-role-manage-col--${heading.key.replace(/[^a-z0-9_-]/gi, '-')}`;
       if (heading.column) {
@@ -1310,6 +1349,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     }
     tbody.appendChild(this._buildRoleManagementNewRow(kind, adapter, panelContainer, headings.length, items.length + 1));
     table.appendChild(tbody);
+    if (table.hasAttribute('data-vertical')) this._syncRoleManagementTcy(table);
     this._bindRoleManagementGridNavigation(table);
     scroll.appendChild(table);
     section.appendChild(scroll);

@@ -1274,6 +1274,8 @@ class ScriptNoteEditor {
         textEl._snAiRuby = ts.aiRuby === true;
         if (textEl._snAiRuby) this._queueAiRuby?.(textEl);
         else {
+          textEl._snRubyTicket?.controller?.abort();
+          this._snRubyState?.pending.delete(textEl);
           textEl._snRubyTicket = null;
           textEl.querySelectorAll('[data-auto-ruby="ai"]').forEach(span => span.replaceWith(span.textContent));
         }
@@ -1640,6 +1642,7 @@ class ScriptNoteEditor {
 
   *_renderSteps(cooperative) {
     if (!this.host || !this.doc) return;
+    if (this._snRubyState && this._snRubyState.doc !== this.doc) this._stopAiRuby?.();
     const renderId = this._renderId = (this._renderId || 0) + 1;
     this._repackWrapForResize = null;
     this._wrapRowSizeUnchanged = null;
@@ -1934,6 +1937,7 @@ class ScriptNoteEditor {
           cell.setAttribute('aria-haspopup', 'menu');
           cell.setAttribute('aria-expanded', 'false');
           cell.setAttribute('aria-label', `${colLabel(col)}列メニュー`);
+          if (!this._readOnly) cell.dataset.gbTooltipKey = 'scenario.column';
           cell.addEventListener('click', (ev) => {
             ev.stopPropagation();
             if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }
@@ -2745,6 +2749,11 @@ class ScriptNoteEditor {
     const appendCell = (colId, cell) => {
       if (!cell) return;
       cell.dataset.colId = colId;
+      // data-align はセルの表示状態。配置ボタン用の説明より行の操作案内を優先する。
+      if (colId !== '_handle' && colId !== '_status') {
+        if (this._readOnly) cell.dataset.gbTooltipDisabled = 'true';
+        else cell.dataset.gbTooltipKey = 'scenario.row';
+      }
       const gridKey = `${row.id}\u001f${colId}`;
       if (this._gridCellSelection?.has(gridKey)) cell.classList.add('sn2-grid-cell-selected');
       el.appendChild(cell);
@@ -2758,7 +2767,7 @@ class ScriptNoteEditor {
       if (visCols._handle === false) handle.classList.add('gb-mobile-row-only');
       // 注意: HTML5 draggable は使わない (ドラッグ中 wheel がブロックされるため)。
       // pointer events ベースの自前ドラッグ (_bind 内) で移動を実装する。
-      // シナリオ上ではツールチップを出さない（title属性は付けない）
+      // ハンドルには行メニュー固有の案内を残す。
       // クリック（ドラッグなし）で行メニュー。Shift/Ctrl+クリックは従来どおり行選択。
       handle.dataset.e2eId = `sn-row-${rowId}-handle`;
       handle.setAttribute('aria-label', `${idx + 1}行目のメニュー`);
@@ -3226,7 +3235,8 @@ class ScriptNoteEditor {
       if (sel && sel.rangeCount && !sel.isCollapsed) return;
       // textEl がまだ DOM に接続されている必要がある
       if (!textEl.isConnected) return;
-      const offset = this._getTextOffset(textEl);
+      // 入力直後にセルを離れた場合、選択を復元するとフォーカスが戻りAIルビも保留される。
+      const offset = textEl.contains(document.activeElement) ? this._getTextOffset(textEl) : -1;
       // 既存装飾を剥がして text node を結合してから再適用する
       textEl.querySelectorAll('[data-auto-ruby], [data-auto-link], .sn2-tcy, .sn2-tcy-wide').forEach(span => {
         // data-ruby などユーザー定義のルビ span は剥がさない
@@ -6357,6 +6367,7 @@ class ScriptNoteEditor {
   // === 破棄 ===
 
   destroy() {
+    this._stopAiRuby?.();
     this._panSpacerLayout = null;
     this._closeRoleMenu();
     if (typeof this._closeRubyPopup === 'function') this._closeRubyPopup({ restoreFocus: false });
@@ -13602,6 +13613,37 @@ Object.assign(ScriptNoteEditor.prototype, {
     };
   },
 
+  _syncRoleManagementTcy(table) {
+    if (!table || !this._wrapTcy) return;
+    const vertical = table.hasAttribute('data-vertical');
+    const targets = table.querySelectorAll('.sn2-role-heading-text, [data-role-preview-column]');
+    for (const target of targets) {
+      const input = target.tagName === 'INPUT';
+      const label = input ? target.value : target.textContent;
+      if (input) target.parentElement.querySelector('.sn2-role-name-tcy')?.remove();
+      if (!vertical) {
+        if (!input && target.childElementCount) target.textContent = label;
+        continue;
+      }
+      // 本文と同じ規則で、区切り列だけ幅を圧縮せずに組む。flex 内でも一続きの文にする。
+      const flow = document.createElement('span');
+      flow.textContent = label;
+      const col = target.dataset.rolePreviewColumn;
+      this._wrapTcy(flow, col === '_gutter' || col === '_gutter2' ? 'sn2-tcy-wide' : 'sn2-tcy');
+      if (!flow.childElementCount) continue;
+      if (input) {
+        // input 内では文字の一部を横組みにできない。表示時だけ重ね、編集は元の入力欄で行う。
+        flow.className = 'sn2-role-name-tcy';
+        flow.setAttribute('aria-hidden', 'true');
+        flow.style.cssText = target.style.cssText;
+        target.after(flow);
+      } else {
+        target.replaceChildren(flow);
+      }
+    }
+    if (vertical && table.isConnected) this._adjustTcyAlignment?.(table);
+  },
+
   _syncRoleManagementDirection(viewMode) {
     const last = this._lastRoleManagementRender;
     if (last?.doc !== this.doc || !last.roleRoot?.isConnected) return;
@@ -13613,6 +13655,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     table.querySelectorAll('.sn2-role-column-resizer').forEach(handle =>
       handle.setAttribute('aria-orientation', vertical ? 'horizontal' : 'vertical'));
     this._applyRoleManagementColumnWidths(table, 'type');
+    this._syncRoleManagementTcy(table);
     table.parentElement.scrollTo(0, 0);
   },
 
@@ -13626,6 +13669,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         .map(table => ({ table, width: table.parentElement?.clientWidth || 0 }));
       widths.forEach(({ table, width }) => {
         this._applyRoleManagementColumnWidths(table, table.dataset.roleManagementKind, null, null, width);
+        if (table.hasAttribute('data-vertical')) this._adjustTcyAlignment?.(table);
       });
     };
     // 本文の再配置と表の構築を終えてから、描画直前に全表をまとめて測る。
@@ -13963,6 +14007,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       const row = preview.closest('.sn2-role-manage-row');
       if (row) this._applyRoleManagementRowDecoration(row, appearance);
     });
+    root.querySelectorAll?.('.sn2-role-manage-table--types[data-vertical]').forEach(table => this._syncRoleManagementTcy(table));
   },
 
   _markRoleManagementGridControls(row, rowIndex) {
@@ -14297,7 +14342,12 @@ Object.assign(ScriptNoteEditor.prototype, {
     const headingRow = document.createElement('tr');
     headings.forEach((heading, columnIndex) => {
       const th = document.createElement('th');
-      th.textContent = heading.label;
+      if (isType && heading.column) {
+        const label = document.createElement('span');
+        label.className = 'sn2-role-heading-text';
+        label.textContent = heading.label;
+        th.appendChild(label);
+      } else th.textContent = heading.label;
       th.title = heading.tooltip;
       th.className = `sn2-role-manage-col sn2-role-manage-col--${heading.key.replace(/[^a-z0-9_-]/gi, '-')}`;
       if (heading.column) {
@@ -14391,6 +14441,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     }
     tbody.appendChild(this._buildRoleManagementNewRow(kind, adapter, panelContainer, headings.length, items.length + 1));
     table.appendChild(tbody);
+    if (table.hasAttribute('data-vertical')) this._syncRoleManagementTcy(table);
     this._bindRoleManagementGridNavigation(table);
     scroll.appendChild(table);
     section.appendChild(scroll);
@@ -17452,18 +17503,27 @@ Object.assign(ScriptNoteEditor.prototype, {
       }
       this._showCellStylePopup(anchorEl, chara, colId, panelContainer, options);
     };
-    let aiRubyControl = null;
+    let aiRubyControl = null, aiRubyProvider = null;
     if (isTextCol && !isTypeOverride && this._canUseLocalAiRuby?.()) {
       aiRubyControl = document.createElement('label');
       aiRubyControl.className = 'gb-fmt-popup-group';
-      aiRubyControl.title = 'このPCのローカルLLMで読みを補います。手入力・シートのルビを優先します';
+      aiRubyControl.title = '手入力・シートのルビを優先します。Codex CLIは送信前に確認します';
+      aiRubyProvider = document.createElement('select');
+      aiRubyProvider.className = 'gb-select gb-select-sm';
+      aiRubyProvider.setAttribute('aria-label', 'AIルビの実行先');
+      aiRubyProvider.title = 'このシナリオの全タイプに適用し、次に開くシナリオの初期値にします';
+      aiRubyProvider.add(new Option('Codex CLI', 'codex'));
+      aiRubyProvider.add(new Option('ローカルLLM', 'local_llm'));
+      aiRubyProvider.value = this._aiRubyProvider();
+      aiRubyProvider.addEventListener('change', () => this._changeAiRubyProvider(aiRubyProvider.value));
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.dataset.e2eId = 'scriptnote-type-text-ai-ruby';
       input.checked = style.aiRuby === true;
       input.addEventListener('change', () => {
-        if (input.checked && this._snRubyState) this._snRubyState.failedUntil = 0;
         handleChange('aiRuby', input.checked);
+        if (input.checked) this._queueAiRuby();
+        else if (!this.doc.scenarioTypes.some(type => type.textStyle?.aiRuby)) this._stopAiRuby(true);
       });
       aiRubyControl.append(input, 'AIルビ');
     }
@@ -17476,7 +17536,7 @@ Object.assign(ScriptNoteEditor.prototype, {
       positionAnchor: this._detailMultiSelectionPositionAnchor(anchorEl, panelContainer),
       extraRow2: options.includeCountConfig === false ? [] : this._buildCountConfigFormatControls(colId, panelContainer),
       extraRow4: [
-        aiRubyControl,
+        aiRubyControl, aiRubyProvider,
         ...this._buildStyleCopyPasteControls(() => liveValues, applyCopiedStyle, STYLE_COPY_PROPS),
         this._styleDefaultButton('type', colId, () => Object.fromEntries(
           STYLE_COPY_PROPS.map(key => [key, liveValues[key]]))),
@@ -19323,7 +19383,8 @@ function _snRubyConfirmDelete(message) {
 // 手入力・シート・登録ルールを描画した後、まだ読みのない文字だけを装飾する。
 const SN2_AI_RUBY_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
-function _snAiRubySettings() {
+function _snAiRubySettings(cli) {
+  if (cli) return { confirmed: true };
   const {base_url, model} = typeof chatLocalLlmSettings === 'function' ? chatLocalLlmSettings() : {
     base_url: localStorage.getItem('chat-local-llm-base-url') || 'http://127.0.0.1:11434/v1',
     model: localStorage.getItem('chat-model:local_llm') || localStorage.getItem('chat-local-llm-model'),
@@ -19345,7 +19406,8 @@ function _snAiRubyNodes(cell) {
 function _snPaintAiRuby(cell, readings) {
   const words = readings.filter(pair => /^[一-鿿㐀-䶿々〆ヶ]{1,32}$/u.test(pair?.text)
     && /^[ぁ-ゖァ-ヺー]{1,64}$/u.test(pair?.ruby)).sort((a,b) => b.text.length - a.text.length);
-  if (!words.length) return;
+  if (!words.length) return 0;
+  let added = 0;
   const pattern = new RegExp(words.map(pair => pair.text).join('|'), 'gu');
   const lookup = new Map(words.map(pair => [pair.text, pair.ruby]));
   for (const node of _snAiRubyNodes(cell)) {
@@ -19353,6 +19415,7 @@ function _snPaintAiRuby(cell, readings) {
     let offset = 0;
     for (const match of node.data.matchAll(pattern)) {
       const span = document.createElement('span');
+      added++;
       span.dataset.autoRuby = 'ai';
       span.dataset.ruby = lookup.get(match[0]);
       span.textContent = match[0];
@@ -19363,6 +19426,24 @@ function _snPaintAiRuby(cell, readings) {
       fragment.append(node.data.slice(offset));
       node.replaceWith(fragment);
     }
+  }
+  return added;
+}
+
+// 応答本文・原稿・接続情報を進捗欄やコピー用の詳細に流さない。
+function _snAiRubyFailure(error, cli) {
+  if (cli) {
+    if (error?.status === 409) return '設定 → AI → CLI でCodex CLIを有効にしてください';
+    if (error?.status === 504) return 'Codex CLIの応答が時間切れになりました';
+    if (![402, 403, 429].includes(error?.status)) return 'Codex CLIの設定とログイン状態を確認してください';
+  }
+  switch (error?.status) {
+    case 402: return 'AIの利用上限を確認してください';
+    case 403: return 'このPCのMeldexでAIルビを実行してください';
+    case 429: return '別のAI処理が実行中です。少し待って再試行してください';
+    case 503: return 'ローカルLLMに接続できません。起動と接続先を確認してください';
+    case 504: return 'ローカルLLMの応答が時間切れになりました';
+    default: return '読みを取得できません。ローカルLLMの設定とモデルを確認してください';
   }
 }
 
@@ -19375,18 +19456,50 @@ Object.assign(ScriptNoteEditor.prototype, {
       && typeof apiPost === 'function' && !window.MeldexRuntimeAdapter?.isBrowserDataMode?.();
   },
 
-  _queueAiRuby(cell) {
+  _aiRubyProvider() {
+    return this._snRubyProvider ??= localStorage.getItem('sn-ai-ruby-provider') === 'local_llm' ? 'local_llm' : 'codex';
+  },
+
+  _changeAiRubyProvider(provider) {
+    this._stopAiRuby();
+    this._snRubyProvider = provider === 'local_llm' ? 'local_llm' : 'codex';
+    localStorage.setItem('sn-ai-ruby-provider', this._snRubyProvider);
+    this.host.querySelectorAll('.sn2-row .sn2-text').forEach(cell => {
+      if (!cell._snAiRuby) return;
+      cell.querySelectorAll('[data-auto-ruby="ai"]').forEach(span => span.replaceWith(span.textContent));
+      cell.normalize();
+      this._queueAiRuby(cell);
+    });
+    this._adjustRubySpacing?.();
+  },
+
+  _stopAiRuby(keepCache = false) {
+    const state = this._snRubyState;
+    if (!state) return;
+    clearTimeout(state.timer);
+    state.pending.clear();
+    state.controller?.abort();
+    state.progress?.dispose();
+    this._snRubyState = keepCache
+      ? { doc: this.doc, pending: new Map(), cache: state.cache, nextRequest: state.nextRequest }
+      : null;
+  },
+
+  _retryAiRuby(state) {
+    if (state !== this._snRubyState || state.doc !== this.doc || !this.host?.isConnected) return;
+    state.failedUntil = 0;
+    this._queueAiRuby();
+  },
+
+  // 明示的にオンにした時は、対象行がなくても確認結果を表示する。
+  _queueAiRuby(cell = null) {
     const ticket = {};
-    cell._snRubyTicket = ticket;
-    if (!cell._snAiRuby || !this._canUseLocalAiRuby()) return;
-    const state = this._snRubyState ||= { pending: new Map(), cache: new Map() };
-    if (state.doc !== this.doc) {
-      state.doc = this.doc;
-      state.pending.clear();
-      state.cache.clear();
-      state.failedUntil = 0;
-    }
-    state.pending.set(cell, ticket);
+    if (cell) cell._snRubyTicket = ticket;
+    if ((cell && !cell._snAiRuby) || !this._canUseLocalAiRuby()) return;
+    if (this._snRubyState && this._snRubyState.doc !== this.doc) this._stopAiRuby();
+    const state = this._snRubyState ||= { doc: this.doc, pending: new Map(), cache: new Map() };
+    if (cell) state.pending.set(cell, ticket);
+    else state.explicit = true;
     if (!state.timer && !state.running) {
       state.timer = setTimeout(() => this._drainAiRuby(state), 200);
     }
@@ -19395,29 +19508,80 @@ Object.assign(ScriptNoteEditor.prototype, {
   async _drainAiRuby(state) {
     state.timer = null;
     state.running = true;
+    const cli = this._aiRubyProvider() === 'codex';
+    let processed = 0, added = 0, deferred = false;
+    const active = () => this._snRubyState === state && this.doc === state.doc;
+    const label = this.doc.title ? 'AIルビ　' + this.doc.title : 'AIルビ';
+    const show = phase => {
+      if (!active()) return;
+      if (!state.progress || state.progress.getState().status !== 'running') {
+        state.progress?.dispose();
+        state.progress = window.MeldexOperationProgress?.begin({
+          kind: 'scenario-ai-ruby', label, phase, background: true, showImmediately: true,
+        });
+      }
+      return state.progress;
+    };
+    const report = phase => show(phase)?.update({
+      phase, processed, total: processed + 1 + state.pending.size, message: `ルビ ${added}か所`,
+    });
     try {
-      while (state.pending.size) {
+      if (!state.explicit && (state.declined || state.failedUntil > Date.now())) {
+        state.pending.clear();
+        return;
+      }
+      if (state.interrupted) {
+        // 再試行・再開のどちらでも、現在の原稿から未処理行だけを拾い直す。
+        state.interrupted = false;
+        state.failedUntil = 0;
+        this.host.querySelectorAll('.sn2-row .sn2-text').forEach(cell => {
+          if (cell._snAiRuby && !cell._snRubyTicket?.done) this._queueAiRuby(cell);
+        });
+      }
+      // 再描画前のセルや、手入力・シートで読みが揃った行は分母に含めない。
+      for (const [cell, ticket] of state.pending) {
+        if (!cell.isConnected || !this.host?.contains(cell) || !cell._snAiRuby
+            || cell._snRubyTicket !== ticket || !_snAiRubyNodes(cell).length) state.pending.delete(cell);
+      }
+      if (state.explicit) show('対象行を確認中');
+      while (active() && state.pending.size) {
         const [cell, ticket] = state.pending.entries().next().value;
         state.pending.delete(cell);
         const doc = this.doc;
-        const current = () => cell.isConnected && this.host?.contains(cell) && this.doc === doc
+        const current = () => active() && cell.isConnected && this.host?.contains(cell) && this.doc === doc
           && cell._snAiRuby && cell._snRubyTicket === ticket;
         const editing = () => {
           if (!cell.contains(document.activeElement)) return false;
+          deferred = true;
           if (!cell._snRubyAwaitBlur) {
             cell._snRubyAwaitBlur = true;
             cell.addEventListener('focusout', () => {
               cell._snRubyAwaitBlur = false;
-              if (cell.isConnected && cell._snAiRuby) this._queueAiRuby(cell);
+              if (active() && cell.isConnected && cell._snAiRuby) this._queueAiRuby(cell);
             }, {once: true});
           }
           return true;
         };
         if (!current() || editing() || !this._canUseLocalAiRuby() || !_snAiRubyNodes(cell).length) continue;
-        if (state.failedUntil > Date.now()) continue;
         const text = cell.textContent;
         try {
-          const settings = _snAiRubySettings();
+          if (cli && !state.confirmed) {
+            const accepted = await cfConfirm(
+              'このシナリオでAIルビがオンの行の本文を、本人のCodex CLI経由でOpenAIに送信します。開いている間は編集後も自動で送信し、CLIの利用枠を消費します。続けますか？',
+              {okLabel: 'Codex CLIで開始', cancelLabel: '送信しない'});
+            if (!active()) return;
+            if (!accepted) {
+              state.declined = state.interrupted = true;
+              state.pending.clear();
+              show('保留')?.fail({label, error: '送信を見送りました。ローカルLLMは書式設定で選べます',
+                retry: () => this._retryAiRuby(state)});
+              return;
+            }
+            state.confirmed = true;
+            state.declined = false;
+            if (!current() || cell.textContent !== text || editing()) continue;
+          }
+          const settings = _snAiRubySettings(cli);
           if (!settings) throw new Error('local');
           const results = [];
           // 長文でもリクエストを直列化し、同じ設定・本文の再描画では再生成しない。
@@ -19428,31 +19592,58 @@ Object.assign(ScriptNoteEditor.prototype, {
             let pairs = state.cache.get(key);
             if (!pairs) {
               const wait = (state.nextRequest || 0) - Date.now();
-              if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+              if (wait > 0) {
+                report('次の行を待機中');
+                await new Promise(resolve => setTimeout(resolve, wait));
+              }
               if (!current() || cell.textContent !== text || editing() || !this._canUseLocalAiRuby()
-                  || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings())) break;
-              const response = await apiPost('/chat/local-llm/ruby', {...settings, text: chunk},
-                {silentError: true, timeoutMs: 50000, redirect: 'error'});
+                  || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings(cli))) break;
+              report(cli ? 'Codex CLIの応答待ち' : 'ローカルLLMの応答待ち');
+              state.controller = ticket.controller = new AbortController();
+              const response = await apiPost(cli ? '/chat/cli/ruby' : '/chat/local-llm/ruby', {...settings, text: chunk},
+                {silentError: true, timeoutMs: cli ? 100000 : 50000, redirect: 'error', signal: state.controller.signal});
               state.nextRequest = Date.now() + 1050;
               if (!Array.isArray(response?.readings)) throw new Error('invalid');
               pairs = response.readings;
-              if (this.doc !== doc) break;
+              if (!active() || this.doc !== doc) break;
               if (state.cache.size >= 256) state.cache.delete(state.cache.keys().next().value);
               state.cache.set(key, pairs);
             }
             results.push(...pairs);
           }
           if (!current() || cell.textContent !== text || editing()
-              || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings())) continue;
-          _snPaintAiRuby(cell, results);
+              || JSON.stringify(settings) !== JSON.stringify(_snAiRubySettings(cli))) continue;
+          added += _snPaintAiRuby(cell, results);
+          // 読み候補が一部の語だけでも、同じ入力の確認は完了。編集時は新しいticketになる。
+          ticket.done = true;
+          processed++;
           this._adjustRubySpacing?.();
-        } catch {
+        } catch (error) {
           if (!current()) continue;
+          state.interrupted = true;
           state.failedUntil = Date.now() + 30000;
-          if (typeof showStatus === 'function') showStatus('AIルビを取得できません。このPCのローカルLLM設定を確認し、AIルビを入れ直してください', true);
+          state.pending.clear();
+          const reason = _snAiRubyFailure(error, cli);
+          const progress = show('停止');
+          if (progress) progress.fail({
+            label, error: reason, retry: () => this._retryAiRuby(state),
+            details: [{message: `${processed}行を処理、${added}か所にルビを追加しました。再試行すると残りを確認します。`}],
+          });
+          else if (typeof showStatus === 'function') showStatus(reason, true);
+          return;
+        } finally {
+          state.controller = ticket.controller = null;
         }
       }
+      if (active() && state.progress?.getState().status === 'running') {
+        const result = processed ? `${processed}行を確認、ルビ ${added}か所` : '読みを補う漢字はありません';
+        state.progress.succeed({
+          label, dismissMs: 4000,
+          summary: deferred ? (processed ? result + '。' : '') + '編集中の行はセルを離れると処理します' : result,
+        });
+      }
     } finally {
+      state.explicit = false;
       state.running = false;
     }
   },

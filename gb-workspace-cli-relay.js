@@ -722,9 +722,9 @@
         <div class="gb-check-help-row">
           <label class="gb-check">
             <input id="settings-workspace-cli-enabled" type="checkbox" ${config?.enabled ? 'checked' : ''}>
-            <span>ワークスペースチャットから管理者PCのCLIへ依頼できるようにする</span>
+            <span>管理者本人の端末から、このPCのCLIへ依頼できるようにする</span>
           </label>
-          ${fieldHelp('このPCが起動中の時だけ、共有ワークスペース内のCLI依頼を処理します。')}
+          ${fieldHelp('このPCの所有者を1人に特定でき、ワークスペースでも所有者として承認された本人の依頼だけを処理します。他のメンバーは各自のAPIキーまたはCLIを使ってください。')}
         </div>
         <div id="settings-workspace-cli-runtime-status" class="gb-section-desc" style="margin-top:6px;" data-e2e-id="settings-workspace-cli-runtime-status">${_htmlEsc(_formatRelayRuntimeStatusLine(config?.status))}</div>
         <div style="display:grid;grid-template-columns:minmax(120px,1fr) 90px;gap:8px;margin-top:8px;">
@@ -733,10 +733,10 @@
         </div>
         <div class="gb-check-help-row" style="margin-top:8px;">
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;flex:1;min-width:0;">
-            <span>管理者AIに依頼した時に使うCLI</span>
+            <span>本人の依頼に使うCLI</span>
             <select id="settings-workspace-cli-provider" class="gb-select gb-select-medium" data-e2e-id="settings-workspace-cli-provider">${_relayProviderOptionsHtml(config?.provider)}</select>
           </label>
-          ${fieldHelp('メンバーの依頼は常にCodex CLIの読み取り専用で実行され、この選択は影響しません。')}
+          ${fieldHelp('ほかのメンバーは利用できません。本人からの依頼も読み取り専用です。')}
         </div>
         <label class="gb-check" style="margin-top:8px;">
           <input id="settings-workspace-cli-all-workspaces" type="checkbox" ${(config?.enabled_workspace_ids || []).length ? '' : 'checked'}>

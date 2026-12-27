@@ -1488,6 +1488,7 @@
   // === 破棄 ===
 
   destroy() {
+    this._stopAiRuby?.();
     this._panSpacerLayout = null;
     this._closeRoleMenu();
     if (typeof this._closeRubyPopup === 'function') this._closeRubyPopup({ restoreFocus: false });

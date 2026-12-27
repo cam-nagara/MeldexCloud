@@ -446,6 +446,17 @@
 .sn2-role-manage-table[data-vertical] .sn2-role-name-editor .sn2-role-name-preview {
   padding-bottom: 19px;
 }
+.sn2-role-name-tcy {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 5px 3px 19px;
+  overflow: hidden;
+  align-content: center;
+  pointer-events: none;
+}
+.sn2-role-name-editor input:read-only:has(+ .sn2-role-name-tcy) { opacity: 0; }
+.sn2-role-name-editor input:read-write + .sn2-role-name-tcy { display: none; }
 .sn2-role-manage-table[data-vertical] .sn2-role-style-trigger {
   top: auto;
   bottom: 2px;
