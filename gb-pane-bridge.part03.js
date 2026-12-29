@@ -658,6 +658,9 @@
     _mountFloatingAnnotationUi();
     const detailSourcePaneId = _isDetailSyncSourcePane(paneId) ? paneId : (GBLayout.activePane || paneId);
     _syncDetailForActivePane(detailSourcePaneId);
+    window.MeldexTagManagement?.flushDeferredTargetSync?.();
+    window._flushDeferredFileInfoPanel?.();
+    document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
     _syncFollowingVersionTabs();
     _syncToolButtonStates();
     if (typeof GBAppLayouts !== 'undefined' && typeof GBAppLayouts.syncButtons === 'function') {

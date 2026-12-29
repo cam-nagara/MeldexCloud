@@ -189,11 +189,20 @@
   }
 
   function atQueueSettingsSave(host, state, updates, options) {
+    const previousValues = {};
+    Object.keys(updates || {}).forEach(key => {
+      previousValues[key] = Array.isArray(state.settings?.[key])
+        ? [...state.settings[key]]
+        : state.settings?.[key];
+    });
     state.settings = { ...state.settings, ...(updates || {}) };
     const revision = Number(state.persistRevision || 0) + 1;
     state.persistRevision = revision;
     const saveState = host?.querySelector?.('[data-at-save-state]');
     if (saveState) saveState.textContent = '保存中…';
+    const reservation = !options?.skipHistory && isAutoTagRuntimeAvailable()
+      ? window.MeldexGlobalTags?.reserveTagHistory?.('自動タグ付け設定を変更')
+      : null;
     const task = atPersistSettings(updates).then(result => {
       if (state.persistRevision === revision) {
         state.settings = { ...state.settings, ...(result?.settings || {}) };
@@ -209,10 +218,23 @@
           });
         }
       }
+      reservation?.fill(
+        async () => {
+          const undone = await atPersistSettings(previousValues);
+          state.settings = { ...state.settings, ...(undone?.settings || previousValues) };
+          invalidateAutoTagBundleCache();
+        },
+        async () => {
+          const redone = await atPersistSettings(updates);
+          state.settings = { ...state.settings, ...(redone?.settings || updates) };
+          invalidateAutoTagBundleCache();
+        },
+      );
       invalidateAutoTagBundleCache();
       if (!options?.silent) atStatus('自動タグ付け設定を保存しました');
       return result?.settings || state.settings;
     }).catch(error => {
+      reservation?.cancel?.();
       if (state.persistRevision === revision) {
         const currentSaveState = host?.querySelector?.('[data-at-save-state]');
         if (currentSaveState) currentSaveState.textContent = '保存できませんでした';
@@ -716,23 +738,57 @@
       try {
         const file = input.files?.[0];
         if (!file) return;
+        const resolvedSource = sourceFolder || atSourceFolderForPath(targetPath);
+        const beforeCatalog = await window.MeldexGlobalTags?.loadTags?.(resolvedSource).catch(() => null);
+        const beforeTags = Array.isArray(beforeCatalog?.tags) ? structuredClone(beforeCatalog.tags) : null;
+        const beforeGroups = Array.isArray(beforeCatalog?.groups) ? structuredClone(beforeCatalog.groups) : null;
+        const reservation = beforeTags && beforeGroups && window.MeldexGlobalTags?.restoreCatalogSnapshot
+          ? window.MeldexGlobalTags?.reserveTagHistory?.('CSVからタグ辞書を取り込む')
+          : null;
         const payload = atDictionaryPayload({
           csv_text: await file.text(),
           preset_name: String(file.name || '').replace(/\.csv$/i, '') || '標準',
         }, targetPath, sourceFolder);
-        const result = typeof runBackgroundJob === 'function'
-          ? await runBackgroundJob('/auto-tag/dictionary/import', payload, {
-            onProgress(progress) {
-              const message = progress?.message
-                || (typeof formatJobProgress === 'function'
-                  ? formatJobProgress(progress, { unit: '件', defaultPhase: 'タグ辞書へ取込中' })
-                  : 'タグ辞書へ取り込んでいます…');
-              atStatus(message);
-            },
-          })
-          : await apiPost('/auto-tag/dictionary/import', payload, { silentError: true, timeoutMs: 300000 });
-        window.MeldexGlobalTags?.invalidateTagsCatalogCache?.(sourceFolder || atSourceFolderForPath(targetPath));
+        let result;
+        try {
+          result = typeof runBackgroundJob === 'function'
+            ? await runBackgroundJob('/auto-tag/dictionary/import', payload, {
+              onProgress(progress) {
+                const message = progress?.message
+                  || (typeof formatJobProgress === 'function'
+                    ? formatJobProgress(progress, { unit: '件', defaultPhase: 'タグ辞書へ取込中' })
+                    : 'タグ辞書へ取り込んでいます…');
+                atStatus(message);
+              },
+            })
+            : await apiPost('/auto-tag/dictionary/import', payload, { silentError: true, timeoutMs: 300000 });
+        } catch (err) {
+          reservation?.cancel?.();
+          throw err;
+        }
+        window.MeldexGlobalTags?.invalidateTagsCatalogCache?.(resolvedSource);
         invalidateAutoTagBundleCache();
+        if (reservation) {
+          const afterCatalog = await window.MeldexGlobalTags?.loadTags?.(resolvedSource).catch(() => null);
+          const afterTags = Array.isArray(afterCatalog?.tags) ? structuredClone(afterCatalog.tags) : null;
+          const afterGroups = Array.isArray(afterCatalog?.groups) ? structuredClone(afterCatalog.groups) : null;
+          if (afterTags && afterGroups) {
+            reservation.fill(
+              async () => {
+                await window.MeldexGlobalTags.restoreCatalogSnapshot(beforeTags, beforeGroups, resolvedSource);
+                invalidateAutoTagBundleCache();
+                await window.MeldexTagManagement?.refresh?.(false);
+              },
+              async () => {
+                await window.MeldexGlobalTags.restoreCatalogSnapshot(afterTags, afterGroups, resolvedSource);
+                invalidateAutoTagBundleCache();
+                await window.MeldexTagManagement?.refresh?.(false);
+              },
+            );
+          } else {
+            reservation.cancel?.();
+          }
+        }
         await window.MeldexTagManagement?.refresh?.(false);
         atStatus(`${result?.imported || 0}件を自動タグ辞書へ取り込みました`);
       } catch (error) {

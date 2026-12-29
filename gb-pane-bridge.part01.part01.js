@@ -1326,6 +1326,9 @@ const GBPaneBridge = (() => {
       _mountFloatingAnnotationUi();
       // 詳細パネル・ビューワーをアクティブペインに同期
       _syncDetailForActivePane(GBLayout.activePane);
+      window.MeldexTagManagement?.flushDeferredTargetSync?.();
+      window._flushDeferredFileInfoPanel?.();
+      document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
       // ツールボタンの active 状態をパネル表示状態に同期
       _syncToolButtonStates();
       if (typeof GBAppLayouts !== 'undefined' && typeof GBAppLayouts.syncButtons === 'function') {

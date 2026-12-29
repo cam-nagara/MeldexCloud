@@ -103,9 +103,15 @@
     return own || 'var(--accent)';
   }
 
+  const _jaCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+    ? new Intl.Collator('ja')
+    : null;
+
   function compareCatalogRows(a, b) {
     return Number(a?.sort_index || 0) - Number(b?.sort_index || 0)
-      || String(a?.name || '').localeCompare(String(b?.name || ''), 'ja');
+      || (_jaCollator
+        ? _jaCollator.compare(String(a?.name || ''), String(b?.name || ''))
+        : String(a?.name || '').localeCompare(String(b?.name || ''), 'ja'));
   }
 
   function groupOrderMap(groups) {
@@ -433,6 +439,32 @@
     return publishTagsCatalogMutation('tag-deleted', result, sourceFolder);
   }
 
+  async function mergeTag(sourceId, targetId, sourceFolder) {
+    const result = await apiPost('/global-tags/merge', withSourcePayload({
+      source_id: sourceId,
+      target_id: targetId,
+    }, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('tag-merged', result, sourceFolder);
+  }
+
+  async function restoreMergedTag(snapshot, sourceFolder) {
+    const result = await apiPost('/global-tags/merge/restore', withSourcePayload(snapshot || {}, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('tag-merge-restored', result, sourceFolder);
+  }
+
+  async function restoreCatalogSnapshot(tags, groups, sourceFolder) {
+    const result = await apiPost('/global-tags/catalog/restore', withSourcePayload({ tags, groups }, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('catalog-restored', result, sourceFolder);
+  }
+
+  async function manageAutoTagPreset(action, payload, sourceFolder) {
+    const result = await apiPost('/auto-tag/presets/manage', withSourcePayload({
+      action,
+      ...(payload || {}),
+    }, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('preset-managed', result, sourceFolder);
+  }
+
   // ============================================================
   // API ラッパー (タググループ)
   // ============================================================
@@ -720,6 +752,83 @@
       ? await window.MeldexAdminTagDictionary.mergeTargetTags(targetPath, result)
       : result;
     return publishTargetTagsMutation(targetPath, merged, sourceFolder);
+  }
+
+  async function bulkUpdateTargetTags(paths, changes, options) {
+    const normalizedPaths = [...new Set((Array.isArray(paths) ? paths : []).map(normalizeTargetPath).filter(Boolean))];
+    if (!normalizedPaths.length) return { ok: true, results: [] };
+    const sourceFolder = normalizedSourceFolder(options?.sourceFolder) || sourceFolderForTarget(normalizedPaths[0]);
+    const result = await apiFetch('/global-tags/targets/bulk', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withSourcePayload({
+        paths: normalizedPaths,
+        add: Array.isArray(changes?.add) ? changes.add : [],
+        remove: Array.isArray(changes?.remove) ? changes.remove : [],
+      }, sourceFolder)),
+      keepalive: true,
+      silentError: true,
+    });
+    const rows = Array.isArray(result?.results) ? result.results : [];
+    rows.forEach(row => {
+      if (row?.path) publishTargetTagsMutation(row.path, { ok: true, ...row, source_folder: result.source_folder || sourceFolder }, sourceFolder);
+    });
+    return result;
+  }
+
+  async function setTargetTags(path, tagValues, options) {
+    const targetPath = normalizeTargetPath(path);
+    const sourceFolder = normalizedSourceFolder(options?.sourceFolder) || sourceFolderForTarget(targetPath);
+    const previousTags = options?.previousTags || (await loadTargetTags(targetPath, sourceFolder).catch(() => null))?.tags || [];
+    const prevValues = previousTags.map(tag => tag?.id || tag?.name || tag).filter(Boolean);
+    const nextList = Array.isArray(tagValues) ? tagValues : [];
+    const lane = tagHistoryLane(targetPath);
+    const reservation = options?.skipHistory ? null : reserveTagHistory('タグを付け替える', lane);
+    const put = values => apiFetch('/global-tags/target', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withSourcePayload({ path: targetPath, tags: values }, sourceFolder)),
+      silentError: true,
+    }).then(res => publishTargetTagsMutation(targetPath, res, sourceFolder));
+    try {
+      const result = await put(nextList);
+      const nextIds = (Array.isArray(result?.tags) ? result.tags : []).map(tag => tag?.id || tag?.name).filter(Boolean);
+      reservation?.fill(
+        async () => { await put(prevValues); },
+        async () => { await put(nextIds); },
+      );
+      return result;
+    } catch (err) {
+      reservation?.cancel?.();
+      throw err;
+    }
+  }
+
+  function tagHistoryLane(path = '') {
+    if (!path) return '';
+    const scope = window.GBAnnotationSurfaces?.historyScope?.() || '';
+    const normalized = typeof _normalizeAnnotationTargetPath === 'function'
+      ? _normalizeAnnotationTargetPath(path) : String(path || '').replace(/\\/g, '/');
+    return normalized && scope.startsWith('annotation:' + normalized + '#') ? scope : '';
+  }
+
+  function reserveTagHistory(label, scope = tagHistoryLane()) {
+    if (typeof historyReserve === 'function') {
+      return historyReserve(label, scope, '', { preserveRedoOnCancel: true });
+    }
+    const local = window.MeldexViewerHistory?.reserve?.(label);
+    if (!local) return null;
+    return {
+      fill(undoFn, redoFn) {
+        return local.capture(() => window.MeldexViewerHistory.push(label, undoFn, redoFn));
+      },
+      cancel() { return local.cancel(); },
+    };
+  }
+
+  function pushTagHistory(label, undoFn, redoFn, scope = tagHistoryLane()) {
+    if (typeof historyPush === 'function') return historyPush(label, undoFn, redoFn, scope);
+    return window.MeldexViewerHistory?.push?.(label, undoFn, redoFn) || false;
   }
 
   // Reuse exact existing definitions. Memo saves explicitly opt in to creating
@@ -1036,13 +1145,36 @@
   }
 
   function bindTargetTagEditor(targetPath, ui, refresh) {
+    if (typeof window.addEventListener === 'function') {
+      const targetKey = normalizeTargetPath(targetPath).replace(/\\/g, '/').toLowerCase();
+      const onChanged = event => {
+        if (!ui.chips.isConnected) {
+          window.removeEventListener('meldex:target-tags-changed', onChanged);
+          return;
+        }
+        const evKey = normalizeTargetPath(event?.detail?.path).replace(/\\/g, '/').toLowerCase();
+        if (evKey !== targetKey) return;
+        if (event?.detail?.data) renderTargetEditorTagsData(targetPath, ui, refresh, event.detail.data);
+        else refresh({ force: true });
+      };
+      window.addEventListener('meldex:target-tags-changed', onChanged);
+    }
     const addCurrent = async () => {
       if (ui.mutationBlocked) return;
       const name = ui.input.value.trim();
       if (!name) return;
+      const priorTags = Array.isArray(ui.renderedTagData?.tags) ? ui.renderedTagData.tags : [];
+      const hadTag = priorTags.some(t => String(t?.name || '').trim().toLowerCase() === name.toLowerCase());
+      const reservation = hadTag ? null : reserveTagHistory(`タグ「${name}」を追加`, tagHistoryLane(targetPath));
       ui.add.disabled = true;
       try {
         const saved = await addTargetTag(targetPath, name);
+        const addedTag = (Array.isArray(saved?.tags) ? saved.tags : [])
+          .find(t => String(t?.name || '').trim().toLowerCase() === name.toLowerCase()) || { name };
+        reservation?.fill(
+          async () => { await removeTargetTag(targetPath, addedTag); },
+          async () => { await addTargetTag(targetPath, addedTag); },
+        );
         ui.input.value = '';
         await refresh({ saved });
         await refreshTargetTagOptions(ui.datalist, targetPath);
@@ -1050,6 +1182,7 @@
           window.MeldexTagManagement.refresh();
         }
       } catch (err) {
+        reservation?.cancel?.();
         renderTargetEditorError(ui.msg, 'タグを追加できませんでした', err, refresh);
       } finally {
         ui.add.disabled = !!ui.mutationBlocked;
@@ -1125,10 +1258,17 @@
         globalTagsRole: 'target-remove',
       },
       async onRemove() {
+        const reservation = reserveTagHistory(`タグ「${displayName || tagKey}」を外す`, tagHistoryLane(path));
         try {
           const saved = await removeTargetTag(path, tag);
+          if (saved?.cancelled) { reservation?.cancel?.(); return; }
+          reservation?.fill(
+            async () => { await addTargetTag(path, tag); },
+            async () => { await removeTargetTag(path, tag); },
+          );
           await refresh({ saved });
         } catch (err) {
+          reservation?.cancel?.();
           if (typeof onError === 'function') onError('タグを外せませんでした: ' + targetTagErrorReason(err));
         }
       },
@@ -1315,6 +1455,9 @@
     updateTag,
     updateTagOrder,
     deleteTag,
+    mergeTag,
+    restoreMergedTag,
+    restoreCatalogSnapshot,
     // グループ
     loadGroups,
     createGroup,
@@ -1325,6 +1468,7 @@
     // プリセット / 自動タグ
     loadAutoTagPresets,
     installAutoTagPreset,
+    manageAutoTagPreset,
     resolveTagDictionaryConflict,
     autoTag,
     // 対象ファイル別
@@ -1334,7 +1478,12 @@
     invalidateTargetTagsCache,
     addTargetTag,
     removeTargetTag,
+    setTargetTags,
     updateTargetTags,
+    bulkUpdateTargetTags,
+    tagHistoryLane,
+    reserveTagHistory,
+    pushTagHistory,
     mergeExistingTagNames,
     retryQuickMemoAssignments,
     searchByTag,

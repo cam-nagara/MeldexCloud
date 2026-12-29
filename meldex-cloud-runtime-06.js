@@ -21814,6 +21814,11 @@ const GBLayout = (() => {
         icon.classList.toggle('active', active);
         icon.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
+      if (!collapsed) {
+        window.MeldexTagManagement?.flushDeferredTargetSync?.();
+        window._flushDeferredFileInfoPanel?.();
+        document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
+      }
     }
     return true;
   }
@@ -24858,8 +24863,11 @@ class ContextRailComponent extends ToolComponent {
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'gb-context-target-body';
     this.el.append(this.targetHeaderEl, this.bodyEl);
+    this._deferredWhileHidden = false;
     this._onTargetChanged = () => this.renderTarget();
+    this._onRightRailRevealed = () => { if (this._deferredWhileHidden) this.renderTarget(); };
     document.addEventListener('meldex:option-target-changed', this._onTargetChanged);
+    document.addEventListener('meldex:right-rail-revealed', this._onRightRailRevealed);
     return this.el;
   }
 
@@ -24874,7 +24882,9 @@ class ContextRailComponent extends ToolComponent {
 
   destroy() {
     document.removeEventListener('meldex:option-target-changed', this._onTargetChanged);
+    document.removeEventListener('meldex:right-rail-revealed', this._onRightRailRevealed);
     this._onTargetChanged = null;
+    this._onRightRailRevealed = null;
     super.destroy();
   }
 
@@ -24911,6 +24921,15 @@ class InformationComponent extends ContextRailComponent {
 
   async renderTarget() {
     if (!this.el) return;
+    if (this.el.isConnected && (
+      this._active === false
+      || !this.el.getClientRects().length
+      || this.el.closest('#mn-right-drawer:not(.open)')
+    )) {
+      this._deferredWhileHidden = true;
+      return;
+    }
+    this._deferredWhileHidden = false;
     const ctx = _railContextSnapshot();
     if (window.MeldexEmbeddedMetadata?.hasPendingMemos?.()) {
       if (await window.MeldexEmbeddedMetadata.flushPendingMemos() === false) return false;
@@ -24949,7 +24968,11 @@ class BacklinksComponent extends ContextRailComponent {
   renderTarget() {
     // 折り畳んだドックはDOMに残り、対象変更イベントだけは届く。
     if (!this._active || !this.el?.isConnected || !this.el.getClientRects().length
-        || this.el.closest('#mn-right-drawer:not(.open)')) return;
+        || this.el.closest('#mn-right-drawer:not(.open)')) {
+      this._deferredWhileHidden = true;
+      return;
+    }
+    this._deferredWhileHidden = false;
     const ctx = _railContextSnapshot();
     this._renderTargetHeader(ctx);
     if (ctx.targets[0]?.kind === 'folder') return this._empty('フォルダそのものはバックリンクの対象外です');
@@ -69966,29 +69989,53 @@ function _sn2StopSep() {
     return root ? digest(new TextEncoder().encode(String(root))) : '';
   }
 
-  async function handleFor(key, value, alias) {
-    const db = await new Promise((resolve, reject) => {
+  let handleDbPromise = null;
+  const cachedHandles = new Map();
+
+  function openHandleDb() {
+    if (handleDbPromise) return handleDbPromise;
+    handleDbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open('meldex-paint-handles', 1);
       req.onupgradeneeded = () => req.result.createObjectStore('links');
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        req.result.onclose = () => { handleDbPromise = null; };
+        resolve(req.result);
+      };
+      req.onerror = () => { handleDbPromise = null; reject(req.error); };
     });
-    try {
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction('links', value ? 'readwrite' : 'readonly');
-        const store = tx.objectStore('links');
-        const request = value ? store.put(value, key) : store.get(key);
-        if (value && alias && alias !== key) store.put(value, alias);
-        tx.oncomplete = () => resolve(request.result);
-        tx.onabort = () => reject(tx.error);
-      });
-    } finally { db.close(); }
+    return handleDbPromise;
+  }
+
+  async function handleFor(key, value, alias) {
+    if (!value && cachedHandles.has(key)) return cachedHandles.get(key);
+    const db = await openHandleDb();
+    const result = await new Promise((resolve, reject) => {
+      const tx = db.transaction('links', value ? 'readwrite' : 'readonly');
+      const store = tx.objectStore('links');
+      const request = value ? store.put(value, key) : store.get(key);
+      if (value && alias && alias !== key) store.put(value, alias);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error);
+    });
+    if (value) {
+      cachedHandles.set(key, value);
+      if (alias && alias !== key) cachedHandles.set(alias, value);
+    } else if (result) {
+      cachedHandles.set(key, result);
+    }
+    return result;
+  }
+
+  async function readWithRaw(dir, name) {
+    const fileHandle = await dir.getFileHandle(name);
+    const file = await fileHandle.getFile();
+    if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
+    const raw = await file.text();
+    return { raw, data: JSON.parse(raw), fileHandle };
   }
 
   async function read(dir, name) {
-    const file = await (await dir.getFileHandle(name)).getFile();
-    if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
-    return JSON.parse(await file.text());
+    return (await readWithRaw(dir, name)).data;
   }
 
   function supports(source, name) {
@@ -70072,8 +70119,13 @@ function _sn2StopSep() {
     if (!dir && existingOnly) return null;
     if (!dir || await dir.requestPermission({mode:'readwrite'}) !== 'granted')
       dir = await window.showDirectoryPicker({mode:'readwrite', id:'meldpaint-exchange'});
-    let snapshot;
-    try { snapshot = await read(dir, 'paint.json'); }
+    let snapshot, snapshotRaw, paintHandle;
+    try {
+      const loaded = await readWithRaw(dir, 'paint.json');
+      snapshot = loaded.data;
+      snapshotRaw = loaded.raw;
+      paintHandle = loaded.fileHandle;
+    }
     catch (error) {
       if (error.name !== 'NotFoundError' || key !== 'schedule') throw error;
       throw new Error('先にPaintで連携用ワークスペースIDを指定し、予定を連携フォルダに保存してください');
@@ -70090,9 +70142,13 @@ function _sn2StopSep() {
       await check();
     }
     async function check() {
-      const latest = await read(dir, 'paint.json');
+      const file = await paintHandle.getFile();
+      if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
+      const raw = await file.text();
+      if (raw === snapshotRaw && (!supports(snapshot, 'roster-v1') || snapshot.roster_status === 'verified')) return;
+      const latest = JSON.parse(raw);
       await checkRoster(latest, workspace, snapshot.work_id);
-      if (JSON.stringify(latest) !== JSON.stringify(snapshot))
+      if (raw !== snapshotRaw && JSON.stringify(latest) !== JSON.stringify(snapshot))
         throw new Error('Paintで変更がありました。再度同期してください');
     }
     async function remember() {
@@ -70141,7 +70197,14 @@ function _sn2StopSep() {
   async function previewReply(dir, name, valid) {
     // Wake on the requested JSON only. Keep timed reads for unsupported file
     // systems, missed events and handles published before their data is closed.
-    let observer, wake, signals = 0;
+    let observer, wake, signals = 0, rafId = 0, rafActive = true;
+    const pumpStart = typeof performance !== 'undefined' ? performance.now() : 0;
+    const pumpIdleFrames = () => {
+      if (!rafActive || typeof window.requestAnimationFrame !== 'function') return;
+      if (pumpStart && (performance.now() - pumpStart) > 1000) return;
+      rafId = window.requestAnimationFrame(pumpIdleFrames);
+    };
+    pumpIdleFrames();
     try {
       if (typeof window.FileSystemObserver === 'function') {
         try {
@@ -70151,8 +70214,8 @@ function _sn2StopSep() {
           await observer.observe(dir, {recursive:false});
         } catch { observer?.disconnect(); observer = null; }
       }
-      for (let remaining = 60000, delay = 16; remaining > 0 && valid(); delay *= 2) {
-        const wait = Math.min(remaining > 58000 ? 64 : 500, delay, remaining);
+      for (let remaining = 60000, delay = 16; remaining > 0 && valid();) {
+        const wait = Math.min(observer ? 250 : (remaining > 58000 ? 64 : 500), observer ? 250 : delay, remaining);
         const early = await new Promise(resolve => {
           const timer = setTimeout(() => resolve(false), wait);
           wake = () => { clearTimeout(timer); resolve(true); };
@@ -70165,7 +70228,10 @@ function _sn2StopSep() {
             observer.disconnect();
             observer = null;
           }
-        } else remaining -= wait;
+        } else {
+          remaining -= wait;
+          delay *= 2;
+        }
         if (!valid()) break;
         try {
           const file = await (await dir.getFileHandle(name)).getFile();
@@ -70174,8 +70240,24 @@ function _sn2StopSep() {
           return JSON.parse(await file.text());
         } catch (e) { if (e.name !== 'NotFoundError') throw e; }
       }
-    } finally { observer?.disconnect(); }
+    } finally {
+      rafActive = false;
+      if (rafId && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    }
     return null;
+  }
+
+  function validPngDimensions(bytes, expectedWidth, expectedHeight) {
+    if (bytes.byteLength < 37) return false;
+    const view = new DataView(bytes);
+    if (view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a) return false;
+    if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return false;
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    if (!width || !height || width * height > 64000000) return false;
+    if (view.getUint32(bytes.byteLength - 8) !== 0x49454e44) return false;
+    return width === expectedWidth && height === expectedHeight;
   }
 
   async function preview(link, percent, valid) {
@@ -70197,19 +70279,16 @@ function _sn2StopSep() {
           || Object.keys(target).some(k => reply[k] !== target[k]))
         throw new Error('依頼したページの統合画像を取得できませんでした');
       const file = await (await channel.dir.getFileHandle(stem + '.png')).getFile();
-      if (!file.size || file.size > 32*1024*1024 || await digest(await file.arrayBuffer()) !== reply.sha256)
+      if (!file.size || file.size > 32*1024*1024)
         throw new Error('画像の照合に失敗しました');
-      const header = new DataView(await file.slice(0,24).arrayBuffer());
-      if (header.byteLength !== 24 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a
-          || header.getUint32(16) * header.getUint32(20) > 64000000)
-        throw new Error('画像形式または寸法を確認してください');
-      const bitmap = await createImageBitmap(file);
-      const sizeMatches = bitmap.width === reply.width && bitmap.height === reply.height;
-      bitmap.close();
-      if (!sizeMatches) throw new Error('統合画像の寸法が一致しません');
+      const bytes = await file.arrayBuffer();
+      if (await digest(bytes) !== reply.sha256)
+        throw new Error('画像の照合に失敗しました');
+      if (!validPngDimensions(bytes, reply.width, reply.height))
+        throw new Error('統合画像の寸法または形式が一致しません');
       await channel.check();
       if (!valid()) throw new Error('画像の取得を中止しました。タスクを確認して再試行してください');
-      return new File([file], stem + '.png', {type:'image/png'});
+      return new File([bytes], stem + '.png', {type:'image/png'});
     }
     throw new Error('画像の取得を中止しました。タスクを確認して再試行してください');
   }
@@ -75102,11 +75181,20 @@ function _sn2StopSep() {
   }
 
   function atQueueSettingsSave(host, state, updates, options) {
+    const previousValues = {};
+    Object.keys(updates || {}).forEach(key => {
+      previousValues[key] = Array.isArray(state.settings?.[key])
+        ? [...state.settings[key]]
+        : state.settings?.[key];
+    });
     state.settings = { ...state.settings, ...(updates || {}) };
     const revision = Number(state.persistRevision || 0) + 1;
     state.persistRevision = revision;
     const saveState = host?.querySelector?.('[data-at-save-state]');
     if (saveState) saveState.textContent = '保存中…';
+    const reservation = !options?.skipHistory && isAutoTagRuntimeAvailable()
+      ? window.MeldexGlobalTags?.reserveTagHistory?.('自動タグ付け設定を変更')
+      : null;
     const task = atPersistSettings(updates).then(result => {
       if (state.persistRevision === revision) {
         state.settings = { ...state.settings, ...(result?.settings || {}) };
@@ -75122,10 +75210,23 @@ function _sn2StopSep() {
           });
         }
       }
+      reservation?.fill(
+        async () => {
+          const undone = await atPersistSettings(previousValues);
+          state.settings = { ...state.settings, ...(undone?.settings || previousValues) };
+          invalidateAutoTagBundleCache();
+        },
+        async () => {
+          const redone = await atPersistSettings(updates);
+          state.settings = { ...state.settings, ...(redone?.settings || updates) };
+          invalidateAutoTagBundleCache();
+        },
+      );
       invalidateAutoTagBundleCache();
       if (!options?.silent) atStatus('自動タグ付け設定を保存しました');
       return result?.settings || state.settings;
     }).catch(error => {
+      reservation?.cancel?.();
       if (state.persistRevision === revision) {
         const currentSaveState = host?.querySelector?.('[data-at-save-state]');
         if (currentSaveState) currentSaveState.textContent = '保存できませんでした';
@@ -75629,23 +75730,57 @@ function _sn2StopSep() {
       try {
         const file = input.files?.[0];
         if (!file) return;
+        const resolvedSource = sourceFolder || atSourceFolderForPath(targetPath);
+        const beforeCatalog = await window.MeldexGlobalTags?.loadTags?.(resolvedSource).catch(() => null);
+        const beforeTags = Array.isArray(beforeCatalog?.tags) ? structuredClone(beforeCatalog.tags) : null;
+        const beforeGroups = Array.isArray(beforeCatalog?.groups) ? structuredClone(beforeCatalog.groups) : null;
+        const reservation = beforeTags && beforeGroups && window.MeldexGlobalTags?.restoreCatalogSnapshot
+          ? window.MeldexGlobalTags?.reserveTagHistory?.('CSVからタグ辞書を取り込む')
+          : null;
         const payload = atDictionaryPayload({
           csv_text: await file.text(),
           preset_name: String(file.name || '').replace(/\.csv$/i, '') || '標準',
         }, targetPath, sourceFolder);
-        const result = typeof runBackgroundJob === 'function'
-          ? await runBackgroundJob('/auto-tag/dictionary/import', payload, {
-            onProgress(progress) {
-              const message = progress?.message
-                || (typeof formatJobProgress === 'function'
-                  ? formatJobProgress(progress, { unit: '件', defaultPhase: 'タグ辞書へ取込中' })
-                  : 'タグ辞書へ取り込んでいます…');
-              atStatus(message);
-            },
-          })
-          : await apiPost('/auto-tag/dictionary/import', payload, { silentError: true, timeoutMs: 300000 });
-        window.MeldexGlobalTags?.invalidateTagsCatalogCache?.(sourceFolder || atSourceFolderForPath(targetPath));
+        let result;
+        try {
+          result = typeof runBackgroundJob === 'function'
+            ? await runBackgroundJob('/auto-tag/dictionary/import', payload, {
+              onProgress(progress) {
+                const message = progress?.message
+                  || (typeof formatJobProgress === 'function'
+                    ? formatJobProgress(progress, { unit: '件', defaultPhase: 'タグ辞書へ取込中' })
+                    : 'タグ辞書へ取り込んでいます…');
+                atStatus(message);
+              },
+            })
+            : await apiPost('/auto-tag/dictionary/import', payload, { silentError: true, timeoutMs: 300000 });
+        } catch (err) {
+          reservation?.cancel?.();
+          throw err;
+        }
+        window.MeldexGlobalTags?.invalidateTagsCatalogCache?.(resolvedSource);
         invalidateAutoTagBundleCache();
+        if (reservation) {
+          const afterCatalog = await window.MeldexGlobalTags?.loadTags?.(resolvedSource).catch(() => null);
+          const afterTags = Array.isArray(afterCatalog?.tags) ? structuredClone(afterCatalog.tags) : null;
+          const afterGroups = Array.isArray(afterCatalog?.groups) ? structuredClone(afterCatalog.groups) : null;
+          if (afterTags && afterGroups) {
+            reservation.fill(
+              async () => {
+                await window.MeldexGlobalTags.restoreCatalogSnapshot(beforeTags, beforeGroups, resolvedSource);
+                invalidateAutoTagBundleCache();
+                await window.MeldexTagManagement?.refresh?.(false);
+              },
+              async () => {
+                await window.MeldexGlobalTags.restoreCatalogSnapshot(afterTags, afterGroups, resolvedSource);
+                invalidateAutoTagBundleCache();
+                await window.MeldexTagManagement?.refresh?.(false);
+              },
+            );
+          } else {
+            reservation.cancel?.();
+          }
+        }
         await window.MeldexTagManagement?.refresh?.(false);
         atStatus(`${result?.imported || 0}件を自動タグ辞書へ取り込みました`);
       } catch (error) {
@@ -76403,6 +76538,7 @@ function _sn2StopSep() {
     return {
       signature: '',
       path: '',
+      paths: [],
       sourceFolder: '',
       selectionCount: 0,
       recursive: false,
@@ -76514,14 +76650,15 @@ function _sn2StopSep() {
 
   function normalizedTarget(target) {
     const targets = Array.isArray(target?.targets) ? target.targets : [];
-    const first = targets[0] || target || {};
-    const path = normalizedPath(first);
-    const recursive = !!first?.recursive;
+    const list = targets.length ? targets : (target?.path || typeof target === 'string' ? [target] : []);
+    const paths = [...new Set(list.map(normalizedPath).filter(Boolean))];
+    const recursive = list.some(item => !!item?.recursive);
     return {
-      path,
+      path: paths[0] || '',
+      paths,
       recursive,
-      selectionCount: targets.length || (path ? 1 : 0),
-      eligible: !!path && (targets.length || 1) === 1 && !recursive,
+      selectionCount: paths.length,
+      eligible: paths.length >= 1 && !recursive,
     };
   }
 
@@ -76553,11 +76690,13 @@ function _sn2StopSep() {
   }
 
   function assignmentBlockedReason() {
-    if (!context.path) return 'ファイルを1件選択してください';
-    if (context.selectionCount !== 1) return 'タグを付け外しするファイルを1件だけ選択してください';
-    if (context.recursive) return 'フォルダではなくファイルを1件選択してください';
+    if (!context.paths.length) return 'ファイルを1件以上選択してください';
+    if (context.recursive) return 'フォルダではなくファイルを選択してください';
     if (context.loading) return '選択ファイルのタグを読み込んでいます';
     if (context.loadFailed) return 'タグの読込に失敗したため、再読み込みしてください';
+    if (context.paths.length > 1 && !window.MeldexGlobalTags?.bulkUpdateTargetTags) {
+      return 'この実行環境では複数ファイルのタグを一括変更できません';
+    }
     if (!window.MeldexGlobalTags?.addTargetTag || !window.MeldexGlobalTags?.removeTargetTag) {
       return 'この実行環境ではファイルのタグを変更できません';
     }
@@ -76613,14 +76752,18 @@ function _sn2StopSep() {
     if (!status) return;
     status.classList.toggle('is-error', context.loadFailed);
     if (!context.path) status.textContent = 'タグをクリックすると、選択中のファイルに付け外しできます。';
-    else if (context.selectionCount !== 1) status.textContent = '複数選択中です。タグの付け外しはファイルを1件だけ選択してください。';
-    else if (context.recursive) status.textContent = 'フォルダが選択されています。タグの付け外しはファイルを1件だけ選択してください。';
+    else if (context.selectionCount > 1) {
+      status.textContent = window.MeldexGlobalTags?.bulkUpdateTargetTags
+        ? `${context.selectionCount}件のファイルを選択中。タグをクリックして一括で付け外しできます。`
+        : '複数選択中です。この実行環境では複数ファイルのタグを一括変更できません。';
+    }
+    else if (context.recursive) status.textContent = 'フォルダが選択されています。タグの付け外しはファイルを選択してください。';
     else if (context.loading) status.textContent = '選択ファイルのタグを読み込んでいます…';
     else if (context.loadFailed) status.textContent = context.warning || 'タグを読み込めませんでした。再読み込みしてください。';
     else if (context.catalogMutationBlocked || context.targetMutationBlocked) {
       status.textContent = context.warning || 'タグ辞書の同期競合を解消してください。';
     }
-    else status.textContent = 'ファイルを1件選択すると、タグをクリックで付け外しできます。';
+    else status.textContent = 'ファイルを選択すると、タグをクリックで付け外しできます。';
   }
 
   async function refreshTarget(force) {
@@ -76629,6 +76772,40 @@ function _sn2StopSep() {
     if (!context.eligible || !window.MeldexGlobalTags?.loadTargetTags) {
       context.loading = false;
       schedulePatch();
+      return;
+    }
+    if (context.paths.length > 1) {
+      if (!window.MeldexGlobalTags?.bulkUpdateTargetTags) {
+        context.loading = false;
+        schedulePatch();
+        return;
+      }
+      context.loading = true;
+      schedulePatch();
+      try {
+        const list = await Promise.all(context.paths.map(path => window.MeldexGlobalTags.loadTargetTags(path, {
+          sourceFolder: context.sourceFolder,
+          force: !!force,
+        })));
+        if (revision !== requestRevision || signature !== context.signature) return;
+        let common = null;
+        const blocked = list.some(item => !!item?._provisional || !!item?.mutation_blocked);
+        for (const item of list) {
+          const rows = Array.isArray(item?.tags) ? item.tags : [];
+          if (common === null) common = new Map(rows.map(tag => [String(tag?.id || tag?.name || ''), tag]));
+          else {
+            const ids = new Set(rows.map(tag => String(tag?.id || tag?.name || '')));
+            for (const key of [...common.keys()]) if (!ids.has(key)) common.delete(key);
+          }
+        }
+        applyTargetData({ tags: common ? [...common.values()] : [], mutation_blocked: blocked });
+      } catch (error) {
+        if (revision !== requestRevision || signature !== context.signature) return;
+        context.loading = false;
+        context.loadFailed = true;
+        context.warning = String(error?.userMessage || error?.message || error || 'タグを読み込めませんでした');
+        schedulePatch();
+      }
       return;
     }
     const cached = window.MeldexGlobalTags.getCachedTargetTagsSync?.(
@@ -76659,7 +76836,7 @@ function _sn2StopSep() {
   function setTreeContext(options) {
     const target = normalizedTarget(options?.target || {});
     const sourceFolder = String(options?.sourceFolder || '').trim();
-    const signature = `${pathKey(target.path)}\n${sourceFolder.toLocaleLowerCase('ja')}\n${target.selectionCount}\n${target.recursive ? 1 : 0}`;
+    const signature = `${target.paths.map(pathKey).sort().join('|')}\n${sourceFolder.toLocaleLowerCase('ja')}\n${target.selectionCount}\n${target.recursive ? 1 : 0}`;
     const tags = Array.isArray(options?.tags) ? options.tags : [];
     const sameTarget = signature === context.signature;
     context.tagsById = new Map(tags.map(tag => [String(tag?.id || ''), tag]));
@@ -76675,6 +76852,7 @@ function _sn2StopSep() {
       ...emptyContext(),
       signature,
       path: target.path,
+      paths: target.paths,
       sourceFolder,
       selectionCount: target.selectionCount,
       recursive: target.recursive,
@@ -76725,11 +76903,20 @@ function _sn2StopSep() {
   }
 
   async function executeMutationBatch(batch, operations) {
+    const addList = operations.filter(operation => operation.checked).map(operation => operation.tag);
+    const removeList = operations.filter(operation => !operation.checked).map(operation => operation.tag);
+    if (batch.paths.length > 1 && window.MeldexGlobalTags?.bulkUpdateTargetTags) {
+      batch.usedBatchApi = true;
+      return window.MeldexGlobalTags.bulkUpdateTargetTags(batch.paths, {
+        add: addList,
+        remove: removeList,
+      }, { sourceFolder: batch.sourceFolder });
+    }
     if (canUseBatchMutation(operations)) {
       batch.usedBatchApi = true;
       return window.MeldexGlobalTags.updateTargetTags(batch.path, {
-        add: operations.filter(operation => operation.checked).map(operation => operation.tag),
-        remove: operations.filter(operation => !operation.checked).map(operation => operation.tag),
+        add: addList,
+        remove: removeList,
       }, { sourceFolder: batch.sourceFolder });
     }
     let result = null;
@@ -76747,10 +76934,51 @@ function _sn2StopSep() {
     clearTimeout(batch.timer);
     const operations = [...batch.operations.values()];
     if (!operations.length) return;
+    const label = batch.paths.length > 1 ? `${batch.paths.length}件のタグを一括更新` : 'タグの割り当てを変更';
+    const historyScope = batch.paths.length === 1
+      ? (window.MeldexGlobalTags?.tagHistoryLane?.(batch.path) || '')
+      : '';
+    const reservation = window.MeldexGlobalTags?.reserveTagHistory?.(label, historyScope);
+    const inverseOps = operations.map(op => ({ ...op, checked: op.initial }));
+    const perFileSnapshots = batch.paths.length > 1
+      ? batch.paths.map(p => {
+          const cached = window.MeldexGlobalTags?.getCachedTargetTagsSync?.(p, { sourceFolder: batch.sourceFolder });
+          const ids = new Set((Array.isArray(cached?.tags) ? cached.tags : []).map(t => String(t?.id || '')).filter(Boolean));
+          return { path: p, ids };
+        })
+      : null;
 
     mutationQueue = mutationQueue.catch(() => {}).then(async () => {
       batch.result = await executeMutationBatch(batch, operations);
+      if (perFileSnapshots && window.MeldexGlobalTags?.updateTargetTags) {
+        reservation?.fill(
+          async () => {
+            for (const snap of perFileSnapshots) {
+              const undoAdd = operations.filter(op => op.checked && snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const undoRemove = operations.filter(op => op.checked && !snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const restoreAdd = operations.filter(op => !op.checked && snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const restoreRemove = operations.filter(op => !op.checked && !snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const add = [...undoAdd, ...restoreAdd];
+              const remove = [...undoRemove, ...restoreRemove];
+              if (add.length || remove.length) {
+                await window.MeldexGlobalTags.updateTargetTags(snap.path, { add, remove }, { sourceFolder: batch.sourceFolder });
+              }
+            }
+            refreshTarget(true);
+          },
+          async () => {
+            await executeMutationBatch({ ...batch }, operations);
+            refreshTarget(true);
+          },
+        );
+      } else {
+        reservation?.fill(
+          async () => { await executeMutationBatch({ ...batch }, inverseOps); refreshTarget(true); },
+          async () => { await executeMutationBatch({ ...batch }, operations); refreshTarget(true); },
+        );
+      }
     }).catch(error => {
+      reservation?.cancel?.();
       batch.failed = true;
       if (batch.signature === context.signature) {
         operations.forEach(operation => {
@@ -76773,7 +77001,7 @@ function _sn2StopSep() {
         // 失敗が連鎖した場合は各操作の楽観状態だけでは正しい復元先を
         // 決められないため、失敗時だけ保存済み状態を読み直す。
         refreshTarget(true);
-      } else if (batch.usedBatchApi && batch.result) {
+      } else if (batch.paths.length === 1 && batch.usedBatchApi && batch.result) {
         context.warning = '';
         applyTargetData(batch.result);
       } else {
@@ -76792,6 +77020,7 @@ function _sn2StopSep() {
     if (!batch) {
       batch = {
         path: context.path,
+        paths: context.paths.slice(),
         sourceFolder: context.sourceFolder,
         signature,
         operations: new Map(),
@@ -81179,15 +81408,30 @@ function pushDbViewConfigHistory(dbPath, label, beforeSnapshot, afterSnapshot, d
   const refresh = typeof onRestore === 'function'
     ? onRestore
     : () => _refreshDbViewConfigAfterHistory(dbPath);
-  const restoreViewConfigSnapshot = (snapshot) => {
+  const restoreViewConfigSnapshot = async (snapshot) => {
+    const prior = typeof captureLocalStorageSettings === 'function'
+      ? captureLocalStorageSettings(snapshot?.keys || Object.keys(snapshot?.storage || {}))
+      : null;
     const restored = restoreLocalStorageSettings(snapshot);
     if (!restored) return false;
+    if (typeof _clearDbViewConfigReadMemo === 'function') _clearDbViewConfigReadMemo();
     const finish = () => refresh(snapshot.keys || [], snapshot);
     if (typeof _persistDbViewConfigToBackend === 'function') {
-      return _persistDbViewConfigToBackend(dbPath, getDbViewConfig(dbPath), { immediate: true })
-        .finally(finish);
+      let saved = false;
+      try {
+        saved = await _persistDbViewConfigToBackend(dbPath, getDbViewConfig(dbPath), { immediate: true });
+      } catch {
+        saved = false;
+      }
+      if (saved === false) {
+        if (prior) restoreLocalStorageSettings(prior);
+        if (typeof _clearDbViewConfigReadMemo === 'function') _clearDbViewConfigReadMemo();
+        await finish();
+        return false;
+      }
     }
-    return finish();
+    await finish();
+    return true;
   };
   historyPush(
     label || 'シート表示設定',
@@ -119964,9 +120208,15 @@ async function resetLayoutToDefault() {
     return own || 'var(--accent)';
   }
 
+  const _jaCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+    ? new Intl.Collator('ja')
+    : null;
+
   function compareCatalogRows(a, b) {
     return Number(a?.sort_index || 0) - Number(b?.sort_index || 0)
-      || String(a?.name || '').localeCompare(String(b?.name || ''), 'ja');
+      || (_jaCollator
+        ? _jaCollator.compare(String(a?.name || ''), String(b?.name || ''))
+        : String(a?.name || '').localeCompare(String(b?.name || ''), 'ja'));
   }
 
   function groupOrderMap(groups) {
@@ -120294,6 +120544,32 @@ async function resetLayoutToDefault() {
     return publishTagsCatalogMutation('tag-deleted', result, sourceFolder);
   }
 
+  async function mergeTag(sourceId, targetId, sourceFolder) {
+    const result = await apiPost('/global-tags/merge', withSourcePayload({
+      source_id: sourceId,
+      target_id: targetId,
+    }, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('tag-merged', result, sourceFolder);
+  }
+
+  async function restoreMergedTag(snapshot, sourceFolder) {
+    const result = await apiPost('/global-tags/merge/restore', withSourcePayload(snapshot || {}, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('tag-merge-restored', result, sourceFolder);
+  }
+
+  async function restoreCatalogSnapshot(tags, groups, sourceFolder) {
+    const result = await apiPost('/global-tags/catalog/restore', withSourcePayload({ tags, groups }, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('catalog-restored', result, sourceFolder);
+  }
+
+  async function manageAutoTagPreset(action, payload, sourceFolder) {
+    const result = await apiPost('/auto-tag/presets/manage', withSourcePayload({
+      action,
+      ...(payload || {}),
+    }, sourceFolder), { silentError: true });
+    return publishTagsCatalogMutation('preset-managed', result, sourceFolder);
+  }
+
   // ============================================================
   // API ラッパー (タググループ)
   // ============================================================
@@ -120581,6 +120857,83 @@ async function resetLayoutToDefault() {
       ? await window.MeldexAdminTagDictionary.mergeTargetTags(targetPath, result)
       : result;
     return publishTargetTagsMutation(targetPath, merged, sourceFolder);
+  }
+
+  async function bulkUpdateTargetTags(paths, changes, options) {
+    const normalizedPaths = [...new Set((Array.isArray(paths) ? paths : []).map(normalizeTargetPath).filter(Boolean))];
+    if (!normalizedPaths.length) return { ok: true, results: [] };
+    const sourceFolder = normalizedSourceFolder(options?.sourceFolder) || sourceFolderForTarget(normalizedPaths[0]);
+    const result = await apiFetch('/global-tags/targets/bulk', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withSourcePayload({
+        paths: normalizedPaths,
+        add: Array.isArray(changes?.add) ? changes.add : [],
+        remove: Array.isArray(changes?.remove) ? changes.remove : [],
+      }, sourceFolder)),
+      keepalive: true,
+      silentError: true,
+    });
+    const rows = Array.isArray(result?.results) ? result.results : [];
+    rows.forEach(row => {
+      if (row?.path) publishTargetTagsMutation(row.path, { ok: true, ...row, source_folder: result.source_folder || sourceFolder }, sourceFolder);
+    });
+    return result;
+  }
+
+  async function setTargetTags(path, tagValues, options) {
+    const targetPath = normalizeTargetPath(path);
+    const sourceFolder = normalizedSourceFolder(options?.sourceFolder) || sourceFolderForTarget(targetPath);
+    const previousTags = options?.previousTags || (await loadTargetTags(targetPath, sourceFolder).catch(() => null))?.tags || [];
+    const prevValues = previousTags.map(tag => tag?.id || tag?.name || tag).filter(Boolean);
+    const nextList = Array.isArray(tagValues) ? tagValues : [];
+    const lane = tagHistoryLane(targetPath);
+    const reservation = options?.skipHistory ? null : reserveTagHistory('タグを付け替える', lane);
+    const put = values => apiFetch('/global-tags/target', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(withSourcePayload({ path: targetPath, tags: values }, sourceFolder)),
+      silentError: true,
+    }).then(res => publishTargetTagsMutation(targetPath, res, sourceFolder));
+    try {
+      const result = await put(nextList);
+      const nextIds = (Array.isArray(result?.tags) ? result.tags : []).map(tag => tag?.id || tag?.name).filter(Boolean);
+      reservation?.fill(
+        async () => { await put(prevValues); },
+        async () => { await put(nextIds); },
+      );
+      return result;
+    } catch (err) {
+      reservation?.cancel?.();
+      throw err;
+    }
+  }
+
+  function tagHistoryLane(path = '') {
+    if (!path) return '';
+    const scope = window.GBAnnotationSurfaces?.historyScope?.() || '';
+    const normalized = typeof _normalizeAnnotationTargetPath === 'function'
+      ? _normalizeAnnotationTargetPath(path) : String(path || '').replace(/\\/g, '/');
+    return normalized && scope.startsWith('annotation:' + normalized + '#') ? scope : '';
+  }
+
+  function reserveTagHistory(label, scope = tagHistoryLane()) {
+    if (typeof historyReserve === 'function') {
+      return historyReserve(label, scope, '', { preserveRedoOnCancel: true });
+    }
+    const local = window.MeldexViewerHistory?.reserve?.(label);
+    if (!local) return null;
+    return {
+      fill(undoFn, redoFn) {
+        return local.capture(() => window.MeldexViewerHistory.push(label, undoFn, redoFn));
+      },
+      cancel() { return local.cancel(); },
+    };
+  }
+
+  function pushTagHistory(label, undoFn, redoFn, scope = tagHistoryLane()) {
+    if (typeof historyPush === 'function') return historyPush(label, undoFn, redoFn, scope);
+    return window.MeldexViewerHistory?.push?.(label, undoFn, redoFn) || false;
   }
 
   // Reuse exact existing definitions. Memo saves explicitly opt in to creating
@@ -120897,13 +121250,36 @@ async function resetLayoutToDefault() {
   }
 
   function bindTargetTagEditor(targetPath, ui, refresh) {
+    if (typeof window.addEventListener === 'function') {
+      const targetKey = normalizeTargetPath(targetPath).replace(/\\/g, '/').toLowerCase();
+      const onChanged = event => {
+        if (!ui.chips.isConnected) {
+          window.removeEventListener('meldex:target-tags-changed', onChanged);
+          return;
+        }
+        const evKey = normalizeTargetPath(event?.detail?.path).replace(/\\/g, '/').toLowerCase();
+        if (evKey !== targetKey) return;
+        if (event?.detail?.data) renderTargetEditorTagsData(targetPath, ui, refresh, event.detail.data);
+        else refresh({ force: true });
+      };
+      window.addEventListener('meldex:target-tags-changed', onChanged);
+    }
     const addCurrent = async () => {
       if (ui.mutationBlocked) return;
       const name = ui.input.value.trim();
       if (!name) return;
+      const priorTags = Array.isArray(ui.renderedTagData?.tags) ? ui.renderedTagData.tags : [];
+      const hadTag = priorTags.some(t => String(t?.name || '').trim().toLowerCase() === name.toLowerCase());
+      const reservation = hadTag ? null : reserveTagHistory(`タグ「${name}」を追加`, tagHistoryLane(targetPath));
       ui.add.disabled = true;
       try {
         const saved = await addTargetTag(targetPath, name);
+        const addedTag = (Array.isArray(saved?.tags) ? saved.tags : [])
+          .find(t => String(t?.name || '').trim().toLowerCase() === name.toLowerCase()) || { name };
+        reservation?.fill(
+          async () => { await removeTargetTag(targetPath, addedTag); },
+          async () => { await addTargetTag(targetPath, addedTag); },
+        );
         ui.input.value = '';
         await refresh({ saved });
         await refreshTargetTagOptions(ui.datalist, targetPath);
@@ -120911,6 +121287,7 @@ async function resetLayoutToDefault() {
           window.MeldexTagManagement.refresh();
         }
       } catch (err) {
+        reservation?.cancel?.();
         renderTargetEditorError(ui.msg, 'タグを追加できませんでした', err, refresh);
       } finally {
         ui.add.disabled = !!ui.mutationBlocked;
@@ -120986,10 +121363,17 @@ async function resetLayoutToDefault() {
         globalTagsRole: 'target-remove',
       },
       async onRemove() {
+        const reservation = reserveTagHistory(`タグ「${displayName || tagKey}」を外す`, tagHistoryLane(path));
         try {
           const saved = await removeTargetTag(path, tag);
+          if (saved?.cancelled) { reservation?.cancel?.(); return; }
+          reservation?.fill(
+            async () => { await addTargetTag(path, tag); },
+            async () => { await removeTargetTag(path, tag); },
+          );
           await refresh({ saved });
         } catch (err) {
+          reservation?.cancel?.();
           if (typeof onError === 'function') onError('タグを外せませんでした: ' + targetTagErrorReason(err));
         }
       },
@@ -121176,6 +121560,9 @@ async function resetLayoutToDefault() {
     updateTag,
     updateTagOrder,
     deleteTag,
+    mergeTag,
+    restoreMergedTag,
+    restoreCatalogSnapshot,
     // グループ
     loadGroups,
     createGroup,
@@ -121186,6 +121573,7 @@ async function resetLayoutToDefault() {
     // プリセット / 自動タグ
     loadAutoTagPresets,
     installAutoTagPreset,
+    manageAutoTagPreset,
     resolveTagDictionaryConflict,
     autoTag,
     // 対象ファイル別
@@ -121195,7 +121583,12 @@ async function resetLayoutToDefault() {
     invalidateTargetTagsCache,
     addTargetTag,
     removeTargetTag,
+    setTargetTags,
     updateTargetTags,
+    bulkUpdateTargetTags,
+    tagHistoryLane,
+    reserveTagHistory,
+    pushTagHistory,
     mergeExistingTagNames,
     retryQuickMemoAssignments,
     searchByTag,
@@ -121240,10 +121633,10 @@ async function resetLayoutToDefault() {
     ) {
       return cached;
     }
-    const presetLower = presets.map(p => String(p || '').toLocaleLowerCase('ja'));
-    const parts = [name.toLocaleLowerCase('ja')];
+    const presetLower = presets.map(p => String(p || '').toLowerCase());
+    const parts = [name.toLowerCase()];
     for (let i = 0; i < aliases.length; i += 1) {
-      parts.push(String(aliases[i] || '').toLocaleLowerCase('ja'));
+      parts.push(String(aliases[i] || '').toLowerCase());
     }
     for (let i = 0; i < presetLower.length; i += 1) {
       parts.push(presetLower[i]);
@@ -121262,9 +121655,9 @@ async function resetLayoutToDefault() {
   }
 
   function filteredTags(state) {
-    const selectedList = (state.selectedPresetNames || []).map(name => String(name).toLocaleLowerCase('ja'));
+    const selectedList = (state.selectedPresetNames || []).map(name => String(name).toLowerCase());
     const hasSelected = selectedList.length > 0;
-    const query = String(state.filterText || '').trim().toLocaleLowerCase('ja');
+    const query = String(state.filterText || '').trim().toLowerCase();
     const allTags = state.tags || [];
     if (!hasSelected && !query) {
       return { all: allTags, visible: allTags };
@@ -121349,6 +121742,21 @@ async function resetLayoutToDefault() {
       list.appendChild(label);
     });
     details.appendChild(list);
+    if (typeof options.onManagePreset === 'function' && !state.mutationBlocked) {
+      const manageRow = document.createElement('div');
+      manageRow.className = 'gb-tag-preset-manage-row';
+      manageRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;padding:2px 0 4px;';
+      for (const [action, label] of [['add', 'プリセット追加'], ['rename', '名称変更'], ['delete', 'プリセット削除']]) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'gb-btn gb-btn-xs';
+        btn.dataset.e2eId = `tag-management-preset-${action}`;
+        btn.textContent = label;
+        btn.addEventListener('click', () => options.onManagePreset(action));
+        manageRow.appendChild(btn);
+      }
+      details.appendChild(manageRow);
+    }
     details.addEventListener('toggle', () => {
       state.presetFiltersOpen = details.open;
     });
@@ -121702,19 +122110,44 @@ async function resetLayoutToDefault() {
     );
     if (!updates.length) return false;
     const previousTags = state.tags.map(tag => ({ ...tag }));
+    const previousById = new Map(previousTags.map(tag => [String(tag.id), tag]));
+    const revertUpdates = updates.map(update => {
+      const prev = previousById.get(String(update.id));
+      return {
+        id: String(update.id),
+        group_id: prev?.group_id || null,
+        sort_index: Number(prev?.sort_index || 0),
+      };
+    });
     const sourceFolder = String(state.sourceFolder || '');
+    const reservation = api.reserveTagHistory?.('タグの表示順を変更');
+    const applyOrderResult = result => {
+      if (String(options.getState?.()?.sourceFolder || '') !== sourceFolder) return;
+      if (Array.isArray(result?.tags)) state.tags = result.tags;
+      if (Array.isArray(result?.groups)) state.groups = result.groups;
+      options.render?.();
+    };
     state.tags = applyUpdates(state.tags, updates);
     saving = true;
     options.render?.();
     try {
       const result = await api.updateTagOrder(updates, sourceFolder);
+      reservation?.fill(
+        async () => {
+          const undone = await api.updateTagOrder(revertUpdates, sourceFolder);
+          applyOrderResult(undone);
+        },
+        async () => {
+          const redone = await api.updateTagOrder(updates, sourceFolder);
+          applyOrderResult(redone);
+        },
+      );
       if (String(options.getState?.()?.sourceFolder || '') !== sourceFolder) return true;
-      if (Array.isArray(result?.tags)) state.tags = result.tags;
-      if (Array.isArray(result?.groups)) state.groups = result.groups;
-      options.render?.();
+      applyOrderResult(result);
       if (typeof showStatus === 'function') showStatus('タグの表示順を保存しました');
       return true;
     } catch (error) {
+      reservation?.cancel?.();
       if (String(options.getState?.()?.sourceFolder || '') === sourceFolder) {
         state.tags = previousTags;
         options.render?.();
@@ -121804,19 +122237,23 @@ async function resetLayoutToDefault() {
   const _groupCollapseSaves = new Map();
   let _groupOrderSaving = false;
   let _catalogRefreshTimer = 0;
+  let _catalogDomSyncFrame = 0;
+  let _summarySyncFrame = 0;
   let _deferredSourceRefresh = false;
   let _deferredTargetSync = false;
 
   function isTagPanelActivelyVisible() {
     if (!_container || !_container.isConnected) return false;
+    if (_container.closest?.('#mn-right-drawer:not(.open)')) return false;
     const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-panel') : null;
     if (rightPanel && rightPanel.contains?.(_container)) {
       if (!rightPanel.classList?.contains('open')) return false;
       const rpContent = _container.closest?.('.rp-content') || (_container.classList?.contains('rp-content') ? _container : null);
-      if (rpContent && rpContent.classList && !rpContent.classList.contains('active') && rpContent.style?.display === 'none') {
+      if (rpContent && rpContent.classList && (!rpContent.classList.contains('active') || rpContent.style?.display === 'none')) {
         return false;
       }
     }
+    if (typeof _container.getClientRects === 'function' && !_container.getClientRects().length) return false;
     return true;
   }
 
@@ -121928,9 +122365,15 @@ async function resetLayoutToDefault() {
     return /^#[0-9a-f]{6}$/i.test(own) ? own : 'var(--accent)';
   }
 
+  const _jaCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+    ? new Intl.Collator('ja')
+    : null;
+
   function compareByOrder(a, b) {
     return Number(a?.sort_index || 0) - Number(b?.sort_index || 0)
-      || String(a?.name || '').localeCompare(String(b?.name || ''), 'ja');
+      || (_jaCollator
+        ? _jaCollator.compare(String(a?.name || ''), String(b?.name || ''))
+        : String(a?.name || '').localeCompare(String(b?.name || ''), 'ja'));
   }
 
   function orderedSiblingGroups(parentId) {
@@ -121969,9 +122412,9 @@ async function resetLayoutToDefault() {
       _state.conflictResolutionAvailable = !!tagData?.conflict_resolution_available;
       _state.conflictId = String(tagData?.conflict_id || '');
       resetTreeRenderLimit();
-      const available = new Set(_state.presetNames.map(name => String(name).toLocaleLowerCase('ja')));
+      const available = new Set(_state.presetNames.map(name => String(name).toLowerCase()));
       _state.selectedPresetNames = (_state.selectedPresetNames || [])
-        .filter(name => available.has(String(name).toLocaleLowerCase('ja')));
+        .filter(name => available.has(String(name).toLowerCase()));
       pruneSelection();
     } catch (err) {
       if (revision !== _fetchRevision || sourceFolder !== _state.sourceFolder) return;
@@ -122474,6 +122917,49 @@ async function resetLayoutToDefault() {
         _state.selectedPresetNames = [...selected];
         resetTreeRenderLimit();
         refreshTreeContent();
+      },
+      async onManagePreset(action) {
+        const context = mutationContext();
+        if (!isMutationCurrent(context) || !context.api.manageAutoTagPreset) return;
+        const selected = _state.selectedPresetNames[0] || _state.presetNames[0] || '標準';
+        let name = '';
+        let newName = '';
+        if (action === 'add') {
+          name = String(await promptAsync('追加するプリセット名', '') || '').trim();
+          if (!name) return;
+        } else if (action === 'rename') {
+          name = String(await promptAsync('変更元のプリセット名', selected) || '').trim();
+          if (!name) return;
+          newName = String(await promptAsync('変更後のプリセット名', name) || '').trim();
+          if (!newName || newName === name) return;
+        } else if (action === 'delete') {
+          name = String(await promptAsync('削除するプリセット名', selected) || '').trim();
+          if (!name) return;
+          if (!await confirmAsync(`プリセット「${name}」をすべてのタグから外しますか？`)) return;
+        } else return;
+        if (!isMutationCurrent(context)) return;
+        const reservation = context.api.reserveTagHistory?.(`プリセット「${name}」を${action === 'add' ? '追加' : action === 'rename' ? '名称変更' : '削除'}`);
+        try {
+          const result = await context.api.manageAutoTagPreset(action, {
+            name,
+            ...(newName ? { new_name: newName } : {}),
+            ...(action === 'add' && _state.selectedKeys.length ? {
+              tag_ids: _state.selectedKeys.filter(k => k.startsWith('tag:')).map(k => k.slice(4)),
+            } : {}),
+          }, context.sourceFolder);
+          const beforeTags = result?.before_tags || [];
+          const beforeGroups = result?.before_groups || [];
+          const afterTags = result?.tags || [];
+          const afterGroups = result?.groups || [];
+          reservation?.fill(
+            async () => { await context.api.restoreCatalogSnapshot(beforeTags, beforeGroups, context.sourceFolder); await refresh(false); },
+            async () => { await context.api.restoreCatalogSnapshot(afterTags, afterGroups, context.sourceFolder); await refresh(false); },
+          );
+          await refresh(false);
+        } catch (err) {
+          reservation?.cancel?.();
+          reportError(err, 'プリセットを更新できませんでした');
+        }
       },
     });
   }
@@ -123008,6 +123494,16 @@ async function resetLayoutToDefault() {
     if (!updates.length) return false;
     const sourceFolder = _state.sourceFolder;
     const previousGroups = _state.groups.map(group => ({ ...group }));
+    const previousById = new Map(previousGroups.map(group => [String(group.id), group]));
+    const revertUpdates = updates.map(update => {
+      const prev = previousById.get(String(update.id));
+      return {
+        id: update.id,
+        parent_id: prev?.parent_id || null,
+        sort_index: Number(prev?.sort_index || 0),
+      };
+    });
+    const reservation = api().reserveTagHistory?.('タググループの所属階層と表示順を変更');
     const updatesById = new Map(updates.map(update => [String(update.id), update]));
     _state.groups = _state.groups.map(group => {
       const update = updatesById.get(String(group.id));
@@ -123017,6 +123513,10 @@ async function resetLayoutToDefault() {
     render();
     try {
       const result = await api().updateGroupOrder(updates, sourceFolder);
+      reservation?.fill(
+        async () => { await api().updateGroupOrder(revertUpdates, sourceFolder); await refresh(false); },
+        async () => { await api().updateGroupOrder(updates, sourceFolder); await refresh(false); },
+      );
       if (sourceFolder !== _state.sourceFolder) return true;
       if (Array.isArray(result?.tags)) _state.tags = result.tags;
       if (Array.isArray(result?.groups)) _state.groups = result.groups;
@@ -123024,6 +123524,7 @@ async function resetLayoutToDefault() {
       if (typeof showStatus === 'function') showStatus('タググループの所属階層と表示順を保存しました');
       return true;
     } catch (error) {
+      reservation?.cancel?.();
       if (sourceFolder === _state.sourceFolder) {
         _state.groups = previousGroups;
         render();
@@ -123090,6 +123591,7 @@ async function resetLayoutToDefault() {
     if (targetIndex < 0) return;
     siblings.splice(targetIndex + (placement === 'after' ? 1 : 0), 0, group);
     const previousGroups = _state.groups.map(item => ({ ...item }));
+    const previousById = new Map(previousGroups.map(item => [String(item.id), item]));
     const groupsById = new Map(_state.groups.map(item => [item.id, item]));
     const updates = [];
     for (let index = 0; index < siblings.length; index += 1) {
@@ -123104,17 +123606,30 @@ async function resetLayoutToDefault() {
       }
     }
     if (!updates.length) return;
+    const revertUpdates = updates.map(update => {
+      const prev = previousById.get(String(update.id));
+      const revert = { id: update.id };
+      if (Object.prototype.hasOwnProperty.call(update, 'parent_id')) revert.parent_id = prev?.parent_id || null;
+      if (Object.prototype.hasOwnProperty.call(update, 'sort_index')) revert.sort_index = Number(prev?.sort_index || 0);
+      return revert;
+    });
+    const reservation = api().reserveTagHistory?.('タググループの表示順を変更');
     _groupOrderSaving = true;
     _state.error = '';
     render();
     try {
       const result = await api().updateGroupOrder(updates, sourceFolder);
+      reservation?.fill(
+        async () => { await api().updateGroupOrder(revertUpdates, sourceFolder); await refresh(false); },
+        async () => { await api().updateGroupOrder(updates, sourceFolder); await refresh(false); },
+      );
       if (sourceFolder !== _state.sourceFolder) return;
       if (Array.isArray(result?.tags)) _state.tags = result.tags;
       if (Array.isArray(result?.groups)) _state.groups = result.groups;
       render();
       if (typeof showStatus === 'function') showStatus('タググループの表示順を保存しました');
     } catch (err) {
+      reservation?.cancel?.();
       if (sourceFolder !== _state.sourceFolder) return;
       _state.groups = previousGroups;
       render();
@@ -123241,7 +123756,19 @@ async function resetLayoutToDefault() {
       if (choice.action === 'external') {
         await context.api.materializeExternalSuggestion(choice.item, context.sourceFolder);
       } else {
-        await context.api.createGroup({ name: choice.value, parent_id: parentId || null }, context.sourceFolder);
+        const reservation = context.api.reserveTagHistory?.(`グループ「${choice.value}」を追加`);
+        try {
+          const created = await context.api.createGroup({ name: choice.value, parent_id: parentId || null }, context.sourceFolder);
+          let groupId = created?.group?.id || '';
+          reservation?.fill(
+            async () => { if (groupId) await context.api.deleteGroup(groupId, context.sourceFolder); await refresh(false); },
+            async () => {
+              const restored = await context.api.createGroup({ name: choice.value, parent_id: parentId || null }, context.sourceFolder);
+              groupId = restored?.group?.id || groupId;
+              await refresh(false);
+            },
+          );
+        } catch (err) { reservation?.cancel?.(); throw err; }
       }
       await refresh(false);
     } catch (err) {
@@ -123265,7 +123792,19 @@ async function resetLayoutToDefault() {
       if (choice.action === 'external') {
         await context.api.materializeExternalSuggestion(choice.item, context.sourceFolder);
       } else {
-        await context.api.createTag({ name: choice.value, group_id: groupId || null }, context.sourceFolder);
+        const reservation = context.api.reserveTagHistory?.(`タグ「${choice.value}」を追加`);
+        try {
+          const created = await context.api.createTag({ name: choice.value, group_id: groupId || null }, context.sourceFolder);
+          let tagId = created?.tag?.id || '';
+          reservation?.fill(
+            async () => { if (tagId) await context.api.deleteTag(tagId, context.sourceFolder); await refresh(false); },
+            async () => {
+              const restored = await context.api.createTag({ name: choice.value, group_id: groupId || null }, context.sourceFolder);
+              tagId = restored?.tag?.id || tagId;
+              await refresh(false);
+            },
+          );
+        } catch (err) { reservation?.cancel?.(); throw err; }
       }
       await refresh(false);
     } catch (err) {
@@ -123287,30 +123826,55 @@ async function resetLayoutToDefault() {
   async function promptRenameGroup(group) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
-    const next = await promptAsync('グループ名', group.name || '');
+    const prev = group.name || '';
+    const next = await promptAsync('グループ名', prev);
     const trimmed = String(next || '').trim();
-    if (!trimmed || trimmed === group.name || !isMutationCurrent(context)) return;
-    try { await context.api.updateGroup(group.id, { name: trimmed }, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'グループ名を変更できませんでした'); }
+    if (!trimmed || trimmed === prev || !isMutationCurrent(context)) return;
+    const reservation = context.api.reserveTagHistory?.(`グループ名「${prev}」を変更`);
+    try {
+      await context.api.updateGroup(group.id, { name: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateGroup(group.id, { name: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateGroup(group.id, { name: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'グループ名を変更できませんでした'); }
   }
 
   async function promptColorGroup(group) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
-    const next = await promptAsync('グループの色 (#RRGGBB / 空欄で解除)', String(group.color || '').trim() || '#00b894');
+    const prev = String(group.color || '').trim();
+    const next = await promptAsync('グループの色 (#RRGGBB / 空欄で解除)', prev || '#00b894');
     if (next == null || !isMutationCurrent(context)) return;
-    try { await context.api.updateGroup(group.id, { color: String(next || '').trim() }, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, '色を変更できませんでした'); }
+    const trimmed = String(next || '').trim();
+    const reservation = context.api.reserveTagHistory?.(`グループ「${group.name}」の色を変更`);
+    try {
+      await context.api.updateGroup(group.id, { color: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateGroup(group.id, { color: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateGroup(group.id, { color: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, '色を変更できませんでした'); }
   }
 
   async function promptRenameTag(tag) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
-    const next = await promptAsync('タグ名', tag.name || '');
+    const prev = tag.name || '';
+    const next = await promptAsync('タグ名', prev);
     const trimmed = String(next || '').trim();
-    if (!trimmed || trimmed === tag.name || !isMutationCurrent(context)) return;
-    try { await context.api.updateTag(tag.id, { name: trimmed }, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'タグ名を変更できませんでした'); }
+    if (!trimmed || trimmed === prev || !isMutationCurrent(context)) return;
+    const reservation = context.api.reserveTagHistory?.(`タグ名「${prev}」を変更`);
+    try {
+      await context.api.updateTag(tag.id, { name: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { name: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { name: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグ名を変更できませんでした'); }
   }
 
   async function promptAliasesTag(tag) {
@@ -123319,10 +123883,17 @@ async function resetLayoutToDefault() {
     const current = Array.isArray(tag.aliases) ? tag.aliases.join(', ') : '';
     const next = await promptAsync('別名（カンマまたは改行で区切ります）', current);
     if (next == null || !isMutationCurrent(context)) return;
+    const nextStr = String(next || '');
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の別名を変更`);
     try {
-      await context.api.updateTag(tag.id, { aliases: String(next || '') }, context.sourceFolder);
+      await context.api.updateTag(tag.id, { aliases: nextStr }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { aliases: current }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { aliases: nextStr }, context.sourceFolder); await refresh(false); },
+      );
       await refresh(false);
     } catch (err) {
+      reservation?.cancel?.();
       reportError(err, '別名を更新できませんでした');
     }
   }
@@ -123330,13 +123901,21 @@ async function resetLayoutToDefault() {
   async function toggleAutoAssignTag(tag) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
+    const prev = !!tag.auto_assign;
+    const next = !prev;
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の自動付与を変更`);
     try {
-      await context.api.updateTag(tag.id, { auto_assign: !tag.auto_assign }, context.sourceFolder);
+      await context.api.updateTag(tag.id, { auto_assign: next }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { auto_assign: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { auto_assign: next }, context.sourceFolder); await refresh(false); },
+      );
       await refresh(false);
       if (typeof showStatus === 'function') {
-        showStatus(tag.auto_assign ? '自動付与の許可を外しました' : '自動付与を許可しました');
+        showStatus(prev ? '自動付与の許可を外しました' : '自動付与を許可しました');
       }
     } catch (err) {
+      reservation?.cancel?.();
       reportError(err, '自動付与の設定を更新できませんでした');
     }
   }
@@ -123346,8 +123925,21 @@ async function resetLayoutToDefault() {
     if (!isMutationCurrent(context)) return;
     if (!await confirmAsync('グループ「' + group.name + '」を削除しますか？\n直下のタグは未分類に戻ります。')) return;
     if (!isMutationCurrent(context)) return;
-    try { await context.api.deleteGroup(group.id, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'グループを削除できませんでした'); }
+    const snap = { name: group.name, parent_id: group.parent_id || null, color: group.color || '' };
+    let currentId = group.id;
+    const reservation = context.api.reserveTagHistory?.(`グループ「${group.name}」を削除`);
+    try {
+      await context.api.deleteGroup(currentId, context.sourceFolder);
+      reservation?.fill(
+        async () => {
+          const restored = await context.api.createGroup(snap, context.sourceFolder);
+          currentId = restored?.group?.id || currentId;
+          await refresh(false);
+        },
+        async () => { await context.api.deleteGroup(currentId, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'グループを削除できませんでした'); }
   }
 
   async function onDeleteTag(tag) {
@@ -123358,8 +123950,89 @@ async function resetLayoutToDefault() {
       : '\nこのタグを付けたファイルからもタグが外れます。';
     if (!await confirmAsync('タグ「' + tag.name + '」を削除しますか？' + duplicateMessage)) return;
     if (!isMutationCurrent(context)) return;
-    try { await context.api.deleteTag(tag.id, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'タグを削除できませんでした'); }
+    const snap = { name: tag.name, group_id: tag.group_id || null, color: tag.color || '', aliases: tag.aliases || [] };
+    let currentId = tag.id;
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」を削除`);
+    try {
+      await context.api.deleteTag(currentId, context.sourceFolder);
+      reservation?.fill(
+        async () => {
+          const restored = await context.api.createTag(snap, context.sourceFolder);
+          currentId = restored?.tag?.id || currentId;
+          await refresh(false);
+        },
+        async () => { await context.api.deleteTag(currentId, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグを削除できませんでした'); }
+  }
+
+  async function promptColorTag(tag) {
+    const context = mutationContext();
+    if (!isMutationCurrent(context)) return;
+    const prev = String(tag.color || '').trim();
+    const next = await promptAsync('タグの色 (#RRGGBB / 空欄で解除)', prev || '#00b894');
+    if (next == null || !isMutationCurrent(context)) return;
+    const trimmed = String(next || '').trim();
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の色を変更`);
+    try {
+      await context.api.updateTag(tag.id, { color: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { color: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { color: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグの色を変更できませんでした'); }
+  }
+
+  async function promptDescriptionTag(tag) {
+    const context = mutationContext();
+    if (!isMutationCurrent(context)) return;
+    const prev = String(tag.description || '');
+    const next = await promptAsync('タグの説明', prev);
+    if (next == null || !isMutationCurrent(context)) return;
+    const nextStr = String(next);
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の説明を変更`);
+    try {
+      await context.api.updateTag(tag.id, { description: nextStr }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { description: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { description: nextStr }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグの説明を更新できませんでした'); }
+  }
+
+  async function promptMergeTag(tag) {
+    const context = mutationContext();
+    if (!isMutationCurrent(context) || !context.api.mergeTag) return;
+    const candidates = _state.tags.filter(item => String(item.id) !== String(tag.id));
+    if (!candidates.length) {
+      if (typeof showStatus === 'function') showStatus('統合先のタグがありません', true);
+      return;
+    }
+    const targetName = await promptAsync('統合先のタグ名またはID', candidates[0].name || '');
+    const query = String(targetName || '').trim();
+    if (!query || !isMutationCurrent(context)) return;
+    const target = candidates.find(item => String(item.id) === query || String(item.name || '').toLowerCase() === query.toLowerCase());
+    if (!target) {
+      if (typeof showStatus === 'function') showStatus('統合先のタグが見つかりません', true);
+      return;
+    }
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」を「${target.name}」へ統合`);
+    try {
+      const merged = await context.api.mergeTag(tag.id, target.id, context.sourceFolder);
+      const snapshot = {
+        source_snapshot: merged?.source_snapshot,
+        target_before: merged?.target_before,
+        affected: merged?.affected || {},
+      };
+      reservation?.fill(
+        async () => { await context.api.restoreMergedTag(snapshot, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.mergeTag(tag.id, target.id, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグを統合できませんでした'); }
   }
 
   async function onDeleteSelected() {
@@ -123369,6 +124042,11 @@ async function resetLayoutToDefault() {
     if (!rows.length) return;
     if (!await confirmAsync(rows.length + '件のタグ/グループを削除しますか？')) return;
     if (!isMutationCurrent(context)) return;
+    const beforeTags = _state.tags.map(item => structuredClone(item));
+    const beforeGroups = _state.groups.map(item => structuredClone(item));
+    const reservation = context.api.restoreCatalogSnapshot
+      ? context.api.reserveTagHistory?.(`${rows.length}件のタグ/グループを削除`)
+      : null;
     let failed = 0;
     const failedKeys = [];
     for (const row of rows.filter(item => item.kind === 'tag')) {
@@ -123379,9 +124057,19 @@ async function resetLayoutToDefault() {
       try { await context.api.deleteGroup(row.id, context.sourceFolder); }
       catch (_) { failed += 1; failedKeys.push(rowKey(row.kind, row.id)); }
     }
-    if (!isMutationCurrent(context)) return;
+    if (!isMutationCurrent(context)) { reservation?.cancel?.(); return; }
     _state.selectedKeys = failedKeys;
     await refresh(false);
+    if (failed < rows.length && reservation) {
+      const afterTags = _state.tags.map(item => structuredClone(item));
+      const afterGroups = _state.groups.map(item => structuredClone(item));
+      reservation.fill(
+        async () => { await context.api.restoreCatalogSnapshot(beforeTags, beforeGroups, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.restoreCatalogSnapshot(afterTags, afterGroups, context.sourceFolder); await refresh(false); },
+      );
+    } else {
+      reservation?.cancel?.();
+    }
     if (typeof showStatus === 'function') showStatus(rows.length - failed + '件を削除しました' + (failed ? '（' + failed + '件失敗）' : ''), failed > 0);
   }
 
@@ -123427,7 +124115,10 @@ async function resetLayoutToDefault() {
     } else {
       base.push(
         ['pencil', '名前を変更', () => promptRenameTag(tag)],
+        ['palette', '色を変更', () => promptColorTag(tag)],
+        ['file-text', '説明を編集', () => promptDescriptionTag(tag)],
         ['languages', '別名を編集', () => promptAliasesTag(tag)],
+        ['git-merge', '他のタグへ統合', () => promptMergeTag(tag)],
         ['sparkles', tag.auto_assign ? '自動付与の許可を外す' : '自動付与を許可', () => toggleAutoAssignTag(tag)],
         ['trash-2', '削除', () => onDeleteTag(tag), true],
       );
@@ -123532,7 +124223,53 @@ async function resetLayoutToDefault() {
     }
   }
 
+  function _scheduleFrame(callback) {
+    if (typeof requestAnimationFrame === 'function') return { raf: true, id: requestAnimationFrame(callback) };
+    return { raf: false, id: setTimeout(callback, 0) };
+  }
+
+  function _cancelFrame(handle) {
+    if (!handle) return;
+    if (handle.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle.id);
+    else clearTimeout(handle.id);
+  }
+
+  function _syncVisibleCatalogDom() {
+    if (!isTagPanelActivelyVisible()) {
+      _deferredSourceRefresh = true;
+      return;
+    }
+    const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
+    if (
+      activePanelTab === 'tag-tree'
+      && !_state.error
+      && !_state.syncWarning
+      && _container?.querySelector?.('.gb-tag-management-body [data-tag-tree-dynamic]')
+    ) {
+      window.MeldexTagPanelTabs?.setTreeContext?.({
+        target: currentAutoTagTarget(),
+        sourceFolder: _state.sourceFolder,
+        tags: _state.tags,
+        mutationBlocked: _state.mutationBlocked,
+        warning: _state.syncWarning,
+      });
+      refreshTreeContent();
+      return;
+    }
+    render();
+  }
+
+  function _scheduleCatalogDomSync() {
+    if (_catalogDomSyncFrame) return;
+    _catalogDomSyncFrame = _scheduleFrame(() => {
+      _catalogDomSyncFrame = 0;
+      _syncVisibleCatalogDom();
+    });
+  }
+
   async function refresh(showLoading) {
+    _cancelFrame(_catalogDomSyncFrame);
+    _catalogDomSyncFrame = 0;
     if (showLoading !== false) {
       _state.loading = true;
       render();
@@ -123549,7 +124286,11 @@ async function resetLayoutToDefault() {
       _state.tags = detail.result.tags;
       _state.groups = detail.result.groups;
       pruneSelection();
-      render();
+      if (!isTagPanelActivelyVisible()) {
+        _deferredSourceRefresh = true;
+        return;
+      }
+      _scheduleCatalogDomSync();
       return;
     }
     clearTimeout(_catalogRefreshTimer);
@@ -123565,10 +124306,18 @@ async function resetLayoutToDefault() {
       _deferredTargetSync = true;
       return;
     }
-    window.MeldexTagGroupSummary?.ensure?.(() => {
-      if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
+    if (_summarySyncFrame) return;
+    _summarySyncFrame = _scheduleFrame(() => {
+      _summarySyncFrame = 0;
+      if (!isTagPanelActivelyVisible()) {
+        _deferredTargetSync = true;
+        return;
+      }
+      window.MeldexTagGroupSummary?.ensure?.(() => {
+        if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
+      });
+      refreshGroupSummaryCounts();
     });
-    refreshGroupSummaryCounts();
   }
 
   function renderTagManagementTab(container, options) {
@@ -133208,6 +133957,31 @@ document.addEventListener('pointercancel', (e) => {
 let _fileInfoRenderRevision = 0;
 let _fileInfoCurrentPath = '';
 let _fileInfoCurrentPromise = null;
+let _pendingFileInfoRequest = null;
+
+function _isDetailPanelActivelyVisible() {
+  const detailEl = document.getElementById('rp-detail');
+  if (!detailEl || !detailEl.isConnected) return false;
+  if (detailEl.closest?.('#mn-right-drawer:not(.open)')) return false;
+  const rightPanel = document.getElementById('right-panel');
+  if (rightPanel && rightPanel.contains(detailEl)) {
+    if (!rightPanel.classList.contains('open')) return false;
+    if (detailEl.classList && !detailEl.classList.contains('active')) return false;
+    if (detailEl.style?.display === 'none') return false;
+  }
+  return typeof detailEl.getClientRects !== 'function' || detailEl.getClientRects().length > 0;
+}
+
+function _flushDeferredFileInfoPanel() {
+  if (!_pendingFileInfoRequest || !_isDetailPanelActivelyVisible()) return Promise.resolve();
+  const pending = _pendingFileInfoRequest;
+  _pendingFileInfoRequest = null;
+  return _showFileInfoInDetailPanel(pending.filePath, pending.preloadedMeta, {
+    ...(pending.options || {}),
+    updateTargetContext: false,
+  });
+}
+window._flushDeferredFileInfoPanel = _flushDeferredFileInfoPanel;
 
 function _showFileInfoInDetailPanel(filePath, preloadedMeta, options) {
   const normalizedPath = String(filePath || '').trim();
@@ -133241,6 +134015,11 @@ function _showFileInfoInDetailPanel(filePath, preloadedMeta, options) {
     window.GBOptionTargetContext?.set({ path: normalizedPath, kind: options?.kind || 'file' }, 'file-info-panel');
   }
   if (options?.contextOnly === true) return Promise.resolve();
+  if (options?.forceRender !== true && !_isDetailPanelActivelyVisible()) {
+    _pendingFileInfoRequest = { filePath: normalizedPath, preloadedMeta, options };
+    return Promise.resolve();
+  }
+  _pendingFileInfoRequest = null;
   const detailRoot = document.getElementById('rp-detail') || document;
   if (renderKey === _fileInfoCurrentPath) {
     if (_fileInfoCurrentPromise) return _fileInfoCurrentPromise;
@@ -180606,12 +181385,35 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     });
   }
 
+  const latestRevisions = new Map();
+  const latestPropertyIds = new Map();
+
   function metadataForContext(ctx, dbPath) {
-    if (ctx?.dbMetadata && normalize(ctx.dbPath) === normalize(dbPath)) return ctx.dbMetadata;
-    if (typeof state !== 'undefined' && normalize(state.currentDbPath) === normalize(dbPath)) {
-      return state.dbMetadata || null;
+    const target = normalize(dbPath);
+    const ctxMeta = (ctx?.dbMetadata && normalize(ctx.dbPath) === target) ? ctx.dbMetadata : null;
+    const stateMeta = (typeof state !== 'undefined' && normalize(state.currentDbPath) === target)
+      ? (state.dbMetadata || null)
+      : null;
+    const paneMetas = (typeof _dbPaneContextsForPath === 'function' ? (_dbPaneContextsForPath(dbPath) || []) : [])
+      .map(c => c?.dbMetadata)
+      .filter(Boolean);
+    const candidates = [...new Set([ctxMeta, stateMeta, ...paneMetas].filter(Boolean))];
+    const maxRev = Math.max(
+      latestRevisions.get(target) || 0,
+      ...candidates.map(m => Number(m?.schema_revision) || 0),
+    );
+    const chosen = ctxMeta || stateMeta || paneMetas[0] || null;
+    if (maxRev > 0) {
+      latestRevisions.set(target, maxRev);
+      const latestIds = latestPropertyIds.get(target);
+      candidates.forEach(m => {
+        if ((Number(m.schema_revision) || 0) < maxRev) {
+          m.schema_revision = maxRev;
+          if (latestIds) m.property_ids = clone(latestIds);
+        }
+      });
     }
-    return null;
+    return chosen;
   }
 
   function ensurePropertyIds(dbPath, metadata, propertyTypes) {
@@ -180647,10 +181449,14 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     return { metadata: target, propertyTypes: types, propertyIds: ids };
   }
 
-  function contextTargets(dbPath) {
+  function contextTargets(dbPath, explicitCtx = null) {
     const result = [];
+    const target = normalize(dbPath);
+    if (explicitCtx && !result.includes(explicitCtx) && normalize(explicitCtx.dbPath) === target) {
+      result.push(explicitCtx);
+    }
     const add = value => {
-      if (value && !result.includes(value) && normalize(value.dbPath) === normalize(dbPath)) result.push(value);
+      if (value && !result.includes(value) && normalize(value.dbPath) === target) result.push(value);
     };
     if (typeof _dbPaneContextsForPath === 'function') {
       _dbPaneContextsForPath(dbPath).forEach(add);
@@ -180673,10 +181479,13 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
     return localGenerations.get(normalize(dbPath)) || 0;
   }
 
-  function applyMetadataResult(dbPath, result, payload, generation) {
+  function applyMetadataResult(dbPath, result, payload, generation, explicitCtx = null) {
+    const targetKey = normalize(dbPath);
     const revision = Number(result?.schema_revision);
+    if (Number.isInteger(revision)) latestRevisions.set(targetKey, Math.max(latestRevisions.get(targetKey) || 0, revision));
+    if (result?.property_ids) latestPropertyIds.set(targetKey, clone(result.property_ids));
     const stale = Number.isInteger(generation) && generation !== localSchemaGeneration(dbPath);
-    contextTargets(dbPath).forEach(ctx => {
+    contextTargets(dbPath, explicitCtx).forEach(ctx => {
       if (!ctx.dbMetadata) ctx.dbMetadata = {};
       if (!stale) Object.assign(ctx.dbMetadata, clone(payload || {}));
       if (result?.property_ids) ctx.dbMetadata.property_ids = clone(result.property_ids);
@@ -180770,7 +181579,7 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
           return ('property_ids' in receipt) ? receipt : { ...receipt, property_ids: { ...(current.property_ids || {}) } };
         }, requestOptions
       );
-      return applyMetadataResult(dbPath, result || {}, payload, generation);
+      return applyMetadataResult(dbPath, result || {}, payload, generation, ctx);
     });
   }
 
@@ -180997,7 +181806,7 @@ function _dbRenderEmptyStateWithCreate(container, icon, message, hint, ctx, opti
         },
       };
       delete payload.property_ids[options.oldName];
-      applyMetadataResult(dbPath, result || {}, payload);
+      applyMetadataResult(dbPath, result || {}, payload, undefined, ctx);
       return result;
     });
   }
@@ -184891,7 +185700,9 @@ function _ptPushTypeChangeHistory(dbPath, propName, beforeConfig, afterConfig, c
   if (comparable(before) === comparable(after)) return;
   const beforeType = before.type || 'text';
   const afterType = after.type || 'text';
-  const _resolveCtx = () => (typeof _ptContextForDbPath === 'function' ? _ptContextForDbPath(dbPath) : ctx);
+  const _resolveCtx = () => (typeof _ptContextForDbPath === 'function'
+    ? ((typeof _dbFindPaneContextForPath === 'function' && _dbFindPaneContextForPath(dbPath)) || _ptContextForDbPath(dbPath, ctx))
+    : ctx);
   const _restore = async (fromCfg, toCfg) => {
     const rc = _resolveCtx();
     await _ptApplyStoredTypeConfig(dbPath, propName, fromCfg, toCfg, rc);
@@ -185127,9 +185938,9 @@ async function _deleteColumn(dbPath, propName, ctx) {
 async function _deleteColumnConfirmed(dbPath, propName, renderCtx, reservation, historyScope) {
   // undo用スナップショット
   const oldCfg = JSON.parse(JSON.stringify(getDbViewConfig(dbPath)));
-  const oldBackendPropertyTypes = JSON.parse(JSON.stringify((typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath) : oldCfg.propertyTypes) || {}));
-  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath)?.[propName] : null) || oldCfg.propertyTypes?.[propName];
-  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath);
+  const oldBackendPropertyTypes = JSON.parse(JSON.stringify((typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, renderCtx) : oldCfg.propertyTypes) || {}));
+  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, renderCtx)?.[propName] : null) || oldCfg.propertyTypes?.[propName];
+  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath, renderCtx);
 
   const c = getDbViewConfig(dbPath);
   _deleteViewConfigPropReferences(c, propName);
@@ -185208,6 +186019,23 @@ async function _deleteColumnConfirmed(dbPath, propName, renderCtx, reservation, 
   return true;
 }
 
+function _ptMetadataTargetsForDbPath(dbPath, renderCtx) {
+  const target = _ptNormalizeDbPath(dbPath || state.currentDbPath || '');
+  const targets = [];
+  const push = meta => {
+    if (meta && typeof meta === 'object' && !targets.includes(meta)) targets.push(meta);
+  };
+  push(_ptMetadataForDbPath(dbPath, renderCtx));
+  if (renderCtx?.dbMetadata && (!target || _ptNormalizeDbPath(renderCtx.dbPath || '') === target)) {
+    push(renderCtx.dbMetadata);
+  }
+  if (_ptIsCurrentDbPath(target) && state.dbMetadata) push(state.dbMetadata);
+  if (typeof _dbPaneContextsForPath === 'function' && target) {
+    (_dbPaneContextsForPath(target) || []).forEach(ctx => push(ctx?.dbMetadata));
+  }
+  return targets;
+}
+
 function _ptRenderAfterColumnDelete(renderCtx, dbPath) {
   if (typeof _renderCurrentDbView === 'function' && (renderCtx?.pivotData || state.pivotData)) {
     if (renderCtx && !renderCtx.pivotData && state.pivotData) renderCtx.pivotData = state.pivotData;
@@ -185222,10 +186050,12 @@ function _ptRenderAfterColumnDelete(renderCtx, dbPath) {
 // 削除後の表示設定と列タイプを画面側へ先に反映し、すぐ描き直す。
 function _ptApplyColumnDeleteLocally(dbPath, propName, cfg, renderCtx) {
   saveDbViewConfig(dbPath, cfg, { skipBackend: true, skipHistory: true });
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata?.property_types) _deletePropertyTypePropReferences(state.dbMetadata.property_types, propName);
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata?.property_layout && typeof removePropertyLayoutReferences === 'function') {
-    state.dbMetadata.property_layout = removePropertyLayoutReferences(state.dbMetadata.property_layout, propName);
-  }
+  _ptMetadataTargetsForDbPath(dbPath, renderCtx).forEach(meta => {
+    if (meta.property_types) _deletePropertyTypePropReferences(meta.property_types, propName);
+    if (meta.property_layout && typeof removePropertyLayoutReferences === 'function') {
+      meta.property_layout = removePropertyLayoutReferences(meta.property_layout, propName);
+    }
+  });
   _ptRenderAfterColumnDelete(renderCtx, dbPath);
 }
 
@@ -185235,7 +186065,7 @@ async function _ptPersistColumnDeleteViewConfig(dbPath, propName, cfg, snapshot)
   let persisted = true;
   if (typeof _persistDbViewConfigToBackend === 'function') {
     try {
-      persisted = await _persistDbViewConfigToBackend(dbPath, cfg, { immediate: true });
+      persisted = await _persistDbViewConfigToBackend(dbPath, cfg, { immediate: true, ctx: renderCtx });
     } catch (error) {
       console.warn('[Meldex] 列削除の表示設定を保存できませんでした', error);
       persisted = false;
@@ -185243,9 +186073,11 @@ async function _ptPersistColumnDeleteViewConfig(dbPath, propName, cfg, snapshot)
   }
   if (persisted !== false) return true;
   saveDbViewConfig(dbPath, oldCfg, { skipBackend: true, skipHistory: true });
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata && oldMetadata) {
-    state.dbMetadata.property_types = oldMetadata.property_types;
-    state.dbMetadata.property_layout = oldMetadata.property_layout;
+  if (oldMetadata) {
+    _ptMetadataTargetsForDbPath(dbPath, renderCtx).forEach(meta => {
+      meta.property_types = oldMetadata.property_types;
+      meta.property_layout = oldMetadata.property_layout;
+    });
   }
   _ptRenderAfterColumnDelete(renderCtx, dbPath);
   showStatus(`列「${propName}」を削除できませんでした。保存先の空き容量や権限を確認してください`, true);
@@ -185253,12 +186085,13 @@ async function _ptPersistColumnDeleteViewConfig(dbPath, propName, cfg, snapshot)
 }
 
 // 列削除前の画面上の列タイプ・配置を控える（保存失敗時にそのまま戻す）。
-function _ptSnapshotColumnDeleteMetadata(dbPath) {
-  if (!_ptIsCurrentDbPath(dbPath) || !state.dbMetadata) return null;
+function _ptSnapshotColumnDeleteMetadata(dbPath, renderCtx) {
+  const meta = _ptMetadataForDbPath(dbPath, renderCtx);
+  if (!meta) return null;
   const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
   return {
-    property_types: clone(state.dbMetadata.property_types),
-    property_layout: clone(state.dbMetadata.property_layout),
+    property_types: clone(meta.property_types),
+    property_layout: clone(meta.property_layout),
   };
 }
 
@@ -185269,7 +186102,7 @@ async function _ptSaveColumnDeleteToBackend(dbPath, propName, snapshot) {
   let typesSaved = true;
   let typesSaveError = null;
   try {
-    if (await _savePropertyTypesToBackend(dbPath) === false) typesSaved = false;
+    if (await _savePropertyTypesToBackend(dbPath, undefined, renderCtx) === false) typesSaved = false;
   } catch (error) {
     typesSaved = false;
     typesSaveError = error;
@@ -185279,12 +186112,14 @@ async function _ptSaveColumnDeleteToBackend(dbPath, propName, snapshot) {
     console.warn('[Meldex] 列の削除を保存できませんでした', typesSaveError);
     let restored = true;
     if (typeof _persistDbViewConfigToBackend === 'function') {
-      restored = await _persistDbViewConfigToBackend(dbPath, oldCfg, { immediate: true }).catch(() => false) !== false;
+      restored = await _persistDbViewConfigToBackend(dbPath, oldCfg, { immediate: true, ctx: renderCtx }).catch(() => false) !== false;
     }
     saveDbViewConfig(dbPath, oldCfg, { skipBackend: true, skipHistory: true });
-    if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata && oldMetadata) {
-      state.dbMetadata.property_types = oldMetadata.property_types;
-      state.dbMetadata.property_layout = oldMetadata.property_layout;
+    if (oldMetadata) {
+      _ptMetadataTargetsForDbPath(dbPath, renderCtx).forEach(meta => {
+        meta.property_types = oldMetadata.property_types;
+        meta.property_layout = oldMetadata.property_layout;
+      });
     }
     if (typeof selectDatabase === 'function') selectDatabase(dbPath, renderCtx);
     const reason = typesSaveError ? ': ' + (typesSaveError?.message || typesSaveError) : '';
@@ -185317,9 +186152,9 @@ async function _deleteColumnNoConfirm(dbPath, propName, ctx) {
   }
   const renderCtx = _ptContextForDbPath(dbPath, ctx);
   const oldCfg = JSON.parse(JSON.stringify(getDbViewConfig(dbPath)));
-  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath);
+  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath, renderCtx);
   const c = getDbViewConfig(dbPath);
-  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath)?.[propName] : null) || c.propertyTypes?.[propName];
+  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, renderCtx)?.[propName] : null) || c.propertyTypes?.[propName];
   _deleteViewConfigPropReferences(c, propName);
   (c.savedViews || []).forEach(view => _deleteViewConfigPropReferences(view, propName));
   if (c.propertyTypes) _deletePropertyTypePropReferences(c.propertyTypes, propName);
@@ -185973,12 +186808,12 @@ async function _renameDbPropertyCore(dbPath, oldName, newName, ctxOverride, opts
   _renameViewConfigPropReferences(c, oldName, newName);
   (c.savedViews || []).forEach(view => _renameViewConfigPropReferences(view, oldName, newName));
   saveDbViewConfig(dbPath, c, { skipBackend: true, ctx: targetCtx });
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata) {
-    state.dbMetadata.property_types = pt;
-    if (state.dbMetadata.property_layout && typeof renamePropertyLayoutReferences === 'function') {
-      state.dbMetadata.property_layout = renamePropertyLayoutReferences(state.dbMetadata.property_layout, oldName, newName);
+  _ptMetadataTargetsForDbPath(dbPath, targetCtx).forEach(meta => {
+    meta.property_types = pt;
+    if (meta.property_layout && typeof renamePropertyLayoutReferences === 'function') {
+      meta.property_layout = renamePropertyLayoutReferences(meta.property_layout, oldName, newName);
     }
-  }
+  });
   const entities = pivotData?.entities || {};
   const valueErrors = [];
   const movedValueRefs = [];
@@ -186169,21 +187004,25 @@ async function _renameDbPropertyCore(dbPath, oldName, newName, ctxOverride, opts
   // skipHistory で undo/redo 実行時の再帰 push を防ぐ。ctx はクロージャ実行時に再解決し、
   // ペインの開き直しにも追従させる（捕捉した targetCtx は stale になり得る）。
   if (!opts.skipHistory && typeof historyPush === 'function' && typeof _dbScope === 'function') {
+    const _resolveRenameCtx = () => (typeof _dbFindPaneContextForPath === 'function' && _dbFindPaneContextForPath(dbPath))
+      || _ptContextForDbPath(dbPath, targetCtx);
     const recordHistory = opts.historyReservation
       ? (label, undoFn, redoFn) => opts.historyReservation.fill(undoFn, redoFn, label)
       : historyPush;
     recordHistory('列名変更: ' + oldName + ' → ' + newName,
       async () => { // undo: 新名 → 旧名へ戻す
-        if (await renameDbProperty(dbPath, newName, oldName, _ptContextForDbPath(dbPath), { skipHistory: true }) === false) {
+        const rc = _resolveRenameCtx();
+        if (await renameDbProperty(dbPath, newName, oldName, rc, { skipHistory: true }) === false) {
           throw new Error('列名の変更を取り消せませんでした');
         }
-        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, _ptContextForDbPath(dbPath));
+        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, rc);
       },
       async () => { // redo: 旧名 → 新名へ再適用
-        if (await renameDbProperty(dbPath, oldName, newName, _ptContextForDbPath(dbPath), { skipHistory: true }) === false) {
+        const rc = _resolveRenameCtx();
+        if (await renameDbProperty(dbPath, oldName, newName, rc, { skipHistory: true }) === false) {
           throw new Error('列名の変更をやり直せませんでした');
         }
-        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, _ptContextForDbPath(dbPath));
+        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, rc);
       },
       (typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : _dbScope(dbPath))
     );
@@ -223947,9 +224786,13 @@ function _bulkValueSnapshotFromValues(entityName, entityPath, values) {
   };
 }
 
-async function _bulkReplaceEntityPropValues(entityPath, prop, values) {
-  const entity = await apiFetch('/entity?path=' + encodeURIComponent(entityPath));
-  const current = [...((entity?.properties || {})[prop] || [])].sort((a, b) => (b.candidate_index ?? 0) - (a.candidate_index ?? 0));
+async function _bulkReplaceEntityPropValues(entityPath, prop, values, knownCurrent) {
+  let rawCurrent = knownCurrent;
+  if (!Array.isArray(rawCurrent)) {
+    const entity = await apiFetch('/entity?path=' + encodeURIComponent(entityPath));
+    rawCurrent = (entity?.properties || {})[prop] || [];
+  }
+  const current = [...rawCurrent].sort((a, b) => (b.candidate_index ?? 0) - (a.candidate_index ?? 0));
   for (const v of current) {
     if (v.candidate_index != null && v.file) {
       await _apiPutValue({ file: v.file, entry_path: entityPath, property: prop, candidate_id: v?.candidate_id, entry_id: v?.entry_id, candidate_index: v.candidate_index }, { _delete: true });
@@ -223958,6 +224801,7 @@ async function _bulkReplaceEntityPropValues(entityPath, prop, values) {
     }
   }
   for (const v of values || []) {
+    if ((v?.value == null || v.value === '') && !v?.rich_html && !(Array.isArray(v?.relations) && v.relations.length)) continue;
     await _apiPostValue(entityPath, prop, v.value, v.status || '採用', v.note || '', v.rich_html || '', {
       relations: Array.isArray(v.relations) ? v.relations : [],
       published_in: Array.isArray(v.published_in) ? v.published_in : [],
@@ -223967,8 +224811,23 @@ async function _bulkReplaceEntityPropValues(entityPath, prop, values) {
 }
 
 async function _bulkApplyPropSnapshots(dbPath, prop, snapshots, ctx) {
-  for (const item of snapshots || []) {
-    await _bulkReplaceEntityPropValues(item.path, prop, item.values || []);
+  const previous = [];
+  try {
+    for (const item of snapshots || []) {
+      const entity = await apiFetch('/entity?path=' + encodeURIComponent(item.path));
+      const curVals = (entity?.properties || {})[prop] || [];
+      previous.push(_bulkValueSnapshotFromValues(item.name, item.path, curVals));
+      await _bulkReplaceEntityPropValues(item.path, prop, item.values || [], curVals);
+    }
+  } catch (error) {
+    for (let i = previous.length - 1; i >= 0; i -= 1) {
+      try {
+        await _bulkReplaceEntityPropValues(previous[i].path, prop, previous[i].values || []);
+      } catch (rollbackError) {
+        console.warn('一括編集の履歴復旧に失敗:', rollbackError, error);
+      }
+    }
+    throw error;
   }
   await selectDatabase(dbPath, ctx, { silent: true });
   _restoreSelectionByEntityNames(ctx, (snapshots || []).map(item => item.name));
@@ -224125,7 +224984,8 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
     });
     return;
   }
-  const pivotData = (ctx && ctx.pivotData) || (state.currentDbPath === dbPath ? state.pivotData : null) || {};
+  const paneCtx = typeof _dbFindPaneContextForPath === 'function' ? _dbFindPaneContextForPath(dbPath) : null;
+  const pivotData = (ctx && ctx.pivotData) || paneCtx?.pivotData || (state.currentDbPath === dbPath ? state.pivotData : null) || {};
   const propTypes = getPropertyTypes(dbPath) || {};
   // pivotData.properties は値のある列だけを持つ。表の見出しと同じく、まだ値の無い列（列タイプだけ設定した列）も
   // 一括編集の対象に含める（含めないと、作ったばかりのリレーション列・ユーザー列などへ一括で値を入れられなかった）。
@@ -224376,7 +225236,47 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
     const rollbackFailNames = [];
     const beforeSnapshots = [];
     const afterSnapshots = [];
-    for (const name of entityNames) {
+    const hasCascadeDependent = Object.values(propTypes || {}).some(cfg => cfg?.cascadeFrom === prop);
+    const useSimpleBatch = replace && ptc.type !== 'relation' && ptc.type !== 'multi-relation'
+      && !ptc.bidirectional && !hasCascadeDependent;
+    if (useSimpleBatch) {
+      try {
+        const res = await _bulkPutReplaceSimpleProp(dbPath, prop, value, status, entityNames, pivotData);
+        const updatedSet = new Set(Array.isArray(res?.updated) ? res.updated : entityNames);
+        const failedList = Array.isArray(res?.failed_names) ? res.failed_names : [];
+        const revisions = res?.revisions && typeof res.revisions === 'object' ? res.revisions : {};
+        const emptyReplace = value === '' || value == null;
+        for (const name of entityNames) {
+          if (!updatedSet.has(name)) continue;
+          const ep = _entityPath(dbPath, name, pivotData);
+          const entData = pivotData.entities?.[name];
+          const existingVals = [...(entData?.[prop] || [])];
+          const beforeSnapshot = canBatchUndo ? _bulkValueSnapshotFromValues(name, ep, existingVals) : null;
+          if (revisions[name] != null && typeof _dbPropagateEntryRevision === 'function') {
+            _dbPropagateEntryRevision(ep, revisions[name]);
+          }
+          if (entData) {
+            entData[prop] = emptyReplace ? [] : [{ value, status, note: '', property: prop }];
+          }
+          if (canBatchUndo && beforeSnapshot) {
+            beforeSnapshots.push(beforeSnapshot);
+            afterSnapshots.push(_bulkValueSnapshotFromValues(name, ep, emptyReplace ? [] : [{ value, status, note: '' }]));
+          }
+          ok++;
+        }
+        if (failedList.length) {
+          failNames.push(...failedList);
+          fail = failedList.length;
+        }
+        if (ok > 0) {
+          if (typeof _markDbAutoVersionDirty === 'function') _markDbAutoVersionDirty(dbPath);
+          try { if (typeof clearRollupCache === 'function' && dbPath) clearRollupCache(dbPath); } catch {}
+        }
+      } catch (_batchError) {
+        fail = entityNames.length;
+        failNames.push(...entityNames);
+      }
+    } else for (const name of entityNames) {
       let ep = '';
       let beforeSnapshot = null;
       let createdRef = null;
@@ -224401,7 +225301,7 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
                 await _apiPutValue({ file: v.file, entry_path: ep, property: prop }, { _delete: true });
               }
             }
-          } else {
+          } else if (value !== '' && value != null) {
             const res = await _apiPostValue(ep, prop, value, status, '');
             createdRef = { file: res?.path || res?.file || ep, entry_path: ep, property: res?.property || prop, candidate_id: res?.candidate_id, entry_id: res?.entry_id, candidate_index: res?.candidate_index };
           }
@@ -224424,14 +225324,15 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
             newValue: value,
           });
         }
+        const emptyReplace = replace && (value === '' || value == null);
         if (entData && replace) {
-          entData[prop] = [{ value, status, note: '', property: prop }];
+          entData[prop] = emptyReplace ? [] : [{ value, status, note: '', property: prop }];
           cascadeClears.forEach(clear => { entData[clear.propName] = []; });
         }
         if (canBatchUndo && beforeSnapshot) {
           beforeSnapshots.push(beforeSnapshot);
           const nextValues = replace
-            ? [{ value, status, note: '' }]
+            ? (emptyReplace ? [] : [{ value, status, note: '' }])
             : [...beforeSnapshot.values, { value, status, note: '' }];
           afterSnapshots.push(_bulkValueSnapshotFromValues(name, ep, nextValues));
         }
@@ -224471,8 +225372,8 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
     const rollbackNote = rollbackFailNames.length
       ? `。元の値へ戻せなかった行があります: ${rollbackFailNames.join(', ')}（値を確認してください）`
       : '';
+    await selectDatabase(dbPath, ctx, { silent: true });
     showStatus(`一括編集完了: 成功 ${ok} 件${fail > 0 ? ' / 失敗 ' + fail + ' 件: ' + failNames.join(', ') + '（失敗した行を選択しています）' : ''}${rollbackNote}`, fail > 0);
-    await selectDatabase(dbPath, ctx);
     if (fail > 0) {
       const c = ctx || _currentPaneState();
       if (c?._selectedEntities) c._selectedEntities.clear();
@@ -224487,6 +225388,63 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
       _restoreSelectionByEntityNames(ctx, entityNames);
     }
     _updateBulkEditBar(ctx);
+  });
+}
+
+async function _bulkPutReplaceSimpleProp(dbPath, prop, value, status, entityNames, pivotData) {
+  const bulkEntries = entityNames.map((name) => {
+    const ep = _entityPath(dbPath, name, pivotData);
+    const existingVals = [...(pivotData.entities?.[name]?.[prop] || [])];
+    const primary = (typeof getAdoptedValueForWrite === 'function' ? getAdoptedValueForWrite(existingVals) : null) || existingVals[0];
+    const ops = [];
+    if (primary) {
+      const putBody = {
+        file: primary.file || ep,
+        entry_path: ep,
+        property: primary.property || prop,
+        new_value: value,
+        new_status: status,
+      };
+      if (primary.candidate_index != null) putBody.candidate_index = primary.candidate_index;
+      if (primary.candidate_id) putBody.candidate_id = primary.candidate_id;
+      if (primary.entry_id) putBody.expected_entry_id = primary.entry_id;
+      const latestRev = typeof _dbLatestEntryRevision === 'function' ? _dbLatestEntryRevision(ep, primary) : NaN;
+      if (Number.isInteger(latestRev) && latestRev >= 0) putBody.baseRevision = latestRev;
+      const cellBase = typeof _dbCellBaseForSave === 'function' ? _dbCellBaseForSave(ep, prop) : null;
+      if (Array.isArray(cellBase)) putBody.cell_base = cellBase;
+      ops.push({ method: 'PUT', body: putBody });
+      const extras = existingVals.filter(v => v !== primary).sort((a, b) => (b.candidate_index ?? 0) - (a.candidate_index ?? 0));
+      for (const v of extras) {
+        if (v.candidate_index != null && v.file) {
+          const delBody = { file: v.file, entry_path: ep, property: prop, candidate_index: v.candidate_index, _delete: true };
+          if (v.candidate_id) delBody.candidate_id = v.candidate_id;
+          if (v.entry_id) delBody.expected_entry_id = v.entry_id;
+          ops.push({ method: 'PUT', body: delBody });
+        } else if (v.file) {
+          ops.push({ method: 'PUT', body: { file: v.file, entry_path: ep, property: prop, _delete: true } });
+        }
+      }
+    } else if (value !== '' && value != null) {
+      const postBody = {
+        [ep.endsWith('.md') ? 'entry_path' : 'folder_path']: ep,
+        property: prop,
+        value,
+        status,
+        note: '',
+      };
+      const latestRev = typeof _dbLatestEntryRevision === 'function' ? _dbLatestEntryRevision(ep) : NaN;
+      if (Number.isInteger(latestRev) && latestRev >= 0) postBody.baseRevision = latestRev;
+      const cellBase = typeof _dbCellBaseForSave === 'function' ? _dbCellBaseForSave(ep, prop) : null;
+      if (Array.isArray(cellBase)) postBody.cell_base = cellBase;
+      ops.push({ method: 'POST', body: postBody });
+    }
+    return { name, path: ep, ops };
+  });
+  return apiPut('/value?path=' + encodeURIComponent(dbPath), {
+    bulk_entries: bulkEntries,
+    property: prop,
+    new_value: value,
+    new_status: status,
   });
 }
 
@@ -230442,7 +231400,7 @@ async function _showDbConfigModal(dbPath, ctx) {
     variant: 'standard', geometryKey: 'db-config', minWidth: '0', initialFocus: '#dbcfg-status-enabled',
     returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : undefined,
     closeLabel: 'シート設定を閉じる', closeOnEsc: true, closeOnOverlay: true,
-    onBeforeClose: reason => reason === 'saved' || (!busy && !childOpen),
+    onBeforeClose: reason => reason === 'saved' || reason === 'view-files' || (!busy && !childOpen),
   });
   const o = modalApi.overlay;
   o._dbConfigApi = modalApi;
@@ -251467,6 +252425,7 @@ function toggleRightPanel() {
       _syncLegacyRightPanelTargetHeaders();
     }
     window.MeldexTagManagement?.flushDeferredTargetSync?.();
+    window._flushDeferredFileInfoPanel?.();
   }
 }
 
@@ -251688,6 +252647,7 @@ function switchRightTab(tabName, source) {
   document.querySelectorAll('.rp-content').forEach(c => {
     c.classList.toggle('active', c.id === 'rp-' + tabName);
   });
+  if (tabName === 'detail') window._flushDeferredFileInfoPanel?.();
   // タブ固有の初期化
   if (tabName === 'chat') {
     // チャットモジュール未ロード時は静かに離脱（ReferenceError 防止）
@@ -311154,6 +312114,9 @@ const GBPaneBridge = (() => {
       _mountFloatingAnnotationUi();
       // 詳細パネル・ビューワーをアクティブペインに同期
       _syncDetailForActivePane(GBLayout.activePane);
+      window.MeldexTagManagement?.flushDeferredTargetSync?.();
+      window._flushDeferredFileInfoPanel?.();
+      document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
       // ツールボタンの active 状態をパネル表示状態に同期
       _syncToolButtonStates();
       if (typeof GBAppLayouts !== 'undefined' && typeof GBAppLayouts.syncButtons === 'function') {
@@ -314592,6 +315555,9 @@ const GBPaneBridge = (() => {
     _mountFloatingAnnotationUi();
     const detailSourcePaneId = _isDetailSyncSourcePane(paneId) ? paneId : (GBLayout.activePane || paneId);
     _syncDetailForActivePane(detailSourcePaneId);
+    window.MeldexTagManagement?.flushDeferredTargetSync?.();
+    window._flushDeferredFileInfoPanel?.();
+    document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
     _syncFollowingVersionTabs();
     _syncToolButtonStates();
     if (typeof GBAppLayouts !== 'undefined' && typeof GBAppLayouts.syncButtons === 'function') {

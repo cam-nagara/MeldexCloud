@@ -22,10 +22,10 @@
     ) {
       return cached;
     }
-    const presetLower = presets.map(p => String(p || '').toLocaleLowerCase('ja'));
-    const parts = [name.toLocaleLowerCase('ja')];
+    const presetLower = presets.map(p => String(p || '').toLowerCase());
+    const parts = [name.toLowerCase()];
     for (let i = 0; i < aliases.length; i += 1) {
-      parts.push(String(aliases[i] || '').toLocaleLowerCase('ja'));
+      parts.push(String(aliases[i] || '').toLowerCase());
     }
     for (let i = 0; i < presetLower.length; i += 1) {
       parts.push(presetLower[i]);
@@ -44,9 +44,9 @@
   }
 
   function filteredTags(state) {
-    const selectedList = (state.selectedPresetNames || []).map(name => String(name).toLocaleLowerCase('ja'));
+    const selectedList = (state.selectedPresetNames || []).map(name => String(name).toLowerCase());
     const hasSelected = selectedList.length > 0;
-    const query = String(state.filterText || '').trim().toLocaleLowerCase('ja');
+    const query = String(state.filterText || '').trim().toLowerCase();
     const allTags = state.tags || [];
     if (!hasSelected && !query) {
       return { all: allTags, visible: allTags };
@@ -131,6 +131,21 @@
       list.appendChild(label);
     });
     details.appendChild(list);
+    if (typeof options.onManagePreset === 'function' && !state.mutationBlocked) {
+      const manageRow = document.createElement('div');
+      manageRow.className = 'gb-tag-preset-manage-row';
+      manageRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;padding:2px 0 4px;';
+      for (const [action, label] of [['add', 'プリセット追加'], ['rename', '名称変更'], ['delete', 'プリセット削除']]) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'gb-btn gb-btn-xs';
+        btn.dataset.e2eId = `tag-management-preset-${action}`;
+        btn.textContent = label;
+        btn.addEventListener('click', () => options.onManagePreset(action));
+        manageRow.appendChild(btn);
+      }
+      details.appendChild(manageRow);
+    }
     details.addEventListener('toggle', () => {
       state.presetFiltersOpen = details.open;
     });

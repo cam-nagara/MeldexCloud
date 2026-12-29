@@ -818,13 +818,18 @@
         // close-button のclick既定処理は、同期的な復帰に成功した直後でも、除去済み
         // ボタンから別要素へfocusを動かすことがある。短い監視期間中は復帰を再確認し、
         // 利用者入力または新しいダイアログがfocusを取得した時だけ終了する。
-        _restoreOpenerFocus();
+        const restored = _restoreOpenerFocus();
         // Mobile toolbars can keep their opener hidden until the modal-removal observer
         // refreshes the bar. Retry only while focus is still unclaimed, so a user's next
         // action or a newly opened dialog is never overridden.
         restoreAttempts += 1;
-        if (restoreAttempts < 30) setTimeout(restore, 40);
-        else stopTrackingInteraction();
+        const isMobileSheet = variant === 'mobile-sheet'
+          || (typeof window !== 'undefined' && window.innerWidth <= 900);
+        if (restoreAttempts < 2 || (!restored && isMobileSheet && restoreAttempts < 30)) {
+          setTimeout(restore, 40);
+        } else {
+          stopTrackingInteraction();
+        }
       };
       restore();
       if (typeof opts.onClose === 'function') opts.onClose(reason, api);

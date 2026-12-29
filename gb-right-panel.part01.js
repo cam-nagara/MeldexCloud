@@ -25,6 +25,7 @@ function toggleRightPanel() {
       _syncLegacyRightPanelTargetHeaders();
     }
     window.MeldexTagManagement?.flushDeferredTargetSync?.();
+    window._flushDeferredFileInfoPanel?.();
   }
 }
 
@@ -246,6 +247,7 @@ function switchRightTab(tabName, source) {
   document.querySelectorAll('.rp-content').forEach(c => {
     c.classList.toggle('active', c.id === 'rp-' + tabName);
   });
+  if (tabName === 'detail') window._flushDeferredFileInfoPanel?.();
   // タブ固有の初期化
   if (tabName === 'chat') {
     // チャットモジュール未ロード時は静かに離脱（ReferenceError 防止）

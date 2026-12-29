@@ -641,7 +641,7 @@ async function _showDbConfigModal(dbPath, ctx) {
     variant: 'standard', geometryKey: 'db-config', minWidth: '0', initialFocus: '#dbcfg-status-enabled',
     returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : undefined,
     closeLabel: 'シート設定を閉じる', closeOnEsc: true, closeOnOverlay: true,
-    onBeforeClose: reason => reason === 'saved' || (!busy && !childOpen),
+    onBeforeClose: reason => reason === 'saved' || reason === 'view-files' || (!busy && !childOpen),
   });
   const o = modalApi.overlay;
   o._dbConfigApi = modalApi;

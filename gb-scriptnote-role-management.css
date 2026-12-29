@@ -468,11 +468,11 @@
   min-width: 0;
   width: 26px;
   height: calc(100% - 6px);
-  padding: 3px 0;
+  padding: var(--ui-space-1, 2px) 0;
 }
 .sn2-role-manage-table[data-vertical] .sn2-role-manage-grip { width: 26px; height: 15px; }
 .sn2-role-manage-table[data-vertical] .sn2-role-manage-grip svg { transform: rotate(90deg); }
-.sn2-role-manage-table[data-vertical] .sn2-role-manage-new-btn { padding: 6px 0; }
+.sn2-role-manage-table[data-vertical] .sn2-role-manage-new-btn { padding: var(--ui-space-3, 6px) 0; }
 .sn2-role-manage-table[data-vertical] .sn2-role-manage-new-row td {
   border-top: none;
   border-right: 1px dashed var(--ui-border);

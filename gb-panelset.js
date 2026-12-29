@@ -1589,6 +1589,11 @@
         icon.classList.toggle('active', active);
         icon.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
+      if (!collapsed) {
+        window.MeldexTagManagement?.flushDeferredTargetSync?.();
+        window._flushDeferredFileInfoPanel?.();
+        document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
+      }
     }
     return true;
   }

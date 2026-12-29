@@ -626,6 +626,7 @@
       const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
       return { created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file', read_only: false, file_lock_info: null, dropbox_locked: false, dropbox_lockholder: '' };
     }
+    if (pathname === '/file-meta' && method === 'POST') return _updateCloudFileMetaResponse(await _requirePwaProvider('readwrite'), body);
 
     if (pathname === '/folder-links' && method === 'GET') {
       const provider = await _requirePwaProvider('read');

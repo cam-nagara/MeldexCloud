@@ -275,6 +275,7 @@
     }
     // 評価・メモの保存は通常の書き込み経路へ渡す。ファイルの情報を読んだだけで成功を返さない。
     if (url.pathname.endsWith('/file-meta') && /^(GET|HEAD)$/i.test(method)) {
+      if (typeof provider.downloadAsFile === 'function' || typeof provider.getFileHandle === 'function') return null;
       for (const candidate of _mediaPathCandidates(relativePath)) {
         const stat = await provider.statPath(candidate).catch(() => null);
         if (stat) {

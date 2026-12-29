@@ -1,3 +1,4 @@
+        const original = cachedTitleSourceText ?? await readTitleBody(titleSnapshot.bytes);
         let updatedContent = original;
         if (needsPageHeadingCheck) {
           const heading = displayName || newName;
@@ -366,535 +367,534 @@
       };
     }
 
-    async function _readCloudFileMetaResponse(provider, targetPath) {
-      const resolveAccess = rawObj => {
-        const readOnly = Boolean(
-          rawObj?.read_only
-          || (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(targetPath, provider))
-        );
-        const lockInfo = rawObj?.file_lock_info !== undefined
-          ? rawObj.file_lock_info
-          : (typeof window.getItemDropboxLockInfo === 'function' ? window.getItemDropboxLockInfo(targetPath, provider) : null);
-        const dropboxLocked = Boolean(rawObj?.dropbox_locked || (lockInfo?.is_locked && lockInfo?.is_lockholder === false));
-        const dropboxLockholder = String(rawObj?.dropbox_lockholder || lockInfo?.lockholder_name || '');
-        return { readOnly, lockInfo, dropboxLocked, dropboxLockholder };
+    var _FM_IMAGE_SUFFIXES, _FM_EDITABLE_XMP_SUFFIXES, _FM_MAX_BYTES, _FM_MAX_XMP_BYTES;
+    var _FM_MELDEX_NS, _FM_XMP_META_NS, _FM_RDF_NS, _FM_DC_NS, _FM_XMP_NS, _FM_XML_NS;
+    var _FM_JPEG_HEADER, _FM_PNG_KEY, _FM_GIF_PREFIX, _FM_UTF8_DEC, _FM_UTF8_ENC, _FM_CRC_TABLE;
+    function _fmInit() {
+      if (_FM_IMAGE_SUFFIXES) return;
+      _FM_IMAGE_SUFFIXES = new Set([
+        '.apng', '.avif', '.bmp', '.gif', '.heic', '.heif', '.ico', '.jfif',
+        '.jpe', '.jpeg', '.jpg', '.png', '.psb', '.psd', '.svg', '.tif', '.tiff', '.webp', '.xcf',
+      ]);
+      _FM_EDITABLE_XMP_SUFFIXES = new Set(['.apng', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp']);
+      _FM_MAX_BYTES = 27 * 1024 * 1024;
+      _FM_MAX_XMP_BYTES = 512 * 1024;
+      _FM_MELDEX_NS = 'https://meldex.app/ns/webclip/1.0/';
+      _FM_XMP_META_NS = 'adobe:ns:meta/';
+      _FM_RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
+      _FM_DC_NS = 'http://purl.org/dc/elements/1.1/';
+      _FM_XMP_NS = 'http://ns.adobe.com/xap/1.0/';
+      _FM_XML_NS = 'http://www.w3.org/XML/1998/namespace';
+      _FM_JPEG_HEADER = new TextEncoder().encode('http://ns.adobe.com/xap/1.0/\0');
+      _FM_PNG_KEY = new TextEncoder().encode('XML:com.adobe.xmp');
+      _FM_GIF_PREFIX = new TextEncoder().encode('Meldex Web Clipper XMP\n');
+      _FM_UTF8_DEC = new TextDecoder('utf-8', { fatal: false });
+      _FM_UTF8_ENC = new TextEncoder();
+      const table = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c >>> 0;
+      }
+      _FM_CRC_TABLE = table;
+    }
+
+    function _fmHttpError(status, message, code = '') {
+      return Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
+    }
+    function _fmSuffix(path) {
+      const m = /\.[^./\\]+$/.exec(String(path || '').trim());
+      return m ? m[0].toLowerCase() : '';
+    }
+    function _fmBytesEq(a, b, offset = 0) {
+      if (offset + b.length > a.length) return false;
+      for (let i = 0; i < b.length; i++) if (a[offset + i] !== b[i]) return false;
+      return true;
+    }
+    function _fmConcat(parts) {
+      let total = 0;
+      for (const p of parts) total += p.length;
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const p of parts) { out.set(p, pos); pos += p.length; }
+      return out;
+    }
+    function _fmU32BE(b, i) { return ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0; }
+    function _fmU32LE(b, i) { return (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0; }
+    function _fmU16BE(b, i) { return (b[i] << 8) | b[i + 1]; }
+    function _fmU16LE(b, i) { return b[i] | (b[i + 1] << 8); }
+    function _fmPackU32BE(n) { return new Uint8Array([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]); }
+    function _fmPackU32LE(n) { return new Uint8Array([n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255]); }
+    function _fmCrc32(typeBytes, payload) {
+      let c = 0xffffffff;
+      for (let i = 0; i < typeBytes.length; i++) c = _FM_CRC_TABLE[(c ^ typeBytes[i]) & 255] ^ (c >>> 8);
+      for (let i = 0; i < payload.length; i++) c = _FM_CRC_TABLE[(c ^ payload[i]) & 255] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+    function _fmPngChunk(typeStr, payload) {
+      const type = _FM_UTF8_ENC.encode(typeStr);
+      return _fmConcat([_fmPackU32BE(payload.length), type, payload, _fmPackU32BE(_fmCrc32(type, payload))]);
+    }
+    function _fmPngChunks(data) {
+      const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (!_fmBytesEq(data, sig)) throw _fmHttpError(400, 'PNGデータが不正です');
+      const chunks = [];
+      let off = 8;
+      while (off + 12 <= data.length) {
+        const len = _fmU32BE(data, off);
+        const type = String.fromCharCode(data[off + 4], data[off + 5], data[off + 6], data[off + 7]);
+        const end = off + 12 + len;
+        if (end > data.length) throw _fmHttpError(400, 'PNGチャンクが途中で切れています');
+        chunks.push([type, data.subarray(off + 8, off + 8 + len)]);
+        off = end;
+        if (type === 'IEND') {
+          if (off !== data.length) throw _fmHttpError(400, 'PNGの終端後に不正なデータがあります');
+          return chunks;
+        }
+      }
+      throw _fmHttpError(400, 'PNGの終端が見つかりません');
+    }
+    function _fmPngItxt(payload) {
+      const kwEnd = payload.indexOf(0);
+      if (kwEnd < 0 || kwEnd + 3 > payload.length) return null;
+      const key = payload.subarray(0, kwEnd);
+      const compFlag = payload[kwEnd + 1];
+      const compMethod = payload[kwEnd + 2];
+      const langEnd = payload.indexOf(0, kwEnd + 3);
+      if (langEnd < 0) return null;
+      const transEnd = payload.indexOf(0, langEnd + 1);
+      if (transEnd < 0) return null;
+      return { key, compFlag, compMethod, text: payload.subarray(transEnd + 1) };
+    }
+    async function _fmPngXmp(data) {
+      for (const [type, payload] of _fmPngChunks(data)) {
+        if (type !== 'iTXt') continue;
+        const parsed = _fmPngItxt(payload);
+        if (!parsed || !_fmBytesEq(parsed.key, _FM_PNG_KEY) || parsed.key.length !== _FM_PNG_KEY.length) continue;
+        if (parsed.compFlag === 1) {
+          if (parsed.compMethod !== 0 || typeof DecompressionStream !== 'function') return null;
+          const ds = new DecompressionStream('deflate');
+          const out = new Uint8Array(await new Response(new Blob([parsed.text]).stream().pipeThrough(ds)).arrayBuffer());
+          return out.length <= _FM_MAX_XMP_BYTES ? out : null;
+        }
+        return parsed.text.length <= _FM_MAX_XMP_BYTES ? parsed.text : null;
+      }
+      return null;
+    }
+    function _fmEmbedPng(data, xmp) {
+      const out = [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])];
+      let inserted = false;
+      for (const [type, payload] of _fmPngChunks(data)) {
+        if (type === 'iTXt') {
+          const parsed = _fmPngItxt(payload);
+          if (parsed && parsed.key.length === _FM_PNG_KEY.length && _fmBytesEq(parsed.key, _FM_PNG_KEY)) continue;
+        }
+        if (type === 'IEND' && !inserted) {
+          out.push(_fmPngChunk('iTXt', _fmConcat([_FM_PNG_KEY, new Uint8Array([0, 0, 0, 0, 0]), xmp])));
+          inserted = true;
+        }
+        out.push(_fmPngChunk(type, payload));
+      }
+      if (!inserted) throw _fmHttpError(400, 'PNGへ情報を埋め込めませんでした');
+      return _fmConcat(out);
+    }
+    function _fmJpegXmp(data) {
+      if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return null;
+      let off = 2;
+      while (off < data.length) {
+        if (data[off] !== 0xff) return null;
+        while (off < data.length && data[off] === 0xff) off++;
+        if (off >= data.length) break;
+        const marker = data[off++];
+        if (marker === 0xd9 || marker === 0xda) break;
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+        if (off + 2 > data.length) return null;
+        const len = _fmU16BE(data, off);
+        const end = off + len;
+        if (len < 2 || end > data.length) return null;
+        const payload = data.subarray(off + 2, end);
+        if (marker === 0xe1 && _fmBytesEq(payload, _FM_JPEG_HEADER)) return payload.subarray(_FM_JPEG_HEADER.length);
+        off = end;
+      }
+      return null;
+    }
+    function _fmEmbedJpeg(data, xmp) {
+      if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) throw _fmHttpError(400, 'JPEGデータが不正です');
+      const payload = _fmConcat([_FM_JPEG_HEADER, xmp]);
+      if (payload.length + 2 > 0xffff) throw _fmHttpError(400, 'JPEGへ埋め込む情報が大きすぎます');
+      const seg = _fmConcat([new Uint8Array([0xff, 0xe1, ((payload.length + 2) >>> 8) & 255, (payload.length + 2) & 255]), payload]);
+      const out = [data.subarray(0, 2)];
+      let inserted = false, off = 2;
+      while (off < data.length) {
+        const start = off;
+        if (data[off] !== 0xff) throw _fmHttpError(400, 'JPEGのマーカーを読み取れません');
+        while (off < data.length && data[off] === 0xff) off++;
+        if (off >= data.length) break;
+        const marker = data[off++];
+        if (marker === 0xd9 || marker === 0xda) {
+          if (!inserted) out.push(seg);
+          out.push(data.subarray(start));
+          return _fmConcat(out);
+        }
+        if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          if (!inserted) { out.push(seg); inserted = true; }
+          out.push(data.subarray(start, off));
+          continue;
+        }
+        if (off + 2 > data.length) throw _fmHttpError(400, 'JPEGのセグメントが途中で切れています');
+        const len = _fmU16BE(data, off);
+        const end = off + len;
+        if (len < 2 || end > data.length) throw _fmHttpError(400, 'JPEGのセグメント長が不正です');
+        const isXmp = marker === 0xe1 && _fmBytesEq(data.subarray(off + 2, end), _FM_JPEG_HEADER);
+        if (!inserted && marker !== 0xe0) { out.push(seg); inserted = true; }
+        if (!isXmp) out.push(data.subarray(start, end));
+        off = end;
+      }
+      throw _fmHttpError(400, 'JPEGの画像データが見つかりません');
+    }
+    function _fmRiffChunks(data) {
+      if (data.length < 12 || _FM_UTF8_DEC.decode(data.subarray(0, 4)) !== 'RIFF' || _FM_UTF8_DEC.decode(data.subarray(8, 12)) !== 'WEBP') {
+        throw _fmHttpError(400, 'WebPデータが不正です');
+      }
+      const declaredEnd = _fmU32LE(data, 4) + 8;
+      if (declaredEnd !== data.length) throw _fmHttpError(400, 'WebPのファイルサイズが不正です');
+      const chunks = [];
+      let off = 12;
+      while (off + 8 <= declaredEnd) {
+        const type = String.fromCharCode(data[off], data[off + 1], data[off + 2], data[off + 3]);
+        const len = _fmU32LE(data, off + 4);
+        const payloadEnd = off + 8 + len;
+        const paddedEnd = payloadEnd + (len & 1);
+        if (paddedEnd > declaredEnd) throw _fmHttpError(400, 'WebPチャンクが途中で切れています');
+        chunks.push([type, data.subarray(off + 8, payloadEnd)]);
+        off = paddedEnd;
+      }
+      if (off !== declaredEnd) throw _fmHttpError(400, 'WebPチャンクの配置が不正です');
+      return chunks;
+    }
+    function _fmWebpDims(chunks) {
+      for (const [type, p] of chunks) {
+        if (type === 'VP8X' && p.length >= 10) {
+          return [(p[4] | (p[5] << 8) | (p[6] << 16)) + 1, (p[7] | (p[8] << 8) | (p[9] << 16)) + 1];
+        }
+        if (type === 'VP8 ' && p.length >= 10 && p[3] === 0x9d && p[4] === 0x01 && p[5] === 0x2a) {
+          return [_fmU16LE(p, 6) & 0x3fff, _fmU16LE(p, 8) & 0x3fff];
+        }
+        if (type === 'VP8L' && p.length >= 5 && p[0] === 0x2f) {
+          const b0 = p[1], b1 = p[2], b2 = p[3], b3 = p[4];
+          return [(1 + (((b1 & 0x3f) << 8) | b0)), (1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6)))];
+        }
+      }
+      return [0, 0];
+    }
+    function _fmEmbedWebp(data, xmp) {
+      const chunks = _fmRiffChunks(data);
+      const updated = [];
+      let hasVp8x = false;
+      for (const [type, payload] of chunks) {
+        if (type === 'XMP ') continue;
+        if (type === 'VP8X') {
+          if (payload.length < 10) throw _fmHttpError(400, 'WebPの拡張ヘッダーが不正です');
+          const mutable = new Uint8Array(payload);
+          mutable[0] |= 0x04;
+          updated.push([type, mutable]);
+          hasVp8x = true;
+        } else updated.push([type, payload]);
+      }
+      if (!hasVp8x) {
+        const [width, height] = _fmWebpDims(chunks);
+        if (!width || !height) throw _fmHttpError(400, 'WebPの画像情報を読み取れません');
+        let flags = 0x04;
+        if (chunks.some(([t]) => t === 'ALPH')) flags |= 0x10;
+        if (chunks.some(([t]) => t === 'ANIM')) flags |= 0x02;
+        if (chunks.some(([t]) => t === 'ICCP')) flags |= 0x20;
+        if (chunks.some(([t]) => t === 'EXIF')) flags |= 0x08;
+        const w = width - 1, h = height - 1;
+        updated.unshift(['VP8X', new Uint8Array([flags, 0, 0, 0, w & 255, (w >> 8) & 255, (w >> 16) & 255, h & 255, (h >> 8) & 255, (h >> 16) & 255])]);
+      }
+      updated.push(['XMP ', xmp]);
+      const parts = updated.map(([type, payload]) => {
+        const pad = (payload.length & 1) ? new Uint8Array([0]) : new Uint8Array(0);
+        return _fmConcat([_FM_UTF8_ENC.encode(type), _fmPackU32LE(payload.length), payload, pad]);
+      });
+      const body = _fmConcat(parts);
+      return _fmConcat([_FM_UTF8_ENC.encode('RIFF'), _fmPackU32LE(body.length + 4), _FM_UTF8_ENC.encode('WEBP'), body]);
+    }
+    function _fmGifMeldexComment(data) {
+      let marker = -1;
+      for (let i = data.length - 2; i >= 0; i--) {
+        if (data[i] === 0x21 && data[i + 1] === 0xfe) { marker = i; break; }
+      }
+      if (marker < 0) return null;
+      let off = marker + 2;
+      const parts = [];
+      while (off < data.length) {
+        const size = data[off++];
+        if (size === 0) break;
+        if (off + size > data.length) return null;
+        parts.push(data.subarray(off, off + size));
+        off += size;
+      }
+      const comment = _fmConcat(parts);
+      if (!_fmBytesEq(comment, _FM_GIF_PREFIX)) return null;
+      return { xmp: comment.subarray(_FM_GIF_PREFIX.length), start: marker, end: off };
+    }
+    function _fmEmbedGif(data, xmp) {
+      const head = _FM_UTF8_DEC.decode(data.subarray(0, 6));
+      if ((head !== 'GIF87a' && head !== 'GIF89a') || data[data.length - 1] !== 0x3b) throw _fmHttpError(400, 'GIFデータが不正です');
+      const existing = _fmGifMeldexComment(data);
+      const base = existing ? _fmConcat([data.subarray(0, existing.start), data.subarray(existing.end)]) : data;
+      const payload = _fmConcat([_FM_GIF_PREFIX, xmp]);
+      const blocks = [new Uint8Array([0x21, 0xfe])];
+      for (let i = 0; i < payload.length; i += 255) {
+        const part = payload.subarray(i, Math.min(i + 255, payload.length));
+        blocks.push(new Uint8Array([part.length]), part);
+      }
+      blocks.push(new Uint8Array([0]));
+      return _fmConcat([base.subarray(0, base.length - 1), ...blocks, new Uint8Array([0x3b])]);
+    }
+    function _fmSvgXmp(data) {
+      const text = _FM_UTF8_DEC.decode(data).replace(/^\uFEFF/, '');
+      const m = /<metadata\b[^>]*\bid\s*=\s*(['"])meldex-webclip-metadata\1[^>]*>([\s\S]*?)<\/metadata>/i.exec(text);
+      return m ? _FM_UTF8_ENC.encode(m[2].trim()) : null;
+    }
+    function _fmEmbedSvg(data, xmp) {
+      let text = _FM_UTF8_DEC.decode(data);
+      const bom = text.startsWith('\uFEFF') ? '\uFEFF' : '';
+      if (bom) text = text.slice(1);
+      text = text.replace(/\s*<metadata\b(?=[^>]*\bid\s*=\s*(['"])meldex-webclip-metadata\1)[^>]*>[\s\S]*?<\/metadata>\s*/gi, '');
+      const open = /<(?:[A-Za-z_][\w.-]*:)?svg\b/i.exec(text);
+      if (!open) throw _fmHttpError(400, 'SVGのルート要素が見つかりません');
+      let quote = '', insertAt = -1;
+      for (let i = open.index + open[0].length; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) { if (ch === quote) quote = ''; }
+        else if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '>') { insertAt = i + 1; break; }
+      }
+      if (insertAt < 0) throw _fmHttpError(400, 'SVGの開始タグが閉じられていません');
+      const xmpText = _FM_UTF8_DEC.decode(xmp);
+      const s = xmpText.indexOf('<x:xmpmeta'), e = xmpText.lastIndexOf('</x:xmpmeta>');
+      if (s < 0 || e < 0) throw _fmHttpError(400, 'XMP情報をSVGへ変換できません');
+      const meta = '\n<metadata id="meldex-webclip-metadata">' + xmpText.slice(s, e + 12) + '</metadata>\n';
+      return _FM_UTF8_ENC.encode(bom + text.slice(0, insertAt) + meta + text.slice(insertAt));
+    }
+    function _fmImageDims(data, suffix) {
+      try {
+        if ((suffix === '.png' || suffix === '.apng') && data.length >= 24) return [_fmU32BE(data, 16), _fmU32BE(data, 20)];
+        if ((suffix === '.gif') && data.length >= 10) return [_fmU16LE(data, 6), _fmU16LE(data, 8)];
+        if (suffix === '.webp') return _fmWebpDims(_fmRiffChunks(data));
+        if (suffix === '.jpg' || suffix === '.jpeg' || suffix === '.jpe' || suffix === '.jfif') {
+          let off = 2;
+          while (off < data.length && data[off] === 0xff) {
+            while (off < data.length && data[off] === 0xff) off++;
+            const m = data[off++];
+            if (m === 0xd9 || m === 0xda) break;
+            if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) continue;
+            const len = _fmU16BE(data, off);
+            if ((m >= 0xc0 && m <= 0xc3) || (m >= 0xc5 && m <= 0xc7) || (m >= 0xc9 && m <= 0xcb) || (m >= 0xcd && m <= 0xcf)) {
+              if (off + 7 <= data.length) return [_fmU16BE(data, off + 5), _fmU16BE(data, off + 3)];
+            }
+            off += len;
+          }
+        }
+        if (suffix === '.svg') {
+          const text = _FM_UTF8_DEC.decode(data);
+          const vb = /viewBox\s*=\s*['"][^'"]*?[\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)/i.exec(text);
+          const w = /\bwidth\s*=\s*['"]([\d.]+)/i.exec(text);
+          const h = /\bheight\s*=\s*['"]([\d.]+)/i.exec(text);
+          return [Math.round(Number(w?.[1] || vb?.[1] || 0)), Math.round(Number(h?.[1] || vb?.[2] || 0))];
+        }
+      } catch { /* fall through */ }
+      return [0, 0];
+    }
+    function _fmB64UrlEncode(bytes) {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_');
+    }
+    function _fmB64UrlDecode(str) {
+      const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
+      const bin = atob(padded);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+    function _fmXmlEsc(s) {
+      return String(s || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function _fmCleanMeta(raw) {
+      const src = raw && typeof raw === 'object' ? raw : {};
+      const clean = (v, lim) => String(v || '').trim().replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ').slice(0, lim);
+      const tags = [], seen = new Set();
+      for (const rawTag of Array.isArray(src.tags) ? src.tags : []) {
+        const tag = clean(rawTag, 60).replace(/^#+|#+$/g, '');
+        const k = tag.toLowerCase();
+        if (tag && !seen.has(k)) { seen.add(k); tags.push(tag); }
+        if (tags.length >= 30) break;
+      }
+      const posInt = v => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 && n <= 100000 ? n : 0; };
+      const r = Math.trunc(Number(src.rating));
+      return {
+        title: clean(src.title, 500),
+        page_title: clean(src.page_title, 500),
+        page_url: clean(src.page_url, 4000),
+        image_url: clean(src.image_url, 4000),
+        tags,
+        note: clean(src.note, 5000),
+        width: posInt(src.width),
+        height: posInt(src.height),
+        rating: Number.isFinite(r) ? Math.max(0, Math.min(5, r)) : 0,
+        clipped_at: clean(src.clipped_at, 80),
+        creator_tool: clean(src.creator_tool, 120) || 'Meldex Web Clipper',
       };
-      if (typeof provider.statPath === 'function') {
-        const stat = await provider.statPath(targetPath);
-        if (!stat) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-        const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(stat);
-        const isDir = stat.kind === 'directory' || stat.kind === 'folder' || stat.isDir;
-        return {
-          created: stat.created || stat.modified || '',
-          modified: stat.modified || '',
-          ...(isDir ? {} : { size: Number(stat.size || 0) }),
-          kind: isDir ? 'folder' : 'file',
-          read_only: readOnly,
-          file_lock_info: isDir ? (lockInfo ?? null) : (lockInfo || null),
-          dropbox_locked: dropboxLocked,
-          dropbox_lockholder: dropboxLockholder,
-        };
+    }
+    function _fmBuildXmp(metadata, existingBytes) {
+      const norm = _fmCleanMeta(metadata);
+      let existingInner = '';
+      if (existingBytes && existingBytes.length && existingBytes.length <= _FM_MAX_XMP_BYTES && typeof DOMParser === 'function') {
+        const raw = _FM_UTF8_DEC.decode(existingBytes).replace(/^\uFEFF/, '');
+        if (!/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(raw)) {
+          const doc = new DOMParser().parseFromString(raw, 'application/xml');
+          if (!doc.querySelector('parsererror')) {
+            const rdf = doc.getElementsByTagNameNS(_FM_RDF_NS, 'RDF')[0];
+            if (rdf) {
+              for (const child of Array.from(rdf.children)) {
+                if (child.namespaceURI === _FM_RDF_NS && child.localName === 'Description'
+                    && child.getAttributeNS(_FM_MELDEX_NS, 'Managed') === 'true') continue;
+                existingInner += new XMLSerializer().serializeToString(child);
+              }
+            }
+          }
+        }
+      }
+      const altText = (tag, v) => v ? `<${tag}><rdf:Alt><rdf:li xml:lang="x-default">${_fmXmlEsc(v)}</rdf:li></rdf:Alt></${tag}>` : '';
+      const bagText = (tag, arr) => arr.length ? `<${tag}><rdf:Bag>${arr.map(t => `<rdf:li>${_fmXmlEsc(t)}</rdf:li>`).join('')}</rdf:Bag></${tag}>` : '';
+      const source = norm.page_url || norm.image_url;
+      const fields = [['page_title', 'PageTitle'], ['page_url', 'PageURL'], ['image_url', 'ImageURL'], ['width', 'ImageWidth'], ['height', 'ImageHeight']];
+      const encodedPayload = _fmB64UrlEncode(_FM_UTF8_ENC.encode(JSON.stringify(norm)));
+      const desc = `<rdf:Description rdf:about="" meldex:Managed="true">`
+        + altText('dc:title', norm.title)
+        + altText('dc:description', norm.note)
+        + (source ? `<dc:source>${_fmXmlEsc(source)}</dc:source>` : '')
+        + bagText('dc:subject', norm.tags)
+        + `<xmp:CreatorTool>${_fmXmlEsc(norm.creator_tool)}</xmp:CreatorTool>`
+        + (norm.clipped_at ? `<xmp:MetadataDate>${_fmXmlEsc(norm.clipped_at)}</xmp:MetadataDate>` : '')
+        + `<xmp:Rating>${norm.rating}</xmp:Rating>`
+        + fields.map(([k, x]) => norm[k] ? `<meldex:${x}>${_fmXmlEsc(norm[k])}</meldex:${x}>` : '').join('')
+        + `<meldex:Payload>${encodedPayload}</meldex:Payload>`
+        + `</rdf:Description>`;
+      const xml = `<x:xmpmeta xmlns:x="${_FM_XMP_META_NS}"><rdf:RDF xmlns:rdf="${_FM_RDF_NS}" xmlns:dc="${_FM_DC_NS}" xmlns:xmp="${_FM_XMP_NS}" xmlns:meldex="${_FM_MELDEX_NS}">${existingInner}${desc}</rdf:RDF></x:xmpmeta>`;
+      const packet = _FM_UTF8_ENC.encode(`<?xpacket begin="\uFEFF" id="W5M0MpCehiHzreSzNTczkc9d"?>\n${xml}\n<?xpacket end="w"?>`);
+      if (packet.length > _FM_MAX_XMP_BYTES) throw _fmHttpError(400, '画像へ埋め込む情報が大きすぎます');
+      return packet;
+    }
+    function _fmParseXmpPacket(packet) {
+      if (!packet || !packet.length || packet.length > _FM_MAX_XMP_BYTES) return { rating: 0, note: '', items: [], webclip: {} };
+      const raw = _FM_UTF8_DEC.decode(packet).replace(/^\uFEFF/, '');
+      if (/<!\s*(?:DOCTYPE|ENTITY)\b/i.test(raw)) return { rating: 0, note: '', items: [], webclip: {} };
+      let rating = 0, note = '', webclip = {};
+      const items = [];
+      const payloadMatch = /<(?:\w+:)?Payload[^>]*>([^<]+)<\/(?:\w+:)?Payload>/i.exec(raw);
+      if (payloadMatch) {
+        try {
+          const decoded = JSON.parse(_FM_UTF8_DEC.decode(_fmB64UrlDecode(payloadMatch[1].trim())));
+          if (decoded && typeof decoded === 'object') webclip = decoded;
+        } catch { /* ignore malformed payload */ }
+      }
+      if (typeof DOMParser === 'function') {
+        const doc = new DOMParser().parseFromString(raw, 'application/xml');
+        if (!doc.querySelector('parsererror')) {
+          for (const el of doc.getElementsByTagName('*')) {
+            const ns = el.namespaceURI, local = el.localName;
+            if (ns === _FM_RDF_NS && local === 'Description') {
+              for (const attr of Array.from(el.attributes)) {
+                if ((attr.namespaceURI === _FM_RDF_NS && attr.localName === 'about')
+                    || (attr.namespaceURI === _FM_MELDEX_NS && attr.localName === 'Managed')
+                    || attr.name.startsWith('xmlns')) continue;
+                items.push({ key: attr.name, label: attr.name, value: attr.value });
+                if (attr.namespaceURI === _FM_XMP_NS && attr.localName === 'Rating') {
+                  const n = Math.trunc(Number(attr.value));
+                  if (Number.isFinite(n)) rating = Math.max(0, Math.min(5, n));
+                }
+                if (attr.namespaceURI === _FM_DC_NS && attr.localName === 'description' && !note) note = attr.value.trim();
+              }
+              continue;
+            }
+            if (ns === _FM_XMP_META_NS || ns === _FM_RDF_NS || (ns === _FM_MELDEX_NS && (local === 'Managed' || local === 'Payload'))) continue;
+            const listItems = Array.from(el.getElementsByTagNameNS(_FM_RDF_NS, 'li')).map(li => li.textContent?.trim()).filter(Boolean);
+            const value = listItems.length ? listItems.join(', ') : (el.children.length ? '' : String(el.textContent || '').trim());
+            if (value) {
+              items.push({ key: el.tagName, label: el.tagName, value });
+              if (ns === _FM_XMP_NS && local === 'Rating') {
+                const n = Math.trunc(Number(value));
+                if (Number.isFinite(n)) rating = Math.max(0, Math.min(5, n));
+              }
+              if (ns === _FM_DC_NS && local === 'description' && !note) note = value;
+            }
+          }
+        }
+      }
+      if ('rating' in webclip) rating = Math.max(0, Math.min(5, Math.trunc(Number(webclip.rating) || 0)));
+      if ('note' in webclip) note = String(webclip.note || '');
+      return { rating, note, items: items.slice(0, 400), webclip };
+    }
+    async function _fmExtractXmp(data, suffix) {
+      try {
+        if (suffix === '.png' || suffix === '.apng') return await _fmPngXmp(data);
+        if (suffix === '.jpg' || suffix === '.jpeg' || suffix === '.jpe' || suffix === '.jfif') return _fmJpegXmp(data);
+        if (suffix === '.webp') return _fmRiffChunks(data).find(([t]) => t === 'XMP ')?.[1] || null;
+        if (suffix === '.gif') return _fmGifMeldexComment(data)?.xmp || null;
+        if (suffix === '.svg') return _fmSvgXmp(data);
+      } catch { /* unreadable container */ }
+      return null;
+    }
+    function _fmEmbedXmp(data, suffix, xmp) {
+      if (suffix === '.png' || suffix === '.apng') return _fmEmbedPng(data, xmp);
+      if (suffix === '.jpg' || suffix === '.jpeg' || suffix === '.jpe' || suffix === '.jfif') return _fmEmbedJpeg(data, xmp);
+      if (suffix === '.webp') return _fmEmbedWebp(data, xmp);
+      if (suffix === '.gif') return _fmEmbedGif(data, xmp);
+      if (suffix === '.svg') return _fmEmbedSvg(data, xmp);
+      throw _fmHttpError(400, 'この画像形式は画質を保ったまま情報を編集できません');
+    }
+    async function _fmReadImageBytesAndRev(provider, targetPath) {
+      if (typeof provider.readBytesSnapshot === 'function') {
+        const snap = await provider.readBytesSnapshot(targetPath);
+        if (!snap?.bytes) throw _fmHttpError(404, `ファイルが見つかりません: ${targetPath}`);
+        return { bytes: snap.bytes instanceof Uint8Array ? snap.bytes : new Uint8Array(snap.bytes), revision: snap.revision ?? null, meta: snap.meta || null };
+      }
+      if (typeof provider.downloadAsFile === 'function') {
+        const file = await provider.downloadAsFile(targetPath);
+        const stat = typeof provider.statPath === 'function' ? await provider.statPath(targetPath).catch(() => null) : null;
+        return { bytes: new Uint8Array(await file.arrayBuffer()), revision: stat?.rev || stat?.revision || stat?.etag || null, meta: stat };
       }
       const entry = await _resolveEntryHandle(provider, targetPath, { preferFile: true });
-      if (!entry) throw new Error(`ファイルまたはフォルダが見つかりません: ${targetPath}`);
-      const { readOnly, lockInfo, dropboxLocked, dropboxLockholder } = resolveAccess(entry.handle);
-      if (entry.kind === 'directory') {
-        return {
-          created: '', modified: '', kind: 'folder',
-          read_only: readOnly, file_lock_info: lockInfo ?? null,
-          dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
-        };
-      }
-      const stats = entry.handle?.listedStats || await _fileStats(entry.handle);
+      if (!entry || entry.kind === 'directory') throw _fmHttpError(404, `ファイルが見つかりません: ${targetPath}`);
+      const file = await entry.handle.getFile();
+      return { bytes: new Uint8Array(await file.arrayBuffer()), revision: null, handle: entry.handle, meta: null };
+    }
+    async function _fmBuildEmbedded(bytes, suffix, size) {
+      _fmInit();
+      if (!_FM_IMAGE_SUFFIXES.has(suffix) || size > _FM_MAX_BYTES) return null;
+      const [width, height] = _fmImageDims(bytes, suffix);
+      const packet = await _fmExtractXmp(bytes, suffix);
+      const { rating, note, items, webclip } = _fmParseXmpPacket(packet);
+      const format = suffix.slice(1).toUpperCase();
+      const basic = [{ key: 'format', label: '形式', value: format }];
+      if (width > 0 && height > 0) basic.push({ key: 'dimensions', label: '画像サイズ', value: `${width} × ${height} px` });
+      const groups = [{ name: '画像', items: basic }];
+      if (items.length) groups.push({ name: 'XMP / IPTC', items });
+      const isWebclip = Boolean(webclip.page_url || webclip.image_url || webclip.page_title || webclip.creator_tool === 'Meldex Web Clipper');
       return {
-        created: stats.modified, modified: stats.modified, size: stats.size, kind: 'file',
-        read_only: readOnly, file_lock_info: lockInfo || null,
-        dropbox_locked: dropboxLocked, dropbox_lockholder: dropboxLockholder,
-      };
-    }
-
-/* === gb-data-access-dropbox-fileops-copy-routes.js === */
-/* Dropbox Cloud duplicate/save-as route orchestration continuation. */
-    async function runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options) {
-      const result = await journal.withFlight(provider, operationId, operation, payload, async identity => {
-        let record = await journal.load(provider, operationId, operation, payload, identity);
-        if (!record) {
-          const { destPath } = await chooseDestination();
-          record = await journal.prepare(provider, operationId, operation, payload, {
-            source: payload.path, destination: destPath, kind: source.kind, aftercare_completed: [],
-          }, identity);
-        }
-        if (record.state === 'completed') return record.result;
-        const destPath = String(record.intent?.destination || '');
-        if (!destPath) throw new Error('コピー先を確認できません');
-        if (!record.intent.browser_published) {
-          // copyPath checks for a pre-existing destination under the OPFS write lock.
-          // An interrupted copy that already reached disk must never overwrite it on retry.
-          await provider.copyPath(payload.path, destPath);
-          record = { ...record, intent: { ...record.intent, browser_published: true } };
-          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-        } else if ((await provider.statPathFresh(destPath))?.kind !== source.kind) {
-          throw Object.assign(new Error('保存済みのコピー先を確認できません'), { status: 409 });
-        }
-        const destName = _basename(destPath);
-        await journal.runAftercare(provider, operationId, operation, payload, record, [
-          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => {
-            const destination = source.kind === 'file' ? await provider.statPathFresh?.(destPath) : null;
-            return _relocateCsvSidecars(provider, payload.path, destPath, source.kind === 'directory', true, {
-              destinationProviderId: String(destination?.meta?.id || destination?.meta?.provider_id || ''),
-            });
-          } },
-          { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
-            action: 'copy', oldPath: payload.path, newPath: destPath, isFolder: source.kind === 'directory', operationId,
-          }) },
-        ]);
-        return journal.complete(provider, operationId, operation, payload, {
-          ok: true, operation_id: operationId, new_path: destPath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
-        });
-      });
-      if (options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(result.new_path)) {
-        const file = await provider.downloadAsFile(result.new_path);
-        if (file.size <= 2 * 1024 * 1024) return { ...result, form_content: { path: result.new_path, content: await file.text() } };
-      }
-      return result;
-    }
-
-    async function _allocateUniqueCopyDest(provider, destFolder, baseStem, ext, isFile, { alwaysSuffixCopy = false, takenSet = null, rejectConflict = false } = {}) {
-      const folder = _normalizeFolderPath(destFolder);
-      let taken = takenSet;
-      if (!taken && typeof provider?.listEntries === 'function' && _supportsDirectContentHashCopy(provider)) {
-        try {
-          const rows = await provider.listEntries(folder);
-          taken = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
-        } catch (_) {
-          taken = null;
-        }
-      }
-      const makeName = counter => {
-        if (!alwaysSuffixCopy && counter === 1) return isFile ? `${baseStem}${ext}` : baseStem;
-        const suffix = alwaysSuffixCopy
-          ? (counter === 1 ? '_copy' : `_copy${counter}`)
-          : `_${counter}`;
-        return isFile ? `${baseStem}${suffix}${ext}` : `${baseStem}${suffix}`;
-      };
-      if (taken) {
-        let destName = makeName(1);
-        if (rejectConflict && taken.has(destName.toLowerCase())) {
-          throw Object.assign(new Error(`既に存在します: ${destName}`), { status: 409 });
-        }
-        for (let counter = 2; taken.has(destName.toLowerCase()); counter += 1) {
-          destName = makeName(counter);
-        }
-        taken.add(destName.toLowerCase());
-        return { destName, destPath: _joinPath(folder, destName) };
-      }
-      let destName = makeName(1);
-      let destPath = _joinPath(folder, destName);
-      if (rejectConflict && await _freshPathExists(provider, destPath)) {
-        throw Object.assign(new Error(`既に存在します: ${destName}`), { status: 409 });
-      }
-      for (let counter = 2; await _freshPathExists(provider, destPath); counter += 1) {
-        destName = makeName(counter);
-        destPath = _joinPath(folder, destName);
-      }
-      return { destName, destPath };
-    }
-
-    const _completedDirectCopyOps = _directCopyOperationMemory.completed;
-    const _publishedDirectCopyOps = _directCopyOperationMemory.published;
-
-    async function runDirectDropboxCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
-      const memKey = `${provider?.getVaultPath?.() || ''}|${operation}|${operationId}`;
-      const memoized = _completedDirectCopyOps.get(memKey);
-      if (memoized && JSON.stringify(memoized.payload) === JSON.stringify(payload)) {
-        return JSON.parse(JSON.stringify(memoized.response));
-      }
-      // 保存済みのコピーの後処理（保護情報の更新・識別番号の登録）だけが失敗した時、同じ操作の
-      // 再試行で2つ目のコピーを作らない。保存済みの控えはメモリだけに置き、通常の複製の通信を増やさない。
-      const pending = _publishedDirectCopyOps.get(memKey);
-      const resuming = !!pending && JSON.stringify(pending.payload) === JSON.stringify(payload);
-      let destPath, destName, transaction;
-      if (resuming) {
-        ({ destPath, destName, transaction } = pending);
-        const current = _providerObjectRevision(await provider.getMetadata(destPath));
-        if (current?.id !== transaction.ownership.id
-            || (source.kind !== 'directory' && current?.rev !== transaction.ownership.rev)) {
-          _publishedDirectCopyOps.delete(memKey);
-          throw Object.assign(new Error('保存済みのコピーが変更されたため、複製を再開できません'), { status: 409 });
-        }
-      } else {
-        ({ destPath, destName } = await chooseDestination());
-        await window.MeldexFileLockStore?.requireUnlocked?.(provider, destPath, {
-          action: 'copy-destination',
-          includeDescendants: source.kind === 'directory',
-        });
-        transaction = await _copyPathWithIdentityTransaction(
-          provider,
-          payload.path,
-          destPath,
-          source.kind,
-          { includeFormContent: options.includeFormContent === true },
-        );
-      }
-      const ownership = transaction.ownership;
-      const formContent = transaction.form_content || null;
-      if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
-        throw new Error('Cloud複製先のprovider identityを確認できません');
-      }
-      if (!resuming) {
-        if (_publishedDirectCopyOps.size >= 256) {
-          _publishedDirectCopyOps.delete(_publishedDirectCopyOps.keys().next().value);
-        }
-        _publishedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), destPath, destName, transaction });
-      }
-      try {
-        window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
-          operation_id: operationId, source_path: payload.path, new_path: destPath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
-          ...(formContent ? { form_content: formContent } : {}),
-        } }));
-      } catch (error) { console.warn('[copy] 公開済みの表示通知に失敗', error); }
-      if (source.kind === 'directory' || /\.csv$/i.test(payload.path)) {
-        await _relocateCsvSidecars(
-          provider, payload.path, destPath, source.kind === 'directory', true,
-          { destinationProviderId: source.kind === 'file' ? String(ownership.id || '') : '' },
-        );
-      }
-      await _runPathMutationHooks({
-        action: 'copy', oldPath: payload.path, newPath: destPath,
-        isFolder: source.kind === 'directory', operationId,
-      });
-      await _claimPublishedCloudIdentities(provider, destPath, source.kind, {
-        publishedSnapshots: transaction.publishedSnapshots || null,
-        publishedImageMeta: transaction.publishedImageMeta || null,
-        manifestEntries: transaction.manifestEntries || null,
-      });
-      const result = {
-        ok: true,
-        operation_id: operationId,
-        new_path: destPath,
-        new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
-        provider_id: ownership.id,
-        provider_rev: ownership.rev,
-        manifest_digest: transaction.manifest_digest || '',
-      };
-      const response = formContent ? { ...result, form_content: formContent } : result;
-      if (_completedDirectCopyOps.size >= 256) {
-        _completedDirectCopyOps.delete(_completedDirectCopyOps.keys().next().value);
-      }
-      _publishedDirectCopyOps.delete(memKey);
-      _completedDirectCopyOps.set(memKey, { payload: JSON.parse(JSON.stringify(payload)), response: JSON.parse(JSON.stringify(response)) });
-      return response;
-    }
-
-    async function runCloudIdentityCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options = {}) {
-      if (!operationId) throw Object.assign(new Error('operation_id は必須です'), { status: 400 });
-      const BrowserStorageProvider = window.MeldexStorageAdapter?.BrowserStorageProvider;
-      if (BrowserStorageProvider && provider instanceof BrowserStorageProvider) {
-        const journal = window.MeldexCloudCopyOperationJournal;
-        if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
-        return runBrowserCopyOperation(journal, provider, operation, operationId, payload, source, chooseDestination, options);
-      }
-      if (Boolean(provider && typeof provider._dropboxLocation === 'function')) {
-        return runDirectDropboxCopyOperation(provider, operation, operationId, payload, source, chooseDestination, options);
-      }
-      const journal = window.MeldexCloudCopyOperationJournal;
-      if (!journal) throw Object.assign(new Error('Cloudファイル操作履歴を利用できません'), { status: 503 });
-      let formContent = null;
-      const savedResult = await journal.withFlight(provider, operationId, operation, payload, async identity => {
-        // Direct file copies only read the destination listing at this point.
-        // A durable retry keeps its recorded path, even when this lookup fails.
-        const destinationLookup = source.kind === 'file' && _supportsDirectContentHashCopy(provider)
-          ? chooseDestination().then(destination => ({ destination }), error => ({ error })) : null;
-        let record = await journal.load(provider, operationId, operation, payload, identity);
-        if (record?.state === 'completed') return record.result;
-        const resuming = !!record;
-        let destPath = String(record?.intent?.destination || '');
-        let destName = _basename(destPath);
-        if (!record) {
-          if (destinationLookup) {
-            const lookup = await destinationLookup;
-            if (!lookup.destination) throw lookup.error;
-            ({ destPath, destName } = lookup.destination);
-          } else {
-            ({ destPath, destName } = await chooseDestination());
-          }
-          record = await journal.prepare(provider, operationId, operation, payload, {
-            source: payload.path, destination: destPath, kind: source.kind,
-            provider_id: '', provider_rev: '', manifest_digest: '', aftercare_completed: [],
-          }, identity);
-          // Another screen can prepare or complete the same operation between
-          // load and prepare. Its durable destination/result owns the retry.
-          if (record?.state === 'completed') return record.result;
-          destPath = String(record?.intent?.destination || '');
-          destName = _basename(destPath);
-        }
-        if (!destPath) throw new Error('prepared Cloudファイル操作の保存先が不正です');
-        const proof = record.intent.publish_proof || null;
-        const stagingPrefix = `.${_basename(destPath)}.meldex-copy-`;
-        const stagingCandidates = proof?.staging_path ? (await _freshDirectEntries(provider, _dirname(destPath)))
-          .map(entry => _joinPath(_dirname(destPath), entry.name))
-          .filter(path => _basename(path).startsWith(stagingPrefix) && _basename(path).endsWith('.tmp')
-            && path === proof.staging_path) : [];
-        if (stagingCandidates.length > 1) {
-          throw Object.assign(new Error('prepared Cloud複製の一時候補が複数あるため自動再開できません'), { status: 409 });
-        }
-        // A new destination was freshly checked by chooseDestination. Atomic
-        // no-replace publication still rejects arrivals after that check. A
-        // recovered record (including one returned by a racing prepare) keeps
-        // the fresh ownership check before it can adopt any existing file.
-        const needsRecoveryCheck = resuming || !!proof || !!record.intent.provider_id;
-        const destinationExists = needsRecoveryCheck ? await _freshPathExists(provider, destPath) : false;
-        if (destinationExists && stagingCandidates.length) {
-          throw Object.assign(new Error('prepared Cloud複製のfinalとstagingが同時に存在します'), { status: 409 });
-        }
-        if (!destinationExists && stagingCandidates.length === 1) {
-          const stagingPath = stagingCandidates[0];
-          const stagingProof = source.kind === 'directory'
-            ? await _cloudFolderIdentityProof(provider, stagingPath)
-            : await _providerObjectIdentity(provider, stagingPath, null).then(value => ({
-                provider_id: value.id, provider_rev: value.rev, manifest_digest: '',
-              }));
-          if (stagingPath !== proof.staging_path || stagingProof.provider_id !== proof.provider_id
-              || stagingProof.provider_rev !== proof.provider_rev
-              || stagingProof.manifest_digest !== proof.manifest_digest) {
-            throw Object.assign(new Error('prepared Cloud複製のstagingがpublish proofと一致しません'), { status: 409 });
-          }
-          await provider.movePathNoReplace(stagingPath, destPath);
-        }
-        // A fresh negative result above needs no second identity lookup before
-        // publication. Concurrent arrivals still fail at atomic no-replace.
-        // Existing/recovered destinations retain the full ownership check.
-        let ownership = destinationExists || stagingCandidates.length === 1
-          ? await _providerObjectIdentity(provider, destPath, null).catch(() => null) : null;
-        const ownershipComplete = ownership?.id && (source.kind === 'directory' || ownership?.rev);
-        let claimPublishedSnapshots = null;
-        let claimPublishedImageMeta = null;
-        let claimManifestEntries = null;
-        if (ownershipComplete && !record.intent.provider_id && proof) {
-          const freshProof = source.kind === 'directory'
-            ? await _cloudFolderIdentityProof(provider, destPath)
-            : { provider_id: ownership.id, provider_rev: ownership.rev, manifest_digest: '' };
-          if (freshProof.provider_id !== proof.provider_id
-              || freshProof.provider_rev !== proof.provider_rev
-              || freshProof.manifest_digest !== proof.manifest_digest) {
-            throw Object.assign(new Error('prepared Cloud複製先がpublish proofと一致しません'), { status: 409 });
-          }
-          record.intent = { ...record.intent, provider_id: ownership.id,
-            provider_rev: ownership.rev || '', manifest_digest: freshProof.manifest_digest || '' };
-          await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-        } else if (!ownershipComplete) {
-          const orphan = record.intent.orphan_staging;
-          if (orphan?.path) {
-            const currentOrphan = await _providerObjectIdentity(provider, orphan.path, null)
-              .catch(() => null);
-            if (currentOrphan?.id) {
-              if (currentOrphan.id !== orphan.provider_id
-                  || (orphan.provider_rev && currentOrphan.rev !== orphan.provider_rev)) {
-                throw Object.assign(new Error('前回の孤立一時項目がforeign変更されています'), { status: 409 });
-              }
-              throw Object.assign(new Error('前回の孤立一時項目が保全されています'), {
-                status: 503, meldexCode: 'copy_staging_orphan_retained',
-              });
-            }
-            record.intent = { ...record.intent };
-            delete record.intent.orphan_staging;
-            await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-          }
-          let transaction;
-          try {
-            transaction = await _copyPathWithIdentityTransaction(
-              provider, payload.path, destPath, source.kind, {
-                includeFormContent: options.includeFormContent === true,
-                persistPublishProof: async publishProof => {
-                  record.intent = {
-                    ...record.intent,
-                    publish_proof: publishProof,
-                    ...(publishProof?.direct_publish ? {
-                      provider_id: String(publishProof.provider_id || ''),
-                      provider_rev: String(publishProof.provider_rev || ''),
-                      manifest_digest: String(publishProof.manifest_digest || ''),
-                    } : {}),
-                  };
-                  await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-                },
-              },
-            );
-          } catch (error) {
-            if (error?.meldexOrphanStaging) {
-              record.intent = { ...record.intent,
-                orphan_staging: error.meldexOrphanStaging };
-              await journal.updateIntent(provider, operationId, operation, payload, record.intent);
-            }
-            throw error;
-          }
-          ownership = transaction.ownership;
-          formContent = transaction.form_content || null;
-          claimPublishedSnapshots = transaction.publishedSnapshots || null;
-          claimPublishedImageMeta = transaction.publishedImageMeta || null;
-          claimManifestEntries = transaction.manifestEntries || null;
-          if (!ownership?.id || (source.kind !== 'directory' && !ownership?.rev)) {
-            throw new Error('Cloud複製先のprovider identityを確認できません');
-          }
-          record.intent = {
-            ...record.intent, provider_id: ownership.id, provider_rev: ownership.rev,
-            manifest_digest: transaction.manifest_digest || '',
-          };
-          // publish前の証明は既に永続化済み。所有情報は直後のaftercare開始と一緒に、効果の実行前に確定する。
-        } else if (ownership.id !== record.intent.provider_id
-            || (source.kind !== 'directory' && ownership.rev !== record.intent.provider_rev)) {
-          throw Object.assign(new Error('prepared Cloud複製先が後続更新と競合しています'), { status: 409 });
-        }
-        const folderCheckpoint = source.kind === 'directory'
-          ? () => _cloudFolderIdentityProof(provider, destPath) : null;
-        if (folderCheckpoint && record.intent.manifest_digest
-            && !record.intent.aftercare_in_progress && !claimManifestEntries) {
-          const current = await folderCheckpoint();
-          const expected = record.intent.aftercare_manifest_digest || record.intent.manifest_digest;
-          if (current.manifest_digest !== expected) {
-            throw Object.assign(new Error('prepared Cloud folder manifestが後続更新と競合しています'), { status: 409 });
-          }
-        }
-        if (resuming && options.includeFormContent === true && source.kind === 'file' && /\.mel-form$/i.test(destPath)) {
-          const snapshot = await _readFileSnapshot(provider, destPath);
-          if (!snapshot.etag || snapshot.etag !== ownership.rev) {
-            throw Object.assign(new Error('再開するフォームの本文が保存時のrevisionと一致しません'), { status: 409 });
-          }
-          if (snapshot.bytes.byteLength <= 2 * 1024 * 1024) formContent = {
-            path: destPath, content: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(snapshot.bytes), etag: snapshot.etag,
-          };
-        }
-        // 実体と公開前の復旧証明を確認済み。後処理中の表示だけを先に通知する。
-        try {
-          window.dispatchEvent?.(new CustomEvent('meldex:copy-published', { detail: {
-            operation_id: operationId, source_path: payload.path, new_path: destPath,
-            new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
-            ...(formContent ? { form_content: formContent } : {}),
-          } }));
-        } catch (error) { console.warn('[copy] 公開済みの表示通知に失敗', error); }
-        const coalesceAftercare = !folderCheckpoint
-          && typeof _supportsDirectContentHashCopy === 'function'
-          && _supportsDirectContentHashCopy(provider);
-        record = await journal.runAftercare(provider, operationId, operation, payload, record, [
-          { name: 'csv-sidecars', noop: source.kind !== 'directory' && !/\.csv$/i.test(payload.path), run: async () => _relocateCsvSidecars(
-            provider, payload.path, destPath, source.kind === 'directory', true,
-            { destinationProviderId: source.kind === 'file' ? String(ownership?.id || '') : '' },
-          ) },
-          { name: 'path-mutation-hooks', run: () => _runPathMutationHooks({
-            action: 'copy', oldPath: payload.path, newPath: destPath,
-            isFolder: source.kind === 'directory', operationId,
-          }) },
-          { name: 'identity-claims', run: () => _claimPublishedCloudIdentities(
-            provider, destPath, source.kind, {
-              publishedSnapshots: claimPublishedSnapshots,
-              publishedImageMeta: claimPublishedImageMeta,
-              manifestEntries: claimManifestEntries,
-            },
-          ) },
-        ], folderCheckpoint, coalesceAftercare ? { coalesceCompletion: true } : null);
-        const result = { ok: true, operation_id: operationId, new_path: destPath,
-          new_name: source.kind === 'file' ? _splitNameAndExt(destName).stem : destName,
-          provider_id: ownership.id, provider_rev: ownership.rev,
-          manifest_digest: record.intent.manifest_digest || '' };
-        return journal.complete(
-          provider, operationId, operation, payload, result,
-          ...(coalesceAftercare ? [record.intent] : []),
-        );
-      });
-      // Keep document bytes out of the durable journal; this is a transient response.
-      return formContent ? { ...savedResult, form_content: formContent } : savedResult;
-    }
-    if (pathname === '/outliner/duplicate' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const sourcePath = _normalizeFolderPath(body?.path || '');
-      const parentDir = _dirname(sourcePath);
-      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(parentDir, provider)) {
-        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため複製を作成できません: ${parentDir || '/'}`), {
-          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
-        });
-      }
-      const source = await _resolveEntryHandle(provider, sourcePath);
-      if (!source) throw new Error(`見つかりません: ${sourcePath}`);
-      const operationId = String(body?.operation_id || '').trim();
-      const payload = { path: sourcePath };
-      return runCloudIdentityCopyOperation(provider, 'duplicate', operationId, payload, source, async () => {
-        const sourceName = _basename(sourcePath); const sourceSplit = _splitNameAndExt(sourceName);
-        const allocated = await _allocateUniqueCopyDest(
-          provider, parentDir, source.kind === 'file' ? sourceSplit.stem : sourceName,
-          source.kind === 'file' ? sourceSplit.ext : '', source.kind === 'file',
-          { alwaysSuffixCopy: true },
-        );
-        if (!_supportsDirectContentHashCopy(provider)) await _directoryHandle(provider, parentDir, true);
-        return allocated;
-      }, { includeFormContent: body?.include_form_content === true });
-    }
-
-    if (pathname === '/outliner/save-as' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const sourcePath = _normalizeFolderPath(body?.path || '');
-      const source = await _resolveEntryHandle(provider, sourcePath);
-      if (!source) throw new Error(`見つかりません: ${sourcePath}`);
-      const sourceName = _basename(sourcePath); const sourceSplit = _splitNameAndExt(sourceName);
-      const newName = _validateItemName(String(body?.new_name || (source.kind === 'file' ? sourceSplit.stem : sourceName)).replace(/[\\/]/g, '').replace(/\.\./g, '').trim(), 'new_name');
-      const destFolder = _normalizeFolderPath(body?.dest_folder || _dirname(sourcePath));
-      // 別の場所への保存・コピーでも、シートの中へトピック以外を入れない（同じフォルダ内の複製は従来どおり）。
-      if (destFolder !== _normalizeFolderPath(_dirname(sourcePath))) await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
-      if (typeof window.isItemDropboxReadOnly === 'function' && window.isItemDropboxReadOnly(destFolder, provider)) {
-        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため保存できません: ${destFolder || '/'}`), {
-          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
-        });
-      }
-      const operationId = String(body?.operation_id || '').trim();
-      const payload = { path: sourcePath, new_name: newName, dest_folder: destFolder };
-      return runCloudIdentityCopyOperation(provider, 'save-as', operationId, payload, source, async () => {
-        if (source.kind === 'directory' || !_supportsDirectContentHashCopy(provider)) {
-          await _directoryHandle(provider, destFolder, true);
-        }
-        return _allocateUniqueCopyDest(
-          provider, destFolder, newName, source.kind === 'file' ? sourceSplit.ext : '',
-          source.kind === 'file', { alwaysSuffixCopy: false },
-        );
-      });
-    }
-
-    if (pathname === '/outliner/copy-batch' && method === 'POST') {
-      signal?.throwIfAborted();
-      const provider = await _requirePwaProvider('readwrite');
-      const items = body?.items;
-      if (!Array.isArray(items) || !items.length || items.length > 100) {
-        throw Object.assign(new Error('複製する項目は1〜100件まで指定できます'), { status: 400 });
-      }
-      const hasExplicitDest = body?.dest_folder !== undefined && body?.dest_folder !== null;
-      const defaultDestFolder = hasExplicitDest ? _normalizeFolderPath(body.dest_folder) : null;
-      if (defaultDestFolder !== null && typeof window.isItemDropboxReadOnly === 'function'
-          && window.isItemDropboxReadOnly(defaultDestFolder, provider)) {
-        throw Object.assign(new Error(`Dropboxの閲覧専用フォルダのため複製できません: ${defaultDestFolder || '/'}`), {
-          status: 403, httpStatus: 403, code: 'dropbox_read_only', meldexCode: 'dropbox_read_only',
-        });
-      }
-      const rejectConflict = body?.conflict_policy === 'error';
-      const isDropboxDirectCopy = Boolean(provider && typeof provider._dropboxLocation === 'function');
-      const journal = window.MeldexCloudCopyOperationJournal;
-      if (!isDropboxDirectCopy && (!journal?.prepareBatch || !journal?.completeBatch)) {
-        throw Object.assign(new Error('Cloud一括複製履歴を利用できません'), { status: 503 });
-      }
-      const newCopyOpId = () => (typeof globalThis.crypto?.randomUUID === 'function'
-        ? globalThis.crypto.randomUUID().replaceAll('-', '')
-        : `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, '0').slice(0, 32));
-      const results = new Array(items.length);
-      const takenByDestFolder = new Map();
-      const getTakenSet = async folder => {
-        const key = _normalizeFolderPath(folder);
-        if (takenByDestFolder.has(key)) return takenByDestFolder.get(key);
-        await _directoryHandle(provider, key, true);
-        let set = null;
-        if (typeof provider.listEntries === 'function') {
-          try {
-            const rows = await provider.listEntries(key);
-            set = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
-          } catch (_) { set = null; }
-        }
-        takenByDestFolder.set(key, set);
-        return set;
-      };
+        embedded: {
+          kind: 'image', format, width, height, rating, note,
+          editable: _FM_EDITABLE_XMP_SUFFIXES.has(suffix) && size <= _FM_MAX_BYTES,
+          groups, webclip: isWebclip ? webclip : {},
+        },
+        ...(isWebclip ? {
+          webclip: {
+            page_url: String(webclip.page_url || ''),
+            image_url: String(webclip.image_url || ''),
+            note: String(webclip.note || ''),
+            tags: Array.isArray(webclip.tags) ? webclip.tags : [],

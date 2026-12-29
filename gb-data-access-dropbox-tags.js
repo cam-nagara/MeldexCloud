@@ -582,7 +582,7 @@
     if (!pathname.startsWith('/global-tags')
       && !pathname.startsWith('/global-tag-groups')
       && !pathname.startsWith('/auto-tag/dictionary')
-      && pathname !== '/auto-tag/presets') return NOT_HANDLED;
+      && !pathname.startsWith('/auto-tag/presets')) return NOT_HANDLED;
     const provider = await _requirePwaProvider(method === 'GET' ? 'read' : 'readwrite');
     const query = url?.searchParams || new URL('http://local' + pathname).searchParams;
 
@@ -630,8 +630,159 @@
       });
       return { ok: true, tags: saved.tags, groups: saved.groups };
     }
+    if (pathname === '/global-tags/merge' && method === 'POST') {
+      const sourceId = String(body?.source_id || body?.sourceId || '').trim();
+      const targetId = String(body?.target_id || body?.targetId || '').trim();
+      if (!sourceId || !targetId || sourceId === targetId) {
+        throw Object.assign(new Error('統合元と統合先に異なるタグを指定してください'), { status: 400 });
+      }
+      let sourceSnapshot = null;
+      let targetBefore = null;
+      const saved = await writeCatalog(provider, catalog => {
+        requireCatalogMutable(catalog);
+        const source = catalog.tags.find(tag => String(tag.id) === sourceId);
+        const target = catalog.tags.find(tag => String(tag.id) === targetId);
+        if (!source || !target) throw Object.assign(new Error('統合するタグが見つかりません'), { status: 404 });
+        sourceSnapshot = structuredClone(source);
+        targetBefore = structuredClone(target);
+        const targetNameKey = identity(target.name);
+        const aliases = [...new Set([
+          ...stringList(target.aliases),
+          ...(source.name ? [String(source.name).trim()] : []),
+          ...stringList(source.aliases),
+        ])].filter(item => item && identity(item) !== targetNameKey);
+        const presets = [...new Set([
+          ...stringList(target.presets),
+          ...stringList(source.presets),
+        ])];
+        target.aliases = aliases;
+        target.presets = presets.length ? presets : [DEFAULT_PRESET];
+        catalog.tags = catalog.tags.filter(tag => String(tag.id) !== sourceId);
+        return catalog;
+      });
+      const affected = { assignments: {}, auto_assignments: {}, asset_assignments: {}, asset_auto_assignments: {} };
+      await writeAssignments(provider, store => {
+        const next = structuredClone(store || {});
+        for (const field of ['assignments', 'auto_assignments', 'asset_assignments', 'asset_auto_assignments']) {
+          const map = next[field] && typeof next[field] === 'object' ? { ...next[field] } : {};
+          for (const [key, list] of Object.entries(map)) {
+            if (!Array.isArray(list) || !list.includes(sourceId)) continue;
+            affected[field][key] = [...list];
+            map[key] = [...new Set(list.map(id => id === sourceId ? targetId : id))];
+          }
+          next[field] = map;
+        }
+        return next;
+      });
+      return {
+        ok: true,
+        target: saved.tags.find(tag => String(tag.id) === targetId),
+        source_snapshot: sourceSnapshot,
+        target_before: targetBefore,
+        affected,
+        tags: saved.tags,
+        groups: saved.groups,
+      };
+    }
+    if (pathname === '/global-tags/merge/restore' && method === 'POST') {
+      const sourceSnapshot = body?.source_snapshot;
+      const targetBefore = body?.target_before;
+      const affected = body?.affected || {};
+      if (!sourceSnapshot?.id || !targetBefore?.id) {
+        throw Object.assign(new Error('タグ統合の復元情報が不足しています'), { status: 400 });
+      }
+      const saved = await writeCatalog(provider, catalog => {
+        requireCatalogMutable(catalog);
+        const srcId = String(sourceSnapshot.id);
+        const dstId = String(targetBefore.id);
+        const nextTags = catalog.tags
+          .filter(tag => String(tag.id) !== srcId)
+          .map(tag => String(tag.id) === dstId ? structuredClone(targetBefore) : tag);
+        nextTags.push(structuredClone(sourceSnapshot));
+        return { ...catalog, tags: nextTags };
+      });
+      await writeAssignments(provider, store => {
+        const next = structuredClone(store || {});
+        for (const field of ['assignments', 'auto_assignments', 'asset_assignments', 'asset_auto_assignments']) {
+          next[field] = { ...(next[field] || {}), ...(affected[field] || {}) };
+        }
+        return next;
+      });
+      return { ok: true, tags: saved.tags, groups: saved.groups };
+    }
+    if (pathname === '/global-tags/catalog/restore' && method === 'POST') {
+      if (!Array.isArray(body?.tags) || !Array.isArray(body?.groups)) {
+        throw Object.assign(new Error('タグ辞書の復元情報が不正です'), { status: 400 });
+      }
+      const saved = await writeCatalog(provider, catalog => {
+        requireCatalogMutable(catalog);
+        return { ...catalog, tags: structuredClone(body.tags), groups: structuredClone(body.groups) };
+      });
+      return { ok: true, tags: saved.tags, groups: saved.groups, preset_names: catalogResponse(saved).preset_names };
+    }
+    if (pathname === '/auto-tag/presets/manage' && method === 'POST') {
+      const action = String(body?.action || '').trim().toLowerCase();
+      const name = String(body?.name || '').trim();
+      const newName = String(body?.new_name || body?.newName || '').trim();
+      if (!['add', 'rename', 'delete'].includes(action) || !name || (action === 'rename' && !newName)) {
+        throw Object.assign(new Error('プリセットの操作と名前を指定してください'), { status: 400 });
+      }
+      let beforeTags = [];
+      let beforeGroups = [];
+      const saved = await writeCatalog(provider, catalog => {
+        requireCatalogMutable(catalog);
+        beforeTags = structuredClone(catalog.tags || []);
+        beforeGroups = structuredClone(catalog.groups || []);
+        const nextTags = structuredClone(catalog.tags || []);
+        if (action === 'add') {
+          const wanted = new Set(Array.isArray(body?.tag_ids) ? body.tag_ids.map(String).filter(Boolean) : []);
+          let applied = false;
+          for (const tag of nextTags) {
+            if (wanted.size && !wanted.has(String(tag.id))) continue;
+            tag.presets = [...new Set([...stringList(tag.presets), name])];
+            applied = true;
+            if (!wanted.size) break;
+          }
+          if (!applied) {
+            nextTags.push({
+              id: randomId(),
+              name: String(body?.seed_tag_name || `${name}タグ`).trim(),
+              aliases: [],
+              presets: [name],
+              auto_assign: false,
+              color: '',
+              description: '',
+              group_id: null,
+              sort_index: 0,
+            });
+          }
+        } else if (action === 'rename') {
+          nextTags.forEach(tag => {
+            const list = [...new Set(stringList(tag.presets).map(p => p === name ? newName : p))];
+            tag.presets = list.length ? list : [DEFAULT_PRESET];
+          });
+        } else if (action === 'delete') {
+          nextTags.forEach(tag => {
+            const list = stringList(tag.presets).filter(p => p !== name);
+            tag.presets = list.length ? list : [DEFAULT_PRESET];
+          });
+        }
+        return { ...catalog, tags: nextTags };
+      });
+      return {
+        ok: true,
+        action,
+        name,
+        new_name: action === 'rename' ? newName : '',
+        tags: saved.tags,
+        groups: saved.groups,
+        preset_names: catalogResponse(saved).preset_names,
+        before_tags: beforeTags,
+        before_groups: beforeGroups,
+      };
+    }
     const tagMatch = pathname.match(/^\/global-tags\/([^/]+)$/);
-    const isTagItemRoute = tagMatch && !['target', 'search'].includes(decodeURIComponent(tagMatch[1]));
+    const isTagItemRoute = tagMatch && !['target', 'targets', 'search', 'merge', 'catalog'].includes(decodeURIComponent(tagMatch[1]));
     if (isTagItemRoute && method === 'PATCH') {
       const id = decodeURIComponent(tagMatch[1]);
       const saved = await writeCatalog(provider, catalog => {
@@ -882,6 +1033,50 @@
           );
         }, resolved);
         return { ok: true, path, asset_id: resolved.asset.asset_id, source_folder: '', tags: (store.assignments[path] || []).map(id => catalog.tags.find(tag => tag.id === id)).filter(Boolean) };
+      }
+    }
+    if (pathname === '/global-tags/targets/bulk' && method === 'PATCH') {
+      const catalog = await readCatalog(provider);
+      requireCatalogMutable(catalog);
+      const rawPaths = Array.isArray(body?.paths) ? body.paths : [];
+      const paths = [...new Set(rawPaths.map(item => safeTargetPath(item)).filter(Boolean))];
+      if (!paths.length) throw Object.assign(new Error('対象ファイルが指定されていません'), { status: 400 });
+      const resolvedList = [];
+      for (const path of paths) resolvedList.push({ path, resolved: await readResolvedAssignment(provider, path) });
+      const ensured = await ensureTargetTags(provider, catalog, Array.isArray(body?.add) ? body.add : []);
+      const removeIds = [...new Set((Array.isArray(body?.remove) ? body.remove : [])
+        .map(value => tagForValue(ensured.catalog, value)?.id)
+        .filter(Boolean))];
+      try {
+        const store = await writeAssignments(provider, current => {
+          let updated = current;
+          for (const { path, resolved } of resolvedList) {
+            removeIds.forEach(tagId => { updated = tagSafety.removeTargetTag(updated, path, tagId); });
+            ensured.tags.forEach(tag => { updated = tagSafety.promoteManualTag(updated, path, tag.id); });
+            updated = assetIdentity.projectAssignment(
+              updated, path, resolved.asset, updated.assignments[path] || [], updated.auto_assignments[path] || [],
+            );
+          }
+          return updated;
+        }, resolvedList[0].resolved);
+        return {
+          ok: true,
+          source_folder: '',
+          results: resolvedList.map(({ path, resolved }) => {
+            const manualIds = store.assignments[path] || [];
+            const autoIds = store.auto_assignments[path] || [];
+            const visibleIds = [...new Set([...manualIds, ...autoIds])];
+            return {
+              path,
+              asset_id: resolved.asset.asset_id,
+              tags: visibleIds.map(id => ensured.catalog.tags.find(tag => tag.id === id)).filter(Boolean),
+              auto_tag_ids: autoIds,
+            };
+          }),
+        };
+      } catch (error) {
+        await compensateTargetTagCreation(provider, ensured, error);
+        throw error;
       }
     }
     if (pathname === '/global-tags/search' && method === 'GET') {

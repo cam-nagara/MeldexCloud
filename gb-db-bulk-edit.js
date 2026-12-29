@@ -292,9 +292,13 @@ function _bulkValueSnapshotFromValues(entityName, entityPath, values) {
   };
 }
 
-async function _bulkReplaceEntityPropValues(entityPath, prop, values) {
-  const entity = await apiFetch('/entity?path=' + encodeURIComponent(entityPath));
-  const current = [...((entity?.properties || {})[prop] || [])].sort((a, b) => (b.candidate_index ?? 0) - (a.candidate_index ?? 0));
+async function _bulkReplaceEntityPropValues(entityPath, prop, values, knownCurrent) {
+  let rawCurrent = knownCurrent;
+  if (!Array.isArray(rawCurrent)) {
+    const entity = await apiFetch('/entity?path=' + encodeURIComponent(entityPath));
+    rawCurrent = (entity?.properties || {})[prop] || [];
+  }
+  const current = [...rawCurrent].sort((a, b) => (b.candidate_index ?? 0) - (a.candidate_index ?? 0));
   for (const v of current) {
     if (v.candidate_index != null && v.file) {
       await _apiPutValue({ file: v.file, entry_path: entityPath, property: prop, candidate_id: v?.candidate_id, entry_id: v?.entry_id, candidate_index: v.candidate_index }, { _delete: true });
@@ -303,6 +307,7 @@ async function _bulkReplaceEntityPropValues(entityPath, prop, values) {
     }
   }
   for (const v of values || []) {
+    if ((v?.value == null || v.value === '') && !v?.rich_html && !(Array.isArray(v?.relations) && v.relations.length)) continue;
     await _apiPostValue(entityPath, prop, v.value, v.status || '採用', v.note || '', v.rich_html || '', {
       relations: Array.isArray(v.relations) ? v.relations : [],
       published_in: Array.isArray(v.published_in) ? v.published_in : [],
@@ -312,8 +317,23 @@ async function _bulkReplaceEntityPropValues(entityPath, prop, values) {
 }
 
 async function _bulkApplyPropSnapshots(dbPath, prop, snapshots, ctx) {
-  for (const item of snapshots || []) {
-    await _bulkReplaceEntityPropValues(item.path, prop, item.values || []);
+  const previous = [];
+  try {
+    for (const item of snapshots || []) {
+      const entity = await apiFetch('/entity?path=' + encodeURIComponent(item.path));
+      const curVals = (entity?.properties || {})[prop] || [];
+      previous.push(_bulkValueSnapshotFromValues(item.name, item.path, curVals));
+      await _bulkReplaceEntityPropValues(item.path, prop, item.values || [], curVals);
+    }
+  } catch (error) {
+    for (let i = previous.length - 1; i >= 0; i -= 1) {
+      try {
+        await _bulkReplaceEntityPropValues(previous[i].path, prop, previous[i].values || []);
+      } catch (rollbackError) {
+        console.warn('一括編集の履歴復旧に失敗:', rollbackError, error);
+      }
+    }
+    throw error;
   }
   await selectDatabase(dbPath, ctx, { silent: true });
   _restoreSelectionByEntityNames(ctx, (snapshots || []).map(item => item.name));
@@ -470,7 +490,8 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
     });
     return;
   }
-  const pivotData = (ctx && ctx.pivotData) || (state.currentDbPath === dbPath ? state.pivotData : null) || {};
+  const paneCtx = typeof _dbFindPaneContextForPath === 'function' ? _dbFindPaneContextForPath(dbPath) : null;
+  const pivotData = (ctx && ctx.pivotData) || paneCtx?.pivotData || (state.currentDbPath === dbPath ? state.pivotData : null) || {};
   const propTypes = getPropertyTypes(dbPath) || {};
   // pivotData.properties は値のある列だけを持つ。表の見出しと同じく、まだ値の無い列（列タイプだけ設定した列）も
   // 一括編集の対象に含める（含めないと、作ったばかりのリレーション列・ユーザー列などへ一括で値を入れられなかった）。
@@ -721,7 +742,47 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
     const rollbackFailNames = [];
     const beforeSnapshots = [];
     const afterSnapshots = [];
-    for (const name of entityNames) {
+    const hasCascadeDependent = Object.values(propTypes || {}).some(cfg => cfg?.cascadeFrom === prop);
+    const useSimpleBatch = replace && ptc.type !== 'relation' && ptc.type !== 'multi-relation'
+      && !ptc.bidirectional && !hasCascadeDependent;
+    if (useSimpleBatch) {
+      try {
+        const res = await _bulkPutReplaceSimpleProp(dbPath, prop, value, status, entityNames, pivotData);
+        const updatedSet = new Set(Array.isArray(res?.updated) ? res.updated : entityNames);
+        const failedList = Array.isArray(res?.failed_names) ? res.failed_names : [];
+        const revisions = res?.revisions && typeof res.revisions === 'object' ? res.revisions : {};
+        const emptyReplace = value === '' || value == null;
+        for (const name of entityNames) {
+          if (!updatedSet.has(name)) continue;
+          const ep = _entityPath(dbPath, name, pivotData);
+          const entData = pivotData.entities?.[name];
+          const existingVals = [...(entData?.[prop] || [])];
+          const beforeSnapshot = canBatchUndo ? _bulkValueSnapshotFromValues(name, ep, existingVals) : null;
+          if (revisions[name] != null && typeof _dbPropagateEntryRevision === 'function') {
+            _dbPropagateEntryRevision(ep, revisions[name]);
+          }
+          if (entData) {
+            entData[prop] = emptyReplace ? [] : [{ value, status, note: '', property: prop }];
+          }
+          if (canBatchUndo && beforeSnapshot) {
+            beforeSnapshots.push(beforeSnapshot);
+            afterSnapshots.push(_bulkValueSnapshotFromValues(name, ep, emptyReplace ? [] : [{ value, status, note: '' }]));
+          }
+          ok++;
+        }
+        if (failedList.length) {
+          failNames.push(...failedList);
+          fail = failedList.length;
+        }
+        if (ok > 0) {
+          if (typeof _markDbAutoVersionDirty === 'function') _markDbAutoVersionDirty(dbPath);
+          try { if (typeof clearRollupCache === 'function' && dbPath) clearRollupCache(dbPath); } catch {}
+        }
+      } catch (_batchError) {
+        fail = entityNames.length;
+        failNames.push(...entityNames);
+      }
+    } else for (const name of entityNames) {
       let ep = '';
       let beforeSnapshot = null;
       let createdRef = null;
@@ -746,7 +807,7 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
                 await _apiPutValue({ file: v.file, entry_path: ep, property: prop }, { _delete: true });
               }
             }
-          } else {
+          } else if (value !== '' && value != null) {
             const res = await _apiPostValue(ep, prop, value, status, '');
             createdRef = { file: res?.path || res?.file || ep, entry_path: ep, property: res?.property || prop, candidate_id: res?.candidate_id, entry_id: res?.entry_id, candidate_index: res?.candidate_index };
           }
@@ -769,14 +830,15 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
             newValue: value,
           });
         }
+        const emptyReplace = replace && (value === '' || value == null);
         if (entData && replace) {
-          entData[prop] = [{ value, status, note: '', property: prop }];
+          entData[prop] = emptyReplace ? [] : [{ value, status, note: '', property: prop }];
           cascadeClears.forEach(clear => { entData[clear.propName] = []; });
         }
         if (canBatchUndo && beforeSnapshot) {
           beforeSnapshots.push(beforeSnapshot);
           const nextValues = replace
-            ? [{ value, status, note: '' }]
+            ? (emptyReplace ? [] : [{ value, status, note: '' }])
             : [...beforeSnapshot.values, { value, status, note: '' }];
           afterSnapshots.push(_bulkValueSnapshotFromValues(name, ep, nextValues));
         }
@@ -816,8 +878,8 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
     const rollbackNote = rollbackFailNames.length
       ? `。元の値へ戻せなかった行があります: ${rollbackFailNames.join(', ')}（値を確認してください）`
       : '';
+    await selectDatabase(dbPath, ctx, { silent: true });
     showStatus(`一括編集完了: 成功 ${ok} 件${fail > 0 ? ' / 失敗 ' + fail + ' 件: ' + failNames.join(', ') + '（失敗した行を選択しています）' : ''}${rollbackNote}`, fail > 0);
-    await selectDatabase(dbPath, ctx);
     if (fail > 0) {
       const c = ctx || _currentPaneState();
       if (c?._selectedEntities) c._selectedEntities.clear();
@@ -832,6 +894,63 @@ function _showBulkEditModal(entityNames, ctx, options = {}) {
       _restoreSelectionByEntityNames(ctx, entityNames);
     }
     _updateBulkEditBar(ctx);
+  });
+}
+
+async function _bulkPutReplaceSimpleProp(dbPath, prop, value, status, entityNames, pivotData) {
+  const bulkEntries = entityNames.map((name) => {
+    const ep = _entityPath(dbPath, name, pivotData);
+    const existingVals = [...(pivotData.entities?.[name]?.[prop] || [])];
+    const primary = (typeof getAdoptedValueForWrite === 'function' ? getAdoptedValueForWrite(existingVals) : null) || existingVals[0];
+    const ops = [];
+    if (primary) {
+      const putBody = {
+        file: primary.file || ep,
+        entry_path: ep,
+        property: primary.property || prop,
+        new_value: value,
+        new_status: status,
+      };
+      if (primary.candidate_index != null) putBody.candidate_index = primary.candidate_index;
+      if (primary.candidate_id) putBody.candidate_id = primary.candidate_id;
+      if (primary.entry_id) putBody.expected_entry_id = primary.entry_id;
+      const latestRev = typeof _dbLatestEntryRevision === 'function' ? _dbLatestEntryRevision(ep, primary) : NaN;
+      if (Number.isInteger(latestRev) && latestRev >= 0) putBody.baseRevision = latestRev;
+      const cellBase = typeof _dbCellBaseForSave === 'function' ? _dbCellBaseForSave(ep, prop) : null;
+      if (Array.isArray(cellBase)) putBody.cell_base = cellBase;
+      ops.push({ method: 'PUT', body: putBody });
+      const extras = existingVals.filter(v => v !== primary).sort((a, b) => (b.candidate_index ?? 0) - (a.candidate_index ?? 0));
+      for (const v of extras) {
+        if (v.candidate_index != null && v.file) {
+          const delBody = { file: v.file, entry_path: ep, property: prop, candidate_index: v.candidate_index, _delete: true };
+          if (v.candidate_id) delBody.candidate_id = v.candidate_id;
+          if (v.entry_id) delBody.expected_entry_id = v.entry_id;
+          ops.push({ method: 'PUT', body: delBody });
+        } else if (v.file) {
+          ops.push({ method: 'PUT', body: { file: v.file, entry_path: ep, property: prop, _delete: true } });
+        }
+      }
+    } else if (value !== '' && value != null) {
+      const postBody = {
+        [ep.endsWith('.md') ? 'entry_path' : 'folder_path']: ep,
+        property: prop,
+        value,
+        status,
+        note: '',
+      };
+      const latestRev = typeof _dbLatestEntryRevision === 'function' ? _dbLatestEntryRevision(ep) : NaN;
+      if (Number.isInteger(latestRev) && latestRev >= 0) postBody.baseRevision = latestRev;
+      const cellBase = typeof _dbCellBaseForSave === 'function' ? _dbCellBaseForSave(ep, prop) : null;
+      if (Array.isArray(cellBase)) postBody.cell_base = cellBase;
+      ops.push({ method: 'POST', body: postBody });
+    }
+    return { name, path: ep, ops };
+  });
+  return apiPut('/value?path=' + encodeURIComponent(dbPath), {
+    bulk_entries: bulkEntries,
+    property: prop,
+    new_value: value,
+    new_status: status,
   });
 }
 

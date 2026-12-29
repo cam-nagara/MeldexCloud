@@ -21,29 +21,53 @@
     return root ? digest(new TextEncoder().encode(String(root))) : '';
   }
 
-  async function handleFor(key, value, alias) {
-    const db = await new Promise((resolve, reject) => {
+  let handleDbPromise = null;
+  const cachedHandles = new Map();
+
+  function openHandleDb() {
+    if (handleDbPromise) return handleDbPromise;
+    handleDbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open('meldex-paint-handles', 1);
       req.onupgradeneeded = () => req.result.createObjectStore('links');
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        req.result.onclose = () => { handleDbPromise = null; };
+        resolve(req.result);
+      };
+      req.onerror = () => { handleDbPromise = null; reject(req.error); };
     });
-    try {
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction('links', value ? 'readwrite' : 'readonly');
-        const store = tx.objectStore('links');
-        const request = value ? store.put(value, key) : store.get(key);
-        if (value && alias && alias !== key) store.put(value, alias);
-        tx.oncomplete = () => resolve(request.result);
-        tx.onabort = () => reject(tx.error);
-      });
-    } finally { db.close(); }
+    return handleDbPromise;
+  }
+
+  async function handleFor(key, value, alias) {
+    if (!value && cachedHandles.has(key)) return cachedHandles.get(key);
+    const db = await openHandleDb();
+    const result = await new Promise((resolve, reject) => {
+      const tx = db.transaction('links', value ? 'readwrite' : 'readonly');
+      const store = tx.objectStore('links');
+      const request = value ? store.put(value, key) : store.get(key);
+      if (value && alias && alias !== key) store.put(value, alias);
+      tx.oncomplete = () => resolve(request.result);
+      tx.onabort = () => reject(tx.error);
+    });
+    if (value) {
+      cachedHandles.set(key, value);
+      if (alias && alias !== key) cachedHandles.set(alias, value);
+    } else if (result) {
+      cachedHandles.set(key, result);
+    }
+    return result;
+  }
+
+  async function readWithRaw(dir, name) {
+    const fileHandle = await dir.getFileHandle(name);
+    const file = await fileHandle.getFile();
+    if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
+    const raw = await file.text();
+    return { raw, data: JSON.parse(raw), fileHandle };
   }
 
   async function read(dir, name) {
-    const file = await (await dir.getFileHandle(name)).getFile();
-    if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
-    return JSON.parse(await file.text());
+    return (await readWithRaw(dir, name)).data;
   }
 
   function supports(source, name) {
@@ -127,8 +151,13 @@
     if (!dir && existingOnly) return null;
     if (!dir || await dir.requestPermission({mode:'readwrite'}) !== 'granted')
       dir = await window.showDirectoryPicker({mode:'readwrite', id:'meldpaint-exchange'});
-    let snapshot;
-    try { snapshot = await read(dir, 'paint.json'); }
+    let snapshot, snapshotRaw, paintHandle;
+    try {
+      const loaded = await readWithRaw(dir, 'paint.json');
+      snapshot = loaded.data;
+      snapshotRaw = loaded.raw;
+      paintHandle = loaded.fileHandle;
+    }
     catch (error) {
       if (error.name !== 'NotFoundError' || key !== 'schedule') throw error;
       throw new Error('先にPaintで連携用ワークスペースIDを指定し、予定を連携フォルダに保存してください');
@@ -145,9 +174,13 @@
       await check();
     }
     async function check() {
-      const latest = await read(dir, 'paint.json');
+      const file = await paintHandle.getFile();
+      if (file.size > limit) throw new Error('連携ファイルが16MBを超えています');
+      const raw = await file.text();
+      if (raw === snapshotRaw && (!supports(snapshot, 'roster-v1') || snapshot.roster_status === 'verified')) return;
+      const latest = JSON.parse(raw);
       await checkRoster(latest, workspace, snapshot.work_id);
-      if (JSON.stringify(latest) !== JSON.stringify(snapshot))
+      if (raw !== snapshotRaw && JSON.stringify(latest) !== JSON.stringify(snapshot))
         throw new Error('Paintで変更がありました。再度同期してください');
     }
     async function remember() {
@@ -196,7 +229,14 @@
   async function previewReply(dir, name, valid) {
     // Wake on the requested JSON only. Keep timed reads for unsupported file
     // systems, missed events and handles published before their data is closed.
-    let observer, wake, signals = 0;
+    let observer, wake, signals = 0, rafId = 0, rafActive = true;
+    const pumpStart = typeof performance !== 'undefined' ? performance.now() : 0;
+    const pumpIdleFrames = () => {
+      if (!rafActive || typeof window.requestAnimationFrame !== 'function') return;
+      if (pumpStart && (performance.now() - pumpStart) > 1000) return;
+      rafId = window.requestAnimationFrame(pumpIdleFrames);
+    };
+    pumpIdleFrames();
     try {
       if (typeof window.FileSystemObserver === 'function') {
         try {
@@ -206,8 +246,8 @@
           await observer.observe(dir, {recursive:false});
         } catch { observer?.disconnect(); observer = null; }
       }
-      for (let remaining = 60000, delay = 16; remaining > 0 && valid(); delay *= 2) {
-        const wait = Math.min(remaining > 58000 ? 64 : 500, delay, remaining);
+      for (let remaining = 60000, delay = 16; remaining > 0 && valid();) {
+        const wait = Math.min(observer ? 250 : (remaining > 58000 ? 64 : 500), observer ? 250 : delay, remaining);
         const early = await new Promise(resolve => {
           const timer = setTimeout(() => resolve(false), wait);
           wake = () => { clearTimeout(timer); resolve(true); };
@@ -220,7 +260,10 @@
             observer.disconnect();
             observer = null;
           }
-        } else remaining -= wait;
+        } else {
+          remaining -= wait;
+          delay *= 2;
+        }
         if (!valid()) break;
         try {
           const file = await (await dir.getFileHandle(name)).getFile();
@@ -229,8 +272,24 @@
           return JSON.parse(await file.text());
         } catch (e) { if (e.name !== 'NotFoundError') throw e; }
       }
-    } finally { observer?.disconnect(); }
+    } finally {
+      rafActive = false;
+      if (rafId && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    }
     return null;
+  }
+
+  function validPngDimensions(bytes, expectedWidth, expectedHeight) {
+    if (bytes.byteLength < 37) return false;
+    const view = new DataView(bytes);
+    if (view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a) return false;
+    if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return false;
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    if (!width || !height || width * height > 64000000) return false;
+    if (view.getUint32(bytes.byteLength - 8) !== 0x49454e44) return false;
+    return width === expectedWidth && height === expectedHeight;
   }
 
   async function preview(link, percent, valid) {
@@ -252,19 +311,16 @@
           || Object.keys(target).some(k => reply[k] !== target[k]))
         throw new Error('依頼したページの統合画像を取得できませんでした');
       const file = await (await channel.dir.getFileHandle(stem + '.png')).getFile();
-      if (!file.size || file.size > 32*1024*1024 || await digest(await file.arrayBuffer()) !== reply.sha256)
+      if (!file.size || file.size > 32*1024*1024)
         throw new Error('画像の照合に失敗しました');
-      const header = new DataView(await file.slice(0,24).arrayBuffer());
-      if (header.byteLength !== 24 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a
-          || header.getUint32(16) * header.getUint32(20) > 64000000)
-        throw new Error('画像形式または寸法を確認してください');
-      const bitmap = await createImageBitmap(file);
-      const sizeMatches = bitmap.width === reply.width && bitmap.height === reply.height;
-      bitmap.close();
-      if (!sizeMatches) throw new Error('統合画像の寸法が一致しません');
+      const bytes = await file.arrayBuffer();
+      if (await digest(bytes) !== reply.sha256)
+        throw new Error('画像の照合に失敗しました');
+      if (!validPngDimensions(bytes, reply.width, reply.height))
+        throw new Error('統合画像の寸法または形式が一致しません');
       await channel.check();
       if (!valid()) throw new Error('画像の取得を中止しました。タスクを確認して再試行してください');
-      return new File([file], stem + '.png', {type:'image/png'});
+      return new File([bytes], stem + '.png', {type:'image/png'});
     }
     throw new Error('画像の取得を中止しました。タスクを確認して再試行してください');
   }

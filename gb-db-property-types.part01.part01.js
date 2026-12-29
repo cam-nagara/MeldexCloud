@@ -183,7 +183,9 @@ function _ptPushTypeChangeHistory(dbPath, propName, beforeConfig, afterConfig, c
   if (comparable(before) === comparable(after)) return;
   const beforeType = before.type || 'text';
   const afterType = after.type || 'text';
-  const _resolveCtx = () => (typeof _ptContextForDbPath === 'function' ? _ptContextForDbPath(dbPath) : ctx);
+  const _resolveCtx = () => (typeof _ptContextForDbPath === 'function'
+    ? ((typeof _dbFindPaneContextForPath === 'function' && _dbFindPaneContextForPath(dbPath)) || _ptContextForDbPath(dbPath, ctx))
+    : ctx);
   const _restore = async (fromCfg, toCfg) => {
     const rc = _resolveCtx();
     await _ptApplyStoredTypeConfig(dbPath, propName, fromCfg, toCfg, rc);
@@ -419,9 +421,9 @@ async function _deleteColumn(dbPath, propName, ctx) {
 async function _deleteColumnConfirmed(dbPath, propName, renderCtx, reservation, historyScope) {
   // undo用スナップショット
   const oldCfg = JSON.parse(JSON.stringify(getDbViewConfig(dbPath)));
-  const oldBackendPropertyTypes = JSON.parse(JSON.stringify((typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath) : oldCfg.propertyTypes) || {}));
-  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath)?.[propName] : null) || oldCfg.propertyTypes?.[propName];
-  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath);
+  const oldBackendPropertyTypes = JSON.parse(JSON.stringify((typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, renderCtx) : oldCfg.propertyTypes) || {}));
+  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, renderCtx)?.[propName] : null) || oldCfg.propertyTypes?.[propName];
+  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath, renderCtx);
 
   const c = getDbViewConfig(dbPath);
   _deleteViewConfigPropReferences(c, propName);
@@ -500,6 +502,23 @@ async function _deleteColumnConfirmed(dbPath, propName, renderCtx, reservation, 
   return true;
 }
 
+function _ptMetadataTargetsForDbPath(dbPath, renderCtx) {
+  const target = _ptNormalizeDbPath(dbPath || state.currentDbPath || '');
+  const targets = [];
+  const push = meta => {
+    if (meta && typeof meta === 'object' && !targets.includes(meta)) targets.push(meta);
+  };
+  push(_ptMetadataForDbPath(dbPath, renderCtx));
+  if (renderCtx?.dbMetadata && (!target || _ptNormalizeDbPath(renderCtx.dbPath || '') === target)) {
+    push(renderCtx.dbMetadata);
+  }
+  if (_ptIsCurrentDbPath(target) && state.dbMetadata) push(state.dbMetadata);
+  if (typeof _dbPaneContextsForPath === 'function' && target) {
+    (_dbPaneContextsForPath(target) || []).forEach(ctx => push(ctx?.dbMetadata));
+  }
+  return targets;
+}
+
 function _ptRenderAfterColumnDelete(renderCtx, dbPath) {
   if (typeof _renderCurrentDbView === 'function' && (renderCtx?.pivotData || state.pivotData)) {
     if (renderCtx && !renderCtx.pivotData && state.pivotData) renderCtx.pivotData = state.pivotData;
@@ -514,10 +533,12 @@ function _ptRenderAfterColumnDelete(renderCtx, dbPath) {
 // 削除後の表示設定と列タイプを画面側へ先に反映し、すぐ描き直す。
 function _ptApplyColumnDeleteLocally(dbPath, propName, cfg, renderCtx) {
   saveDbViewConfig(dbPath, cfg, { skipBackend: true, skipHistory: true });
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata?.property_types) _deletePropertyTypePropReferences(state.dbMetadata.property_types, propName);
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata?.property_layout && typeof removePropertyLayoutReferences === 'function') {
-    state.dbMetadata.property_layout = removePropertyLayoutReferences(state.dbMetadata.property_layout, propName);
-  }
+  _ptMetadataTargetsForDbPath(dbPath, renderCtx).forEach(meta => {
+    if (meta.property_types) _deletePropertyTypePropReferences(meta.property_types, propName);
+    if (meta.property_layout && typeof removePropertyLayoutReferences === 'function') {
+      meta.property_layout = removePropertyLayoutReferences(meta.property_layout, propName);
+    }
+  });
   _ptRenderAfterColumnDelete(renderCtx, dbPath);
 }
 
@@ -527,7 +548,7 @@ async function _ptPersistColumnDeleteViewConfig(dbPath, propName, cfg, snapshot)
   let persisted = true;
   if (typeof _persistDbViewConfigToBackend === 'function') {
     try {
-      persisted = await _persistDbViewConfigToBackend(dbPath, cfg, { immediate: true });
+      persisted = await _persistDbViewConfigToBackend(dbPath, cfg, { immediate: true, ctx: renderCtx });
     } catch (error) {
       console.warn('[Meldex] 列削除の表示設定を保存できませんでした', error);
       persisted = false;
@@ -535,9 +556,11 @@ async function _ptPersistColumnDeleteViewConfig(dbPath, propName, cfg, snapshot)
   }
   if (persisted !== false) return true;
   saveDbViewConfig(dbPath, oldCfg, { skipBackend: true, skipHistory: true });
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata && oldMetadata) {
-    state.dbMetadata.property_types = oldMetadata.property_types;
-    state.dbMetadata.property_layout = oldMetadata.property_layout;
+  if (oldMetadata) {
+    _ptMetadataTargetsForDbPath(dbPath, renderCtx).forEach(meta => {
+      meta.property_types = oldMetadata.property_types;
+      meta.property_layout = oldMetadata.property_layout;
+    });
   }
   _ptRenderAfterColumnDelete(renderCtx, dbPath);
   showStatus(`列「${propName}」を削除できませんでした。保存先の空き容量や権限を確認してください`, true);
@@ -545,12 +568,13 @@ async function _ptPersistColumnDeleteViewConfig(dbPath, propName, cfg, snapshot)
 }
 
 // 列削除前の画面上の列タイプ・配置を控える（保存失敗時にそのまま戻す）。
-function _ptSnapshotColumnDeleteMetadata(dbPath) {
-  if (!_ptIsCurrentDbPath(dbPath) || !state.dbMetadata) return null;
+function _ptSnapshotColumnDeleteMetadata(dbPath, renderCtx) {
+  const meta = _ptMetadataForDbPath(dbPath, renderCtx);
+  if (!meta) return null;
   const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
   return {
-    property_types: clone(state.dbMetadata.property_types),
-    property_layout: clone(state.dbMetadata.property_layout),
+    property_types: clone(meta.property_types),
+    property_layout: clone(meta.property_layout),
   };
 }
 
@@ -561,7 +585,7 @@ async function _ptSaveColumnDeleteToBackend(dbPath, propName, snapshot) {
   let typesSaved = true;
   let typesSaveError = null;
   try {
-    if (await _savePropertyTypesToBackend(dbPath) === false) typesSaved = false;
+    if (await _savePropertyTypesToBackend(dbPath, undefined, renderCtx) === false) typesSaved = false;
   } catch (error) {
     typesSaved = false;
     typesSaveError = error;
@@ -571,12 +595,14 @@ async function _ptSaveColumnDeleteToBackend(dbPath, propName, snapshot) {
     console.warn('[Meldex] 列の削除を保存できませんでした', typesSaveError);
     let restored = true;
     if (typeof _persistDbViewConfigToBackend === 'function') {
-      restored = await _persistDbViewConfigToBackend(dbPath, oldCfg, { immediate: true }).catch(() => false) !== false;
+      restored = await _persistDbViewConfigToBackend(dbPath, oldCfg, { immediate: true, ctx: renderCtx }).catch(() => false) !== false;
     }
     saveDbViewConfig(dbPath, oldCfg, { skipBackend: true, skipHistory: true });
-    if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata && oldMetadata) {
-      state.dbMetadata.property_types = oldMetadata.property_types;
-      state.dbMetadata.property_layout = oldMetadata.property_layout;
+    if (oldMetadata) {
+      _ptMetadataTargetsForDbPath(dbPath, renderCtx).forEach(meta => {
+        meta.property_types = oldMetadata.property_types;
+        meta.property_layout = oldMetadata.property_layout;
+      });
     }
     if (typeof selectDatabase === 'function') selectDatabase(dbPath, renderCtx);
     const reason = typesSaveError ? ': ' + (typesSaveError?.message || typesSaveError) : '';
@@ -609,9 +635,9 @@ async function _deleteColumnNoConfirm(dbPath, propName, ctx) {
   }
   const renderCtx = _ptContextForDbPath(dbPath, ctx);
   const oldCfg = JSON.parse(JSON.stringify(getDbViewConfig(dbPath)));
-  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath);
+  const oldMetadata = _ptSnapshotColumnDeleteMetadata(dbPath, renderCtx);
   const c = getDbViewConfig(dbPath);
-  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath)?.[propName] : null) || c.propertyTypes?.[propName];
+  const oldPT = (typeof getPropertyTypes === 'function' ? getPropertyTypes(dbPath, renderCtx)?.[propName] : null) || c.propertyTypes?.[propName];
   _deleteViewConfigPropReferences(c, propName);
   (c.savedViews || []).forEach(view => _deleteViewConfigPropReferences(view, propName));
   if (c.propertyTypes) _deletePropertyTypePropReferences(c.propertyTypes, propName);
@@ -1265,12 +1291,12 @@ async function _renameDbPropertyCore(dbPath, oldName, newName, ctxOverride, opts
   _renameViewConfigPropReferences(c, oldName, newName);
   (c.savedViews || []).forEach(view => _renameViewConfigPropReferences(view, oldName, newName));
   saveDbViewConfig(dbPath, c, { skipBackend: true, ctx: targetCtx });
-  if (_ptIsCurrentDbPath(dbPath) && state.dbMetadata) {
-    state.dbMetadata.property_types = pt;
-    if (state.dbMetadata.property_layout && typeof renamePropertyLayoutReferences === 'function') {
-      state.dbMetadata.property_layout = renamePropertyLayoutReferences(state.dbMetadata.property_layout, oldName, newName);
+  _ptMetadataTargetsForDbPath(dbPath, targetCtx).forEach(meta => {
+    meta.property_types = pt;
+    if (meta.property_layout && typeof renamePropertyLayoutReferences === 'function') {
+      meta.property_layout = renamePropertyLayoutReferences(meta.property_layout, oldName, newName);
     }
-  }
+  });
   const entities = pivotData?.entities || {};
   const valueErrors = [];
   const movedValueRefs = [];
@@ -1461,21 +1487,25 @@ async function _renameDbPropertyCore(dbPath, oldName, newName, ctxOverride, opts
   // skipHistory で undo/redo 実行時の再帰 push を防ぐ。ctx はクロージャ実行時に再解決し、
   // ペインの開き直しにも追従させる（捕捉した targetCtx は stale になり得る）。
   if (!opts.skipHistory && typeof historyPush === 'function' && typeof _dbScope === 'function') {
+    const _resolveRenameCtx = () => (typeof _dbFindPaneContextForPath === 'function' && _dbFindPaneContextForPath(dbPath))
+      || _ptContextForDbPath(dbPath, targetCtx);
     const recordHistory = opts.historyReservation
       ? (label, undoFn, redoFn) => opts.historyReservation.fill(undoFn, redoFn, label)
       : historyPush;
     recordHistory('列名変更: ' + oldName + ' → ' + newName,
       async () => { // undo: 新名 → 旧名へ戻す
-        if (await renameDbProperty(dbPath, newName, oldName, _ptContextForDbPath(dbPath), { skipHistory: true }) === false) {
+        const rc = _resolveRenameCtx();
+        if (await renameDbProperty(dbPath, newName, oldName, rc, { skipHistory: true }) === false) {
           throw new Error('列名の変更を取り消せませんでした');
         }
-        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, _ptContextForDbPath(dbPath));
+        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, rc);
       },
       async () => { // redo: 旧名 → 新名へ再適用
-        if (await renameDbProperty(dbPath, oldName, newName, _ptContextForDbPath(dbPath), { skipHistory: true }) === false) {
+        const rc = _resolveRenameCtx();
+        if (await renameDbProperty(dbPath, oldName, newName, rc, { skipHistory: true }) === false) {
           throw new Error('列名の変更をやり直せませんでした');
         }
-        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, _ptContextForDbPath(dbPath));
+        if (typeof selectDatabase === 'function') await selectDatabase(dbPath, rc);
       },
       (typeof _dbScopeForPath === 'function' ? _dbScopeForPath(dbPath) : _dbScope(dbPath))
     );

@@ -8220,13 +8220,18 @@ window.LUCIDE_FULL = {"a-arrow-down":"<path d=\"m14 12 4 4 4-4\" /><path d=\"M18
         // close-button のclick既定処理は、同期的な復帰に成功した直後でも、除去済み
         // ボタンから別要素へfocusを動かすことがある。短い監視期間中は復帰を再確認し、
         // 利用者入力または新しいダイアログがfocusを取得した時だけ終了する。
-        _restoreOpenerFocus();
+        const restored = _restoreOpenerFocus();
         // Mobile toolbars can keep their opener hidden until the modal-removal observer
         // refreshes the bar. Retry only while focus is still unclaimed, so a user's next
         // action or a newly opened dialog is never overridden.
         restoreAttempts += 1;
-        if (restoreAttempts < 30) setTimeout(restore, 40);
-        else stopTrackingInteraction();
+        const isMobileSheet = variant === 'mobile-sheet'
+          || (typeof window !== 'undefined' && window.innerWidth <= 900);
+        if (restoreAttempts < 2 || (!restored && isMobileSheet && restoreAttempts < 30)) {
+          setTimeout(restore, 40);
+        } else {
+          stopTrackingInteraction();
+        }
       };
       restore();
       if (typeof opts.onClose === 'function') opts.onClose(reason, api);
@@ -13869,12 +13874,12 @@ const MeldexDnD = (() => {
     return url.toString();
   }
 
-  function _nonceFromTransfer(dataTransfer) {
+  function _nonceFromTransfer(dataTransfer, advertisedTypes = null) {
     let raw = '';
     try { raw = String(dataTransfer?.getData?.('text/uri-list') || ''); } catch { return ''; }
     try {
-      const custom = dataTransfer?.getData?.('application/x-meldex-dnd-nonce');
-      if (_validNonce(custom)) return custom;
+      const hasCustom = (advertisedTypes || Array.from(dataTransfer?.types || [])).includes('application/x-meldex-dnd-nonce');
+      if (hasCustom) { const custom = dataTransfer?.getData?.('application/x-meldex-dnd-nonce'); if (_validNonce(custom)) return custom; }
     } catch { /* URIリストのコメントからも復元できる */ }
     for (const line of raw.split(/\r?\n/)) {
       const value = line.trim().replace(/^#meldex-offer /, '');
@@ -13996,14 +14001,14 @@ const MeldexDnD = (() => {
     const transfer = eventOrTransfer?.dataTransfer || eventOrTransfer;
     const mime = KIND_MIME[kind];
     if (!transfer || !mime) return false;
+    let types = null;
     try {
       const advertised = _transferTypes(eventOrTransfer);
-      const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+      types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
       if (types.includes(mime)) return true;
-      if (eventOrTransfer?.isTrusted === true && eventOrTransfer.type === 'dragover'
-          && !types.includes('text/uri-list')) return false;
+      if (eventOrTransfer?.isTrusted === true && eventOrTransfer.type === 'dragover' && !types.includes('text/uri-list') && !types.includes('application/x-meldex-dnd-nonce')) return false;
     } catch {}
-    const nonce = _nonceFromTransfer(transfer);
+    const nonce = _nonceFromTransfer(transfer, types);
     if (!nonce || consumedOffers.has(nonce)) return false;
     _purgeExpired();
     const knownOffer = receivedOffers.get(nonce) || sourceOffers.get(nonce);
@@ -14110,7 +14115,7 @@ const MeldexDnD = (() => {
     const mime = KIND_MIME[kind];
     if (!transfer || !mime) return null;
     const types = Array.from(transfer.types || []);
-    const nonce = _nonceFromTransfer(transfer);
+    const nonce = _nonceFromTransfer(transfer, types);
     // Chromium が native custom MIME を渡した場合は、bridge offer より必ず優先する。
     if (types.includes(mime)) {
       const payload = _parsePayload(transfer.getData(mime), kind);

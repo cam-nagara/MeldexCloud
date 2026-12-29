@@ -94,19 +94,44 @@
     );
     if (!updates.length) return false;
     const previousTags = state.tags.map(tag => ({ ...tag }));
+    const previousById = new Map(previousTags.map(tag => [String(tag.id), tag]));
+    const revertUpdates = updates.map(update => {
+      const prev = previousById.get(String(update.id));
+      return {
+        id: String(update.id),
+        group_id: prev?.group_id || null,
+        sort_index: Number(prev?.sort_index || 0),
+      };
+    });
     const sourceFolder = String(state.sourceFolder || '');
+    const reservation = api.reserveTagHistory?.('タグの表示順を変更');
+    const applyOrderResult = result => {
+      if (String(options.getState?.()?.sourceFolder || '') !== sourceFolder) return;
+      if (Array.isArray(result?.tags)) state.tags = result.tags;
+      if (Array.isArray(result?.groups)) state.groups = result.groups;
+      options.render?.();
+    };
     state.tags = applyUpdates(state.tags, updates);
     saving = true;
     options.render?.();
     try {
       const result = await api.updateTagOrder(updates, sourceFolder);
+      reservation?.fill(
+        async () => {
+          const undone = await api.updateTagOrder(revertUpdates, sourceFolder);
+          applyOrderResult(undone);
+        },
+        async () => {
+          const redone = await api.updateTagOrder(updates, sourceFolder);
+          applyOrderResult(redone);
+        },
+      );
       if (String(options.getState?.()?.sourceFolder || '') !== sourceFolder) return true;
-      if (Array.isArray(result?.tags)) state.tags = result.tags;
-      if (Array.isArray(result?.groups)) state.groups = result.groups;
-      options.render?.();
+      applyOrderResult(result);
       if (typeof showStatus === 'function') showStatus('タグの表示順を保存しました');
       return true;
     } catch (error) {
+      reservation?.cancel?.();
       if (String(options.getState?.()?.sourceFolder || '') === sourceFolder) {
         state.tags = previousTags;
         options.render?.();

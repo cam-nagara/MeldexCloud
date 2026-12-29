@@ -19,6 +19,7 @@
     return {
       signature: '',
       path: '',
+      paths: [],
       sourceFolder: '',
       selectionCount: 0,
       recursive: false,
@@ -130,14 +131,15 @@
 
   function normalizedTarget(target) {
     const targets = Array.isArray(target?.targets) ? target.targets : [];
-    const first = targets[0] || target || {};
-    const path = normalizedPath(first);
-    const recursive = !!first?.recursive;
+    const list = targets.length ? targets : (target?.path || typeof target === 'string' ? [target] : []);
+    const paths = [...new Set(list.map(normalizedPath).filter(Boolean))];
+    const recursive = list.some(item => !!item?.recursive);
     return {
-      path,
+      path: paths[0] || '',
+      paths,
       recursive,
-      selectionCount: targets.length || (path ? 1 : 0),
-      eligible: !!path && (targets.length || 1) === 1 && !recursive,
+      selectionCount: paths.length,
+      eligible: paths.length >= 1 && !recursive,
     };
   }
 
@@ -169,11 +171,13 @@
   }
 
   function assignmentBlockedReason() {
-    if (!context.path) return 'ファイルを1件選択してください';
-    if (context.selectionCount !== 1) return 'タグを付け外しするファイルを1件だけ選択してください';
-    if (context.recursive) return 'フォルダではなくファイルを1件選択してください';
+    if (!context.paths.length) return 'ファイルを1件以上選択してください';
+    if (context.recursive) return 'フォルダではなくファイルを選択してください';
     if (context.loading) return '選択ファイルのタグを読み込んでいます';
     if (context.loadFailed) return 'タグの読込に失敗したため、再読み込みしてください';
+    if (context.paths.length > 1 && !window.MeldexGlobalTags?.bulkUpdateTargetTags) {
+      return 'この実行環境では複数ファイルのタグを一括変更できません';
+    }
     if (!window.MeldexGlobalTags?.addTargetTag || !window.MeldexGlobalTags?.removeTargetTag) {
       return 'この実行環境ではファイルのタグを変更できません';
     }
@@ -229,14 +233,18 @@
     if (!status) return;
     status.classList.toggle('is-error', context.loadFailed);
     if (!context.path) status.textContent = 'タグをクリックすると、選択中のファイルに付け外しできます。';
-    else if (context.selectionCount !== 1) status.textContent = '複数選択中です。タグの付け外しはファイルを1件だけ選択してください。';
-    else if (context.recursive) status.textContent = 'フォルダが選択されています。タグの付け外しはファイルを1件だけ選択してください。';
+    else if (context.selectionCount > 1) {
+      status.textContent = window.MeldexGlobalTags?.bulkUpdateTargetTags
+        ? `${context.selectionCount}件のファイルを選択中。タグをクリックして一括で付け外しできます。`
+        : '複数選択中です。この実行環境では複数ファイルのタグを一括変更できません。';
+    }
+    else if (context.recursive) status.textContent = 'フォルダが選択されています。タグの付け外しはファイルを選択してください。';
     else if (context.loading) status.textContent = '選択ファイルのタグを読み込んでいます…';
     else if (context.loadFailed) status.textContent = context.warning || 'タグを読み込めませんでした。再読み込みしてください。';
     else if (context.catalogMutationBlocked || context.targetMutationBlocked) {
       status.textContent = context.warning || 'タグ辞書の同期競合を解消してください。';
     }
-    else status.textContent = 'ファイルを1件選択すると、タグをクリックで付け外しできます。';
+    else status.textContent = 'ファイルを選択すると、タグをクリックで付け外しできます。';
   }
 
   async function refreshTarget(force) {
@@ -245,6 +253,40 @@
     if (!context.eligible || !window.MeldexGlobalTags?.loadTargetTags) {
       context.loading = false;
       schedulePatch();
+      return;
+    }
+    if (context.paths.length > 1) {
+      if (!window.MeldexGlobalTags?.bulkUpdateTargetTags) {
+        context.loading = false;
+        schedulePatch();
+        return;
+      }
+      context.loading = true;
+      schedulePatch();
+      try {
+        const list = await Promise.all(context.paths.map(path => window.MeldexGlobalTags.loadTargetTags(path, {
+          sourceFolder: context.sourceFolder,
+          force: !!force,
+        })));
+        if (revision !== requestRevision || signature !== context.signature) return;
+        let common = null;
+        const blocked = list.some(item => !!item?._provisional || !!item?.mutation_blocked);
+        for (const item of list) {
+          const rows = Array.isArray(item?.tags) ? item.tags : [];
+          if (common === null) common = new Map(rows.map(tag => [String(tag?.id || tag?.name || ''), tag]));
+          else {
+            const ids = new Set(rows.map(tag => String(tag?.id || tag?.name || '')));
+            for (const key of [...common.keys()]) if (!ids.has(key)) common.delete(key);
+          }
+        }
+        applyTargetData({ tags: common ? [...common.values()] : [], mutation_blocked: blocked });
+      } catch (error) {
+        if (revision !== requestRevision || signature !== context.signature) return;
+        context.loading = false;
+        context.loadFailed = true;
+        context.warning = String(error?.userMessage || error?.message || error || 'タグを読み込めませんでした');
+        schedulePatch();
+      }
       return;
     }
     const cached = window.MeldexGlobalTags.getCachedTargetTagsSync?.(
@@ -275,7 +317,7 @@
   function setTreeContext(options) {
     const target = normalizedTarget(options?.target || {});
     const sourceFolder = String(options?.sourceFolder || '').trim();
-    const signature = `${pathKey(target.path)}\n${sourceFolder.toLocaleLowerCase('ja')}\n${target.selectionCount}\n${target.recursive ? 1 : 0}`;
+    const signature = `${target.paths.map(pathKey).sort().join('|')}\n${sourceFolder.toLocaleLowerCase('ja')}\n${target.selectionCount}\n${target.recursive ? 1 : 0}`;
     const tags = Array.isArray(options?.tags) ? options.tags : [];
     const sameTarget = signature === context.signature;
     context.tagsById = new Map(tags.map(tag => [String(tag?.id || ''), tag]));
@@ -291,6 +333,7 @@
       ...emptyContext(),
       signature,
       path: target.path,
+      paths: target.paths,
       sourceFolder,
       selectionCount: target.selectionCount,
       recursive: target.recursive,
@@ -341,11 +384,20 @@
   }
 
   async function executeMutationBatch(batch, operations) {
+    const addList = operations.filter(operation => operation.checked).map(operation => operation.tag);
+    const removeList = operations.filter(operation => !operation.checked).map(operation => operation.tag);
+    if (batch.paths.length > 1 && window.MeldexGlobalTags?.bulkUpdateTargetTags) {
+      batch.usedBatchApi = true;
+      return window.MeldexGlobalTags.bulkUpdateTargetTags(batch.paths, {
+        add: addList,
+        remove: removeList,
+      }, { sourceFolder: batch.sourceFolder });
+    }
     if (canUseBatchMutation(operations)) {
       batch.usedBatchApi = true;
       return window.MeldexGlobalTags.updateTargetTags(batch.path, {
-        add: operations.filter(operation => operation.checked).map(operation => operation.tag),
-        remove: operations.filter(operation => !operation.checked).map(operation => operation.tag),
+        add: addList,
+        remove: removeList,
       }, { sourceFolder: batch.sourceFolder });
     }
     let result = null;
@@ -363,10 +415,51 @@
     clearTimeout(batch.timer);
     const operations = [...batch.operations.values()];
     if (!operations.length) return;
+    const label = batch.paths.length > 1 ? `${batch.paths.length}件のタグを一括更新` : 'タグの割り当てを変更';
+    const historyScope = batch.paths.length === 1
+      ? (window.MeldexGlobalTags?.tagHistoryLane?.(batch.path) || '')
+      : '';
+    const reservation = window.MeldexGlobalTags?.reserveTagHistory?.(label, historyScope);
+    const inverseOps = operations.map(op => ({ ...op, checked: op.initial }));
+    const perFileSnapshots = batch.paths.length > 1
+      ? batch.paths.map(p => {
+          const cached = window.MeldexGlobalTags?.getCachedTargetTagsSync?.(p, { sourceFolder: batch.sourceFolder });
+          const ids = new Set((Array.isArray(cached?.tags) ? cached.tags : []).map(t => String(t?.id || '')).filter(Boolean));
+          return { path: p, ids };
+        })
+      : null;
 
     mutationQueue = mutationQueue.catch(() => {}).then(async () => {
       batch.result = await executeMutationBatch(batch, operations);
+      if (perFileSnapshots && window.MeldexGlobalTags?.updateTargetTags) {
+        reservation?.fill(
+          async () => {
+            for (const snap of perFileSnapshots) {
+              const undoAdd = operations.filter(op => op.checked && snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const undoRemove = operations.filter(op => op.checked && !snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const restoreAdd = operations.filter(op => !op.checked && snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const restoreRemove = operations.filter(op => !op.checked && !snap.ids.has(String(op.tag?.id || ''))).map(op => op.tag);
+              const add = [...undoAdd, ...restoreAdd];
+              const remove = [...undoRemove, ...restoreRemove];
+              if (add.length || remove.length) {
+                await window.MeldexGlobalTags.updateTargetTags(snap.path, { add, remove }, { sourceFolder: batch.sourceFolder });
+              }
+            }
+            refreshTarget(true);
+          },
+          async () => {
+            await executeMutationBatch({ ...batch }, operations);
+            refreshTarget(true);
+          },
+        );
+      } else {
+        reservation?.fill(
+          async () => { await executeMutationBatch({ ...batch }, inverseOps); refreshTarget(true); },
+          async () => { await executeMutationBatch({ ...batch }, operations); refreshTarget(true); },
+        );
+      }
     }).catch(error => {
+      reservation?.cancel?.();
       batch.failed = true;
       if (batch.signature === context.signature) {
         operations.forEach(operation => {
@@ -389,7 +482,7 @@
         // 失敗が連鎖した場合は各操作の楽観状態だけでは正しい復元先を
         // 決められないため、失敗時だけ保存済み状態を読み直す。
         refreshTarget(true);
-      } else if (batch.usedBatchApi && batch.result) {
+      } else if (batch.paths.length === 1 && batch.usedBatchApi && batch.result) {
         context.warning = '';
         applyTargetData(batch.result);
       } else {
@@ -408,6 +501,7 @@
     if (!batch) {
       batch = {
         path: context.path,
+        paths: context.paths.slice(),
         sourceFolder: context.sourceFolder,
         signature,
         operations: new Map(),

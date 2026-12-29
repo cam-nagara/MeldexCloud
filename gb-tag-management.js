@@ -12,19 +12,23 @@
   const _groupCollapseSaves = new Map();
   let _groupOrderSaving = false;
   let _catalogRefreshTimer = 0;
+  let _catalogDomSyncFrame = 0;
+  let _summarySyncFrame = 0;
   let _deferredSourceRefresh = false;
   let _deferredTargetSync = false;
 
   function isTagPanelActivelyVisible() {
     if (!_container || !_container.isConnected) return false;
+    if (_container.closest?.('#mn-right-drawer:not(.open)')) return false;
     const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-panel') : null;
     if (rightPanel && rightPanel.contains?.(_container)) {
       if (!rightPanel.classList?.contains('open')) return false;
       const rpContent = _container.closest?.('.rp-content') || (_container.classList?.contains('rp-content') ? _container : null);
-      if (rpContent && rpContent.classList && !rpContent.classList.contains('active') && rpContent.style?.display === 'none') {
+      if (rpContent && rpContent.classList && (!rpContent.classList.contains('active') || rpContent.style?.display === 'none')) {
         return false;
       }
     }
+    if (typeof _container.getClientRects === 'function' && !_container.getClientRects().length) return false;
     return true;
   }
 
@@ -136,9 +140,15 @@
     return /^#[0-9a-f]{6}$/i.test(own) ? own : 'var(--accent)';
   }
 
+  const _jaCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+    ? new Intl.Collator('ja')
+    : null;
+
   function compareByOrder(a, b) {
     return Number(a?.sort_index || 0) - Number(b?.sort_index || 0)
-      || String(a?.name || '').localeCompare(String(b?.name || ''), 'ja');
+      || (_jaCollator
+        ? _jaCollator.compare(String(a?.name || ''), String(b?.name || ''))
+        : String(a?.name || '').localeCompare(String(b?.name || ''), 'ja'));
   }
 
   function orderedSiblingGroups(parentId) {
@@ -177,9 +187,9 @@
       _state.conflictResolutionAvailable = !!tagData?.conflict_resolution_available;
       _state.conflictId = String(tagData?.conflict_id || '');
       resetTreeRenderLimit();
-      const available = new Set(_state.presetNames.map(name => String(name).toLocaleLowerCase('ja')));
+      const available = new Set(_state.presetNames.map(name => String(name).toLowerCase()));
       _state.selectedPresetNames = (_state.selectedPresetNames || [])
-        .filter(name => available.has(String(name).toLocaleLowerCase('ja')));
+        .filter(name => available.has(String(name).toLowerCase()));
       pruneSelection();
     } catch (err) {
       if (revision !== _fetchRevision || sourceFolder !== _state.sourceFolder) return;
@@ -682,6 +692,49 @@
         _state.selectedPresetNames = [...selected];
         resetTreeRenderLimit();
         refreshTreeContent();
+      },
+      async onManagePreset(action) {
+        const context = mutationContext();
+        if (!isMutationCurrent(context) || !context.api.manageAutoTagPreset) return;
+        const selected = _state.selectedPresetNames[0] || _state.presetNames[0] || '標準';
+        let name = '';
+        let newName = '';
+        if (action === 'add') {
+          name = String(await promptAsync('追加するプリセット名', '') || '').trim();
+          if (!name) return;
+        } else if (action === 'rename') {
+          name = String(await promptAsync('変更元のプリセット名', selected) || '').trim();
+          if (!name) return;
+          newName = String(await promptAsync('変更後のプリセット名', name) || '').trim();
+          if (!newName || newName === name) return;
+        } else if (action === 'delete') {
+          name = String(await promptAsync('削除するプリセット名', selected) || '').trim();
+          if (!name) return;
+          if (!await confirmAsync(`プリセット「${name}」をすべてのタグから外しますか？`)) return;
+        } else return;
+        if (!isMutationCurrent(context)) return;
+        const reservation = context.api.reserveTagHistory?.(`プリセット「${name}」を${action === 'add' ? '追加' : action === 'rename' ? '名称変更' : '削除'}`);
+        try {
+          const result = await context.api.manageAutoTagPreset(action, {
+            name,
+            ...(newName ? { new_name: newName } : {}),
+            ...(action === 'add' && _state.selectedKeys.length ? {
+              tag_ids: _state.selectedKeys.filter(k => k.startsWith('tag:')).map(k => k.slice(4)),
+            } : {}),
+          }, context.sourceFolder);
+          const beforeTags = result?.before_tags || [];
+          const beforeGroups = result?.before_groups || [];
+          const afterTags = result?.tags || [];
+          const afterGroups = result?.groups || [];
+          reservation?.fill(
+            async () => { await context.api.restoreCatalogSnapshot(beforeTags, beforeGroups, context.sourceFolder); await refresh(false); },
+            async () => { await context.api.restoreCatalogSnapshot(afterTags, afterGroups, context.sourceFolder); await refresh(false); },
+          );
+          await refresh(false);
+        } catch (err) {
+          reservation?.cancel?.();
+          reportError(err, 'プリセットを更新できませんでした');
+        }
       },
     });
   }
@@ -1216,6 +1269,16 @@
     if (!updates.length) return false;
     const sourceFolder = _state.sourceFolder;
     const previousGroups = _state.groups.map(group => ({ ...group }));
+    const previousById = new Map(previousGroups.map(group => [String(group.id), group]));
+    const revertUpdates = updates.map(update => {
+      const prev = previousById.get(String(update.id));
+      return {
+        id: update.id,
+        parent_id: prev?.parent_id || null,
+        sort_index: Number(prev?.sort_index || 0),
+      };
+    });
+    const reservation = api().reserveTagHistory?.('タググループの所属階層と表示順を変更');
     const updatesById = new Map(updates.map(update => [String(update.id), update]));
     _state.groups = _state.groups.map(group => {
       const update = updatesById.get(String(group.id));
@@ -1225,6 +1288,10 @@
     render();
     try {
       const result = await api().updateGroupOrder(updates, sourceFolder);
+      reservation?.fill(
+        async () => { await api().updateGroupOrder(revertUpdates, sourceFolder); await refresh(false); },
+        async () => { await api().updateGroupOrder(updates, sourceFolder); await refresh(false); },
+      );
       if (sourceFolder !== _state.sourceFolder) return true;
       if (Array.isArray(result?.tags)) _state.tags = result.tags;
       if (Array.isArray(result?.groups)) _state.groups = result.groups;
@@ -1232,6 +1299,7 @@
       if (typeof showStatus === 'function') showStatus('タググループの所属階層と表示順を保存しました');
       return true;
     } catch (error) {
+      reservation?.cancel?.();
       if (sourceFolder === _state.sourceFolder) {
         _state.groups = previousGroups;
         render();
@@ -1298,6 +1366,7 @@
     if (targetIndex < 0) return;
     siblings.splice(targetIndex + (placement === 'after' ? 1 : 0), 0, group);
     const previousGroups = _state.groups.map(item => ({ ...item }));
+    const previousById = new Map(previousGroups.map(item => [String(item.id), item]));
     const groupsById = new Map(_state.groups.map(item => [item.id, item]));
     const updates = [];
     for (let index = 0; index < siblings.length; index += 1) {
@@ -1312,17 +1381,30 @@
       }
     }
     if (!updates.length) return;
+    const revertUpdates = updates.map(update => {
+      const prev = previousById.get(String(update.id));
+      const revert = { id: update.id };
+      if (Object.prototype.hasOwnProperty.call(update, 'parent_id')) revert.parent_id = prev?.parent_id || null;
+      if (Object.prototype.hasOwnProperty.call(update, 'sort_index')) revert.sort_index = Number(prev?.sort_index || 0);
+      return revert;
+    });
+    const reservation = api().reserveTagHistory?.('タググループの表示順を変更');
     _groupOrderSaving = true;
     _state.error = '';
     render();
     try {
       const result = await api().updateGroupOrder(updates, sourceFolder);
+      reservation?.fill(
+        async () => { await api().updateGroupOrder(revertUpdates, sourceFolder); await refresh(false); },
+        async () => { await api().updateGroupOrder(updates, sourceFolder); await refresh(false); },
+      );
       if (sourceFolder !== _state.sourceFolder) return;
       if (Array.isArray(result?.tags)) _state.tags = result.tags;
       if (Array.isArray(result?.groups)) _state.groups = result.groups;
       render();
       if (typeof showStatus === 'function') showStatus('タググループの表示順を保存しました');
     } catch (err) {
+      reservation?.cancel?.();
       if (sourceFolder !== _state.sourceFolder) return;
       _state.groups = previousGroups;
       render();
@@ -1449,7 +1531,19 @@
       if (choice.action === 'external') {
         await context.api.materializeExternalSuggestion(choice.item, context.sourceFolder);
       } else {
-        await context.api.createGroup({ name: choice.value, parent_id: parentId || null }, context.sourceFolder);
+        const reservation = context.api.reserveTagHistory?.(`グループ「${choice.value}」を追加`);
+        try {
+          const created = await context.api.createGroup({ name: choice.value, parent_id: parentId || null }, context.sourceFolder);
+          let groupId = created?.group?.id || '';
+          reservation?.fill(
+            async () => { if (groupId) await context.api.deleteGroup(groupId, context.sourceFolder); await refresh(false); },
+            async () => {
+              const restored = await context.api.createGroup({ name: choice.value, parent_id: parentId || null }, context.sourceFolder);
+              groupId = restored?.group?.id || groupId;
+              await refresh(false);
+            },
+          );
+        } catch (err) { reservation?.cancel?.(); throw err; }
       }
       await refresh(false);
     } catch (err) {
@@ -1473,7 +1567,19 @@
       if (choice.action === 'external') {
         await context.api.materializeExternalSuggestion(choice.item, context.sourceFolder);
       } else {
-        await context.api.createTag({ name: choice.value, group_id: groupId || null }, context.sourceFolder);
+        const reservation = context.api.reserveTagHistory?.(`タグ「${choice.value}」を追加`);
+        try {
+          const created = await context.api.createTag({ name: choice.value, group_id: groupId || null }, context.sourceFolder);
+          let tagId = created?.tag?.id || '';
+          reservation?.fill(
+            async () => { if (tagId) await context.api.deleteTag(tagId, context.sourceFolder); await refresh(false); },
+            async () => {
+              const restored = await context.api.createTag({ name: choice.value, group_id: groupId || null }, context.sourceFolder);
+              tagId = restored?.tag?.id || tagId;
+              await refresh(false);
+            },
+          );
+        } catch (err) { reservation?.cancel?.(); throw err; }
       }
       await refresh(false);
     } catch (err) {
@@ -1495,30 +1601,55 @@
   async function promptRenameGroup(group) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
-    const next = await promptAsync('グループ名', group.name || '');
+    const prev = group.name || '';
+    const next = await promptAsync('グループ名', prev);
     const trimmed = String(next || '').trim();
-    if (!trimmed || trimmed === group.name || !isMutationCurrent(context)) return;
-    try { await context.api.updateGroup(group.id, { name: trimmed }, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'グループ名を変更できませんでした'); }
+    if (!trimmed || trimmed === prev || !isMutationCurrent(context)) return;
+    const reservation = context.api.reserveTagHistory?.(`グループ名「${prev}」を変更`);
+    try {
+      await context.api.updateGroup(group.id, { name: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateGroup(group.id, { name: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateGroup(group.id, { name: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'グループ名を変更できませんでした'); }
   }
 
   async function promptColorGroup(group) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
-    const next = await promptAsync('グループの色 (#RRGGBB / 空欄で解除)', String(group.color || '').trim() || '#00b894');
+    const prev = String(group.color || '').trim();
+    const next = await promptAsync('グループの色 (#RRGGBB / 空欄で解除)', prev || '#00b894');
     if (next == null || !isMutationCurrent(context)) return;
-    try { await context.api.updateGroup(group.id, { color: String(next || '').trim() }, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, '色を変更できませんでした'); }
+    const trimmed = String(next || '').trim();
+    const reservation = context.api.reserveTagHistory?.(`グループ「${group.name}」の色を変更`);
+    try {
+      await context.api.updateGroup(group.id, { color: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateGroup(group.id, { color: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateGroup(group.id, { color: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, '色を変更できませんでした'); }
   }
 
   async function promptRenameTag(tag) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
-    const next = await promptAsync('タグ名', tag.name || '');
+    const prev = tag.name || '';
+    const next = await promptAsync('タグ名', prev);
     const trimmed = String(next || '').trim();
-    if (!trimmed || trimmed === tag.name || !isMutationCurrent(context)) return;
-    try { await context.api.updateTag(tag.id, { name: trimmed }, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'タグ名を変更できませんでした'); }
+    if (!trimmed || trimmed === prev || !isMutationCurrent(context)) return;
+    const reservation = context.api.reserveTagHistory?.(`タグ名「${prev}」を変更`);
+    try {
+      await context.api.updateTag(tag.id, { name: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { name: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { name: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグ名を変更できませんでした'); }
   }
 
   async function promptAliasesTag(tag) {
@@ -1527,10 +1658,17 @@
     const current = Array.isArray(tag.aliases) ? tag.aliases.join(', ') : '';
     const next = await promptAsync('別名（カンマまたは改行で区切ります）', current);
     if (next == null || !isMutationCurrent(context)) return;
+    const nextStr = String(next || '');
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の別名を変更`);
     try {
-      await context.api.updateTag(tag.id, { aliases: String(next || '') }, context.sourceFolder);
+      await context.api.updateTag(tag.id, { aliases: nextStr }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { aliases: current }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { aliases: nextStr }, context.sourceFolder); await refresh(false); },
+      );
       await refresh(false);
     } catch (err) {
+      reservation?.cancel?.();
       reportError(err, '別名を更新できませんでした');
     }
   }
@@ -1538,13 +1676,21 @@
   async function toggleAutoAssignTag(tag) {
     const context = mutationContext();
     if (!isMutationCurrent(context)) return;
+    const prev = !!tag.auto_assign;
+    const next = !prev;
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の自動付与を変更`);
     try {
-      await context.api.updateTag(tag.id, { auto_assign: !tag.auto_assign }, context.sourceFolder);
+      await context.api.updateTag(tag.id, { auto_assign: next }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { auto_assign: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { auto_assign: next }, context.sourceFolder); await refresh(false); },
+      );
       await refresh(false);
       if (typeof showStatus === 'function') {
-        showStatus(tag.auto_assign ? '自動付与の許可を外しました' : '自動付与を許可しました');
+        showStatus(prev ? '自動付与の許可を外しました' : '自動付与を許可しました');
       }
     } catch (err) {
+      reservation?.cancel?.();
       reportError(err, '自動付与の設定を更新できませんでした');
     }
   }
@@ -1554,8 +1700,21 @@
     if (!isMutationCurrent(context)) return;
     if (!await confirmAsync('グループ「' + group.name + '」を削除しますか？\n直下のタグは未分類に戻ります。')) return;
     if (!isMutationCurrent(context)) return;
-    try { await context.api.deleteGroup(group.id, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'グループを削除できませんでした'); }
+    const snap = { name: group.name, parent_id: group.parent_id || null, color: group.color || '' };
+    let currentId = group.id;
+    const reservation = context.api.reserveTagHistory?.(`グループ「${group.name}」を削除`);
+    try {
+      await context.api.deleteGroup(currentId, context.sourceFolder);
+      reservation?.fill(
+        async () => {
+          const restored = await context.api.createGroup(snap, context.sourceFolder);
+          currentId = restored?.group?.id || currentId;
+          await refresh(false);
+        },
+        async () => { await context.api.deleteGroup(currentId, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'グループを削除できませんでした'); }
   }
 
   async function onDeleteTag(tag) {
@@ -1566,8 +1725,89 @@
       : '\nこのタグを付けたファイルからもタグが外れます。';
     if (!await confirmAsync('タグ「' + tag.name + '」を削除しますか？' + duplicateMessage)) return;
     if (!isMutationCurrent(context)) return;
-    try { await context.api.deleteTag(tag.id, context.sourceFolder); await refresh(false); }
-    catch (err) { reportError(err, 'タグを削除できませんでした'); }
+    const snap = { name: tag.name, group_id: tag.group_id || null, color: tag.color || '', aliases: tag.aliases || [] };
+    let currentId = tag.id;
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」を削除`);
+    try {
+      await context.api.deleteTag(currentId, context.sourceFolder);
+      reservation?.fill(
+        async () => {
+          const restored = await context.api.createTag(snap, context.sourceFolder);
+          currentId = restored?.tag?.id || currentId;
+          await refresh(false);
+        },
+        async () => { await context.api.deleteTag(currentId, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグを削除できませんでした'); }
+  }
+
+  async function promptColorTag(tag) {
+    const context = mutationContext();
+    if (!isMutationCurrent(context)) return;
+    const prev = String(tag.color || '').trim();
+    const next = await promptAsync('タグの色 (#RRGGBB / 空欄で解除)', prev || '#00b894');
+    if (next == null || !isMutationCurrent(context)) return;
+    const trimmed = String(next || '').trim();
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の色を変更`);
+    try {
+      await context.api.updateTag(tag.id, { color: trimmed }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { color: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { color: trimmed }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグの色を変更できませんでした'); }
+  }
+
+  async function promptDescriptionTag(tag) {
+    const context = mutationContext();
+    if (!isMutationCurrent(context)) return;
+    const prev = String(tag.description || '');
+    const next = await promptAsync('タグの説明', prev);
+    if (next == null || !isMutationCurrent(context)) return;
+    const nextStr = String(next);
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」の説明を変更`);
+    try {
+      await context.api.updateTag(tag.id, { description: nextStr }, context.sourceFolder);
+      reservation?.fill(
+        async () => { await context.api.updateTag(tag.id, { description: prev }, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.updateTag(tag.id, { description: nextStr }, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグの説明を更新できませんでした'); }
+  }
+
+  async function promptMergeTag(tag) {
+    const context = mutationContext();
+    if (!isMutationCurrent(context) || !context.api.mergeTag) return;
+    const candidates = _state.tags.filter(item => String(item.id) !== String(tag.id));
+    if (!candidates.length) {
+      if (typeof showStatus === 'function') showStatus('統合先のタグがありません', true);
+      return;
+    }
+    const targetName = await promptAsync('統合先のタグ名またはID', candidates[0].name || '');
+    const query = String(targetName || '').trim();
+    if (!query || !isMutationCurrent(context)) return;
+    const target = candidates.find(item => String(item.id) === query || String(item.name || '').toLowerCase() === query.toLowerCase());
+    if (!target) {
+      if (typeof showStatus === 'function') showStatus('統合先のタグが見つかりません', true);
+      return;
+    }
+    const reservation = context.api.reserveTagHistory?.(`タグ「${tag.name}」を「${target.name}」へ統合`);
+    try {
+      const merged = await context.api.mergeTag(tag.id, target.id, context.sourceFolder);
+      const snapshot = {
+        source_snapshot: merged?.source_snapshot,
+        target_before: merged?.target_before,
+        affected: merged?.affected || {},
+      };
+      reservation?.fill(
+        async () => { await context.api.restoreMergedTag(snapshot, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.mergeTag(tag.id, target.id, context.sourceFolder); await refresh(false); },
+      );
+      await refresh(false);
+    } catch (err) { reservation?.cancel?.(); reportError(err, 'タグを統合できませんでした'); }
   }
 
   async function onDeleteSelected() {
@@ -1577,6 +1817,11 @@
     if (!rows.length) return;
     if (!await confirmAsync(rows.length + '件のタグ/グループを削除しますか？')) return;
     if (!isMutationCurrent(context)) return;
+    const beforeTags = _state.tags.map(item => structuredClone(item));
+    const beforeGroups = _state.groups.map(item => structuredClone(item));
+    const reservation = context.api.restoreCatalogSnapshot
+      ? context.api.reserveTagHistory?.(`${rows.length}件のタグ/グループを削除`)
+      : null;
     let failed = 0;
     const failedKeys = [];
     for (const row of rows.filter(item => item.kind === 'tag')) {
@@ -1587,9 +1832,19 @@
       try { await context.api.deleteGroup(row.id, context.sourceFolder); }
       catch (_) { failed += 1; failedKeys.push(rowKey(row.kind, row.id)); }
     }
-    if (!isMutationCurrent(context)) return;
+    if (!isMutationCurrent(context)) { reservation?.cancel?.(); return; }
     _state.selectedKeys = failedKeys;
     await refresh(false);
+    if (failed < rows.length && reservation) {
+      const afterTags = _state.tags.map(item => structuredClone(item));
+      const afterGroups = _state.groups.map(item => structuredClone(item));
+      reservation.fill(
+        async () => { await context.api.restoreCatalogSnapshot(beforeTags, beforeGroups, context.sourceFolder); await refresh(false); },
+        async () => { await context.api.restoreCatalogSnapshot(afterTags, afterGroups, context.sourceFolder); await refresh(false); },
+      );
+    } else {
+      reservation?.cancel?.();
+    }
     if (typeof showStatus === 'function') showStatus(rows.length - failed + '件を削除しました' + (failed ? '（' + failed + '件失敗）' : ''), failed > 0);
   }
 
@@ -1635,7 +1890,10 @@
     } else {
       base.push(
         ['pencil', '名前を変更', () => promptRenameTag(tag)],
+        ['palette', '色を変更', () => promptColorTag(tag)],
+        ['file-text', '説明を編集', () => promptDescriptionTag(tag)],
         ['languages', '別名を編集', () => promptAliasesTag(tag)],
+        ['git-merge', '他のタグへ統合', () => promptMergeTag(tag)],
         ['sparkles', tag.auto_assign ? '自動付与の許可を外す' : '自動付与を許可', () => toggleAutoAssignTag(tag)],
         ['trash-2', '削除', () => onDeleteTag(tag), true],
       );
@@ -1740,7 +1998,53 @@
     }
   }
 
+  function _scheduleFrame(callback) {
+    if (typeof requestAnimationFrame === 'function') return { raf: true, id: requestAnimationFrame(callback) };
+    return { raf: false, id: setTimeout(callback, 0) };
+  }
+
+  function _cancelFrame(handle) {
+    if (!handle) return;
+    if (handle.raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle.id);
+    else clearTimeout(handle.id);
+  }
+
+  function _syncVisibleCatalogDom() {
+    if (!isTagPanelActivelyVisible()) {
+      _deferredSourceRefresh = true;
+      return;
+    }
+    const activePanelTab = window.MeldexTagPanelTabs?.activeTab?.() || 'tag-tree';
+    if (
+      activePanelTab === 'tag-tree'
+      && !_state.error
+      && !_state.syncWarning
+      && _container?.querySelector?.('.gb-tag-management-body [data-tag-tree-dynamic]')
+    ) {
+      window.MeldexTagPanelTabs?.setTreeContext?.({
+        target: currentAutoTagTarget(),
+        sourceFolder: _state.sourceFolder,
+        tags: _state.tags,
+        mutationBlocked: _state.mutationBlocked,
+        warning: _state.syncWarning,
+      });
+      refreshTreeContent();
+      return;
+    }
+    render();
+  }
+
+  function _scheduleCatalogDomSync() {
+    if (_catalogDomSyncFrame) return;
+    _catalogDomSyncFrame = _scheduleFrame(() => {
+      _catalogDomSyncFrame = 0;
+      _syncVisibleCatalogDom();
+    });
+  }
+
   async function refresh(showLoading) {
+    _cancelFrame(_catalogDomSyncFrame);
+    _catalogDomSyncFrame = 0;
     if (showLoading !== false) {
       _state.loading = true;
       render();
@@ -1757,7 +2061,11 @@
       _state.tags = detail.result.tags;
       _state.groups = detail.result.groups;
       pruneSelection();
-      render();
+      if (!isTagPanelActivelyVisible()) {
+        _deferredSourceRefresh = true;
+        return;
+      }
+      _scheduleCatalogDomSync();
       return;
     }
     clearTimeout(_catalogRefreshTimer);
@@ -1773,10 +2081,18 @@
       _deferredTargetSync = true;
       return;
     }
-    window.MeldexTagGroupSummary?.ensure?.(() => {
-      if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
+    if (_summarySyncFrame) return;
+    _summarySyncFrame = _scheduleFrame(() => {
+      _summarySyncFrame = 0;
+      if (!isTagPanelActivelyVisible()) {
+        _deferredTargetSync = true;
+        return;
+      }
+      window.MeldexTagGroupSummary?.ensure?.(() => {
+        if (isTagPanelActivelyVisible()) refreshGroupSummaryCounts();
+      });
+      refreshGroupSummaryCounts();
     });
-    refreshGroupSummaryCounts();
   }
 
   function renderTagManagementTab(container, options) {

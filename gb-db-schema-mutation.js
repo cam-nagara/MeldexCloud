@@ -33,12 +33,35 @@
     });
   }
 
+  const latestRevisions = new Map();
+  const latestPropertyIds = new Map();
+
   function metadataForContext(ctx, dbPath) {
-    if (ctx?.dbMetadata && normalize(ctx.dbPath) === normalize(dbPath)) return ctx.dbMetadata;
-    if (typeof state !== 'undefined' && normalize(state.currentDbPath) === normalize(dbPath)) {
-      return state.dbMetadata || null;
+    const target = normalize(dbPath);
+    const ctxMeta = (ctx?.dbMetadata && normalize(ctx.dbPath) === target) ? ctx.dbMetadata : null;
+    const stateMeta = (typeof state !== 'undefined' && normalize(state.currentDbPath) === target)
+      ? (state.dbMetadata || null)
+      : null;
+    const paneMetas = (typeof _dbPaneContextsForPath === 'function' ? (_dbPaneContextsForPath(dbPath) || []) : [])
+      .map(c => c?.dbMetadata)
+      .filter(Boolean);
+    const candidates = [...new Set([ctxMeta, stateMeta, ...paneMetas].filter(Boolean))];
+    const maxRev = Math.max(
+      latestRevisions.get(target) || 0,
+      ...candidates.map(m => Number(m?.schema_revision) || 0),
+    );
+    const chosen = ctxMeta || stateMeta || paneMetas[0] || null;
+    if (maxRev > 0) {
+      latestRevisions.set(target, maxRev);
+      const latestIds = latestPropertyIds.get(target);
+      candidates.forEach(m => {
+        if ((Number(m.schema_revision) || 0) < maxRev) {
+          m.schema_revision = maxRev;
+          if (latestIds) m.property_ids = clone(latestIds);
+        }
+      });
     }
-    return null;
+    return chosen;
   }
 
   function ensurePropertyIds(dbPath, metadata, propertyTypes) {
@@ -74,10 +97,14 @@
     return { metadata: target, propertyTypes: types, propertyIds: ids };
   }
 
-  function contextTargets(dbPath) {
+  function contextTargets(dbPath, explicitCtx = null) {
     const result = [];
+    const target = normalize(dbPath);
+    if (explicitCtx && !result.includes(explicitCtx) && normalize(explicitCtx.dbPath) === target) {
+      result.push(explicitCtx);
+    }
     const add = value => {
-      if (value && !result.includes(value) && normalize(value.dbPath) === normalize(dbPath)) result.push(value);
+      if (value && !result.includes(value) && normalize(value.dbPath) === target) result.push(value);
     };
     if (typeof _dbPaneContextsForPath === 'function') {
       _dbPaneContextsForPath(dbPath).forEach(add);
@@ -100,10 +127,13 @@
     return localGenerations.get(normalize(dbPath)) || 0;
   }
 
-  function applyMetadataResult(dbPath, result, payload, generation) {
+  function applyMetadataResult(dbPath, result, payload, generation, explicitCtx = null) {
+    const targetKey = normalize(dbPath);
     const revision = Number(result?.schema_revision);
+    if (Number.isInteger(revision)) latestRevisions.set(targetKey, Math.max(latestRevisions.get(targetKey) || 0, revision));
+    if (result?.property_ids) latestPropertyIds.set(targetKey, clone(result.property_ids));
     const stale = Number.isInteger(generation) && generation !== localSchemaGeneration(dbPath);
-    contextTargets(dbPath).forEach(ctx => {
+    contextTargets(dbPath, explicitCtx).forEach(ctx => {
       if (!ctx.dbMetadata) ctx.dbMetadata = {};
       if (!stale) Object.assign(ctx.dbMetadata, clone(payload || {}));
       if (result?.property_ids) ctx.dbMetadata.property_ids = clone(result.property_ids);
@@ -197,7 +227,7 @@
           return ('property_ids' in receipt) ? receipt : { ...receipt, property_ids: { ...(current.property_ids || {}) } };
         }, requestOptions
       );
-      return applyMetadataResult(dbPath, result || {}, payload, generation);
+      return applyMetadataResult(dbPath, result || {}, payload, generation, ctx);
     });
   }
 
@@ -424,7 +454,7 @@
         },
       };
       delete payload.property_ids[options.oldName];
-      applyMetadataResult(dbPath, result || {}, payload);
+      applyMetadataResult(dbPath, result || {}, payload, undefined, ctx);
       return result;
     });
   }

@@ -874,6 +874,9 @@
     _syncAll();
     // 閉じている間に保留された「対象」欄の更新を、開いた時に流す。
     if (typeof _syncLegacyRightPanelTargetHeaders === 'function') _syncLegacyRightPanelTargetHeaders();
+    window.MeldexTagManagement?.flushDeferredTargetSync?.();
+    window._flushDeferredFileInfoPanel?.();
+    document.dispatchEvent(new CustomEvent('meldex:right-rail-revealed'));
   }
 
   // keepContents: the user only dismissed the drawer, so leave its contents in place until it has slid out.

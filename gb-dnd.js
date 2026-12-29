@@ -970,12 +970,12 @@ const MeldexDnD = (() => {
     return url.toString();
   }
 
-  function _nonceFromTransfer(dataTransfer) {
+  function _nonceFromTransfer(dataTransfer, advertisedTypes = null) {
     let raw = '';
     try { raw = String(dataTransfer?.getData?.('text/uri-list') || ''); } catch { return ''; }
     try {
-      const custom = dataTransfer?.getData?.('application/x-meldex-dnd-nonce');
-      if (_validNonce(custom)) return custom;
+      const hasCustom = (advertisedTypes || Array.from(dataTransfer?.types || [])).includes('application/x-meldex-dnd-nonce');
+      if (hasCustom) { const custom = dataTransfer?.getData?.('application/x-meldex-dnd-nonce'); if (_validNonce(custom)) return custom; }
     } catch { /* URIリストのコメントからも復元できる */ }
     for (const line of raw.split(/\r?\n/)) {
       const value = line.trim().replace(/^#meldex-offer /, '');
@@ -1097,14 +1097,14 @@ const MeldexDnD = (() => {
     const transfer = eventOrTransfer?.dataTransfer || eventOrTransfer;
     const mime = KIND_MIME[kind];
     if (!transfer || !mime) return false;
+    let types = null;
     try {
       const advertised = _transferTypes(eventOrTransfer);
-      const types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
+      types = typeof advertised.includes === 'function' ? advertised : Array.from(advertised);
       if (types.includes(mime)) return true;
-      if (eventOrTransfer?.isTrusted === true && eventOrTransfer.type === 'dragover'
-          && !types.includes('text/uri-list')) return false;
+      if (eventOrTransfer?.isTrusted === true && eventOrTransfer.type === 'dragover' && !types.includes('text/uri-list') && !types.includes('application/x-meldex-dnd-nonce')) return false;
     } catch {}
-    const nonce = _nonceFromTransfer(transfer);
+    const nonce = _nonceFromTransfer(transfer, types);
     if (!nonce || consumedOffers.has(nonce)) return false;
     _purgeExpired();
     const knownOffer = receivedOffers.get(nonce) || sourceOffers.get(nonce);
@@ -1211,7 +1211,7 @@ const MeldexDnD = (() => {
     const mime = KIND_MIME[kind];
     if (!transfer || !mime) return null;
     const types = Array.from(transfer.types || []);
-    const nonce = _nonceFromTransfer(transfer);
+    const nonce = _nonceFromTransfer(transfer, types);
     // Chromium が native custom MIME を渡した場合は、bridge offer より必ず優先する。
     if (types.includes(mime)) {
       const payload = _parsePayload(transfer.getData(mime), kind);

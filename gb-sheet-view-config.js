@@ -720,15 +720,30 @@ function pushDbViewConfigHistory(dbPath, label, beforeSnapshot, afterSnapshot, d
   const refresh = typeof onRestore === 'function'
     ? onRestore
     : () => _refreshDbViewConfigAfterHistory(dbPath);
-  const restoreViewConfigSnapshot = (snapshot) => {
+  const restoreViewConfigSnapshot = async (snapshot) => {
+    const prior = typeof captureLocalStorageSettings === 'function'
+      ? captureLocalStorageSettings(snapshot?.keys || Object.keys(snapshot?.storage || {}))
+      : null;
     const restored = restoreLocalStorageSettings(snapshot);
     if (!restored) return false;
+    if (typeof _clearDbViewConfigReadMemo === 'function') _clearDbViewConfigReadMemo();
     const finish = () => refresh(snapshot.keys || [], snapshot);
     if (typeof _persistDbViewConfigToBackend === 'function') {
-      return _persistDbViewConfigToBackend(dbPath, getDbViewConfig(dbPath), { immediate: true })
-        .finally(finish);
+      let saved = false;
+      try {
+        saved = await _persistDbViewConfigToBackend(dbPath, getDbViewConfig(dbPath), { immediate: true });
+      } catch {
+        saved = false;
+      }
+      if (saved === false) {
+        if (prior) restoreLocalStorageSettings(prior);
+        if (typeof _clearDbViewConfigReadMemo === 'function') _clearDbViewConfigReadMemo();
+        await finish();
+        return false;
+      }
     }
-    return finish();
+    await finish();
+    return true;
   };
   historyPush(
     label || 'シート表示設定',

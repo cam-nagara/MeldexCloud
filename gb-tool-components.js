@@ -292,8 +292,11 @@ class ContextRailComponent extends ToolComponent {
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'gb-context-target-body';
     this.el.append(this.targetHeaderEl, this.bodyEl);
+    this._deferredWhileHidden = false;
     this._onTargetChanged = () => this.renderTarget();
+    this._onRightRailRevealed = () => { if (this._deferredWhileHidden) this.renderTarget(); };
     document.addEventListener('meldex:option-target-changed', this._onTargetChanged);
+    document.addEventListener('meldex:right-rail-revealed', this._onRightRailRevealed);
     return this.el;
   }
 
@@ -308,7 +311,9 @@ class ContextRailComponent extends ToolComponent {
 
   destroy() {
     document.removeEventListener('meldex:option-target-changed', this._onTargetChanged);
+    document.removeEventListener('meldex:right-rail-revealed', this._onRightRailRevealed);
     this._onTargetChanged = null;
+    this._onRightRailRevealed = null;
     super.destroy();
   }
 
@@ -345,6 +350,15 @@ class InformationComponent extends ContextRailComponent {
 
   async renderTarget() {
     if (!this.el) return;
+    if (this.el.isConnected && (
+      this._active === false
+      || !this.el.getClientRects().length
+      || this.el.closest('#mn-right-drawer:not(.open)')
+    )) {
+      this._deferredWhileHidden = true;
+      return;
+    }
+    this._deferredWhileHidden = false;
     const ctx = _railContextSnapshot();
     if (window.MeldexEmbeddedMetadata?.hasPendingMemos?.()) {
       if (await window.MeldexEmbeddedMetadata.flushPendingMemos() === false) return false;
@@ -383,7 +397,11 @@ class BacklinksComponent extends ContextRailComponent {
   renderTarget() {
     // 折り畳んだドックはDOMに残り、対象変更イベントだけは届く。
     if (!this._active || !this.el?.isConnected || !this.el.getClientRects().length
-        || this.el.closest('#mn-right-drawer:not(.open)')) return;
+        || this.el.closest('#mn-right-drawer:not(.open)')) {
+      this._deferredWhileHidden = true;
+      return;
+    }
+    this._deferredWhileHidden = false;
     const ctx = _railContextSnapshot();
     this._renderTargetHeader(ctx);
     if (ctx.targets[0]?.kind === 'folder') return this._empty('フォルダそのものはバックリンクの対象外です');

@@ -1598,6 +1598,31 @@ document.addEventListener('pointercancel', (e) => {
 let _fileInfoRenderRevision = 0;
 let _fileInfoCurrentPath = '';
 let _fileInfoCurrentPromise = null;
+let _pendingFileInfoRequest = null;
+
+function _isDetailPanelActivelyVisible() {
+  const detailEl = document.getElementById('rp-detail');
+  if (!detailEl || !detailEl.isConnected) return false;
+  if (detailEl.closest?.('#mn-right-drawer:not(.open)')) return false;
+  const rightPanel = document.getElementById('right-panel');
+  if (rightPanel && rightPanel.contains(detailEl)) {
+    if (!rightPanel.classList.contains('open')) return false;
+    if (detailEl.classList && !detailEl.classList.contains('active')) return false;
+    if (detailEl.style?.display === 'none') return false;
+  }
+  return typeof detailEl.getClientRects !== 'function' || detailEl.getClientRects().length > 0;
+}
+
+function _flushDeferredFileInfoPanel() {
+  if (!_pendingFileInfoRequest || !_isDetailPanelActivelyVisible()) return Promise.resolve();
+  const pending = _pendingFileInfoRequest;
+  _pendingFileInfoRequest = null;
+  return _showFileInfoInDetailPanel(pending.filePath, pending.preloadedMeta, {
+    ...(pending.options || {}),
+    updateTargetContext: false,
+  });
+}
+window._flushDeferredFileInfoPanel = _flushDeferredFileInfoPanel;
 
 function _showFileInfoInDetailPanel(filePath, preloadedMeta, options) {
   const normalizedPath = String(filePath || '').trim();
@@ -1631,6 +1656,11 @@ function _showFileInfoInDetailPanel(filePath, preloadedMeta, options) {
     window.GBOptionTargetContext?.set({ path: normalizedPath, kind: options?.kind || 'file' }, 'file-info-panel');
   }
   if (options?.contextOnly === true) return Promise.resolve();
+  if (options?.forceRender !== true && !_isDetailPanelActivelyVisible()) {
+    _pendingFileInfoRequest = { filePath: normalizedPath, preloadedMeta, options };
+    return Promise.resolve();
+  }
+  _pendingFileInfoRequest = null;
   const detailRoot = document.getElementById('rp-detail') || document;
   if (renderKey === _fileInfoCurrentPath) {
     if (_fileInfoCurrentPromise) return _fileInfoCurrentPromise;

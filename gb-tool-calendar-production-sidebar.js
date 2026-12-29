@@ -13,6 +13,16 @@
         if (typeof showStatus === 'function') showStatus('このチャットのホーム内の保存先を確認できません', true);
         return false;
       }
+      const targetSessionId = historyPath.split('/').pop().slice(0, -9);
+      const rightPanel = typeof document !== 'undefined' ? document.getElementById('right-panel') : null;
+      const chatPane = typeof document !== 'undefined' ? document.getElementById('rp-chat') : null;
+      const chatMessages = typeof document !== 'undefined' ? document.getElementById('chat-messages') : null;
+      if (typeof _chatState !== 'undefined' && _chatState?.mode === 'llm' && _chatState?.sessionId === targetSessionId
+          && !(typeof _chatStreaming !== 'undefined' && _chatStreaming)
+          && rightPanel?.classList?.contains('open') && chatPane?.classList?.contains('active')
+          && chatMessages?.isConnected) {
+        return true;
+      }
       return window.openSavedChat(historyPath);
     }
     if (isChat && /^_chat\/llm\//.test(path.replace(/\\/g, '/'))) {

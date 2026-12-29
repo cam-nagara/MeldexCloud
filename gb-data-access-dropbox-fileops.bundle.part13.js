@@ -1,3 +1,650 @@
+            }
+            alias?.rememberBatchInMemory?.(provider, committed.map(m => ({
+              oldPath: m.sourcePath,
+              newPath: m.effectiveDestPath,
+              providerId: m.providerId,
+              isFolder: m.kind === 'directory',
+            })));
+            const needsProviderFolderLinks = typeof _rewriteStoredPathsBatchForProvider === 'function'
+              && folderLinksTouchMovedPaths(committedMappings);
+            if (typeof _rewriteStoredPaths === 'function') {
+              for (const mapping of committedMappings) {
+                _rewriteStoredPaths(mapping.oldPath, mapping.newPath, mapping.isFolder);
+              }
+            }
+            const csvOrFolderMoves = [];
+            for (let idx = 0; idx < committed.length; idx += 1) {
+              const m = committed[idx];
+              const mapping = committedMappings[idx];
+              const warnings = [];
+              await runPathHooksTogether({
+                action: 'move', ...mapping, operationId: m.operationId,
+                ...(m.providerId ? { providerId: m.providerId } : {}),
+                deferAssetTracking: true,
+              }, warnings);
+              const isCsvFile = !mapping.isFolder && FAST_CSV_RE.test(m.sourcePath);
+              const itemNeedsTail = mapping.isFolder || isCsvFile || needsProviderFolderLinks;
+              const value = {
+                ok: true,
+                new_path: m.effectiveDestPath,
+                new_name: movedEntryName(m.effectiveDestPath, m.kind),
+                file_id: _fnvFileId(m.effectiveDestPath),
+                ...(m.providerId ? { provider_id: m.providerId } : {}),
+                operation_id: m.operationId,
+                ...(itemNeedsTail ? { aftercare_pending: ['background'] } : {}),
+                relocate: zeroRelocate(),
+                ..._resultWarnings(warnings),
+              };
+              if (mapping.isFolder || isCsvFile) {
+                csvOrFolderMoves.push(mapping);
+              }
+              results[m.itemIndex] = { ok: true, path: m.rawPath, value };
+            }
+            if (csvOrFolderMoves.length || needsProviderFolderLinks) {
+              enqueueFastBackgroundTail(async () => {
+                const tailWarnings = [];
+                if (csvOrFolderMoves.length) {
+                  await Promise.all(csvOrFolderMoves.map(mapping =>
+                    _runPostMutationStep(tailWarnings, 'csv-sidecars', () =>
+                      _relocateCsvSidecars(provider, mapping.oldPath, mapping.newPath, mapping.isFolder, false))));
+                }
+                if (needsProviderFolderLinks) {
+                  await _runPostMutationStep(tailWarnings, 'stored-paths', () =>
+                    _rewriteStoredPathsBatchForProvider(provider, committedMappings));
+                }
+              });
+            }
+          }
+          const failed = results.filter(row => !row?.ok);
+          return { ok: !failed.length, results, failed };
+        });
+      }
+      const assetRecovery = window.MeldexDropboxAssetRecovery;
+      const assetMoves = pathname === '/outliner/move-batch' && typeof assetRecovery?.handleMutations === 'function' ? [] : null;
+      const moveJournal = window.MeldexCloudCopyOperationJournal;
+      const moveLockScope = await moveJournal?.scope?.(provider, 'cloud-file-move') || '';
+      const alias = window.MeldexCloudPathAlias;
+      const referenceWorker = window.MeldexCloudMoveAftercare;
+      const supportsDeferredReferences = typeof provider.resolveFileIdentity === 'function'
+        && typeof provider.uploadBytesConditional === 'function' && referenceWorker?.enqueue;
+      const supportsDeferredAlias = supportsDeferredReferences && typeof alias?.recordBatch === 'function'
+        && typeof alias?.resolveTarget === 'function' && typeof alias?.scopeForMove === 'function';
+      const supportsDeferredBatch = supportsDeferredAlias && moveJournal?.updateIntentsBatch
+        && moveJournal?.listMoveReferenceBatch && moveJournal?.completeBatch;
+      const requestedOperationId = String(body?.operation_id || '').trim();
+      if (requestedOperationId && !/^[a-f0-9]{32}$/.test(requestedOperationId)) {
+        throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
+      }
+      const newMoveOperationId = () => {
+        if (requestedOperationId && pathname === '/outliner/move') return requestedOperationId;
+        if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID().replaceAll('-', '');
+        return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, '0').slice(0, 32);
+      };
+      const assertMoveReplay = (record, sourcePath) => {
+        const previousPath = _normalizeFolderPath(record.intent?.source || '');
+        const previousDestination = _normalizeFolderPath(record.intent?.destination || '');
+        if (previousPath !== sourcePath || !previousDestination || _dirname(previousDestination) !== destFolder
+            || (rejectConflict && _basename(previousDestination) !== _basename(sourcePath))) {
+          throw Object.assign(new Error('同じ操作IDを異なる移動元や移動先に使用できません'), {
+            status: 409, meldexCode: 'operation_id_conflict',
+          });
+        }
+      };
+      const flushAssetMoves = async () => {
+        if (!assetMoves?.length) return;
+        const batch = assetMoves.splice(0);
+        const warnings = [];
+        await _runPostMutationStep(warnings, 'path-mutation-hooks',
+          () => assetRecovery.handleMutations(batch.map(row => row.event), provider));
+        if (warnings.length) {
+          for (const { value } of batch) value.warnings = [...(value.warnings || []), ...warnings];
+        }
+      };
+      const listedDestination = await _resolveEntryHandle(provider, destFolder);
+      const destEntry = listedDestination || await statMovePath(provider, destFolder);
+      if (!destEntry || destEntry.kind !== 'directory') {
+        throw Object.assign(new Error(`移動先フォルダが見つかりません: ${destFolder}`), { status: 404 });
+      }
+      const sourceChanged = '選択した項目が同じ場所の別の項目に置き換わりました。一覧を読み直してください';
+      const requireExpectedSource = (expected, current) => {
+        if (expected && expected !== current) {
+          throw Object.assign(new Error(sourceChanged), { status: 409, meldexCode: 'move_expected_provider_mismatch' });
+        }
+      };
+      // After Dropbox confirms a journaled physical move, the response (the
+      // screen and its Undo) does not wait for the related path updates. They
+      // continue while this scope's move lock is held, so the next move (an
+      // Undo or Redo) and the recovery worker start only after they finish.
+      // The journal record written before the physical move lets the worker
+      // finish them after a reload. Without Web Locks the order cannot be
+      // guaranteed and the response keeps waiting as before.
+      const earlyResponse = !!globalThis.navigator?.locks?.request && typeof referenceWorker?.enqueue === 'function'
+        && typeof moveJournal?.prepare === 'function';
+      const moveLockName = 'meldex:cloud-file-move:' + (moveLockScope || destFolder);
+      const moveRefLockName = 'meldex:cloud-move-reference:' + (moveLockScope || destFolder);
+      const runWithTail = work => new Promise((resolve, reject) => {
+        const tails = [];
+        tails.referenceTails = [];
+        let answered = false;
+        const body = async () => {
+          try { resolve(await work(tails)); }
+          catch (error) { reject(error); }
+          finally { answered = true; }
+          for (const tail of tails.splice(0)) {
+            try { await tail(); }
+            catch (error) {
+              console.warn('[cloud-move] 移動後の関連データの更新を後で再試行します。', error);
+              try { referenceWorker.enqueue(); } catch (_) { /* the worker also starts on reload */ }
+            }
+          }
+        };
+        const runRefTails = async () => {
+          const refJobs = tails.referenceTails.splice(0);
+          if (!refJobs.length) return;
+          const execRefs = async () => {
+            for (const refJob of refJobs) {
+              try { await refJob(); }
+              catch (error) {
+                console.warn('[cloud-move] 移動後の参照更新を後で再試行します。', error);
+                try { referenceWorker.enqueue(); } catch (_) {}
+              }
+            }
+          };
+          await globalThis.navigator.locks.request(moveRefLockName, { mode: 'exclusive' }, execRefs);
+        };
+        const running = globalThis.navigator.locks.request(moveLockName, { mode: 'exclusive' }, body)
+          .then(runRefTails);
+        const tracked = window.__MeldexCloudMoveTails || (window.__MeldexCloudMoveTails = new Set());
+        tracked.add(running);
+        running.catch(error => { if (!answered) reject(error); }).finally(() => tracked.delete(running));
+      });
+      const finishedTail = (value, warnings) => {
+        if (value?.relocate?.rewritten_count > 0 && typeof window.handleRelocateResponse === 'function') {
+          try { window.handleRelocateResponse(value); } catch (error) { console.warn('[cloud-move] 参照更新後の再読込に失敗しました', error); }
+        }
+        const remaining = [...(warnings || []), ...(value?.warnings || [])];
+        if (remaining.length) {
+          console.warn('[cloud-move] 移動後の関連データの更新が残っています。自動で再試行します。', remaining);
+          try { referenceWorker.enqueue(); } catch (_) { /* reload resumes it */ }
+        }
+      };
+      const moveOneUnlocked = async (path, mappings, versionMoves, operationIdOverride = '', batchJournalContext = null, expectedProviderIdOverride = '', tailSink = null) => {
+        signal?.throwIfAborted();
+        if (operationIdOverride && !/^[a-f0-9]{32}$/.test(String(operationIdOverride))) {
+          throw Object.assign(new Error('移動操作IDが不正です'), { status: 400 });
+        }
+        const sourcePath = _normalizeFolderPath(path || '');
+        const expectedProviderId = String(expectedProviderIdOverride || '').trim();
+        _rejectProductionStructureMutation(sourcePath, '移動');
+        if (window.MeldexProductionSchemaMigration?.isManagedEntryPath?.(sourcePath)) {
+          throw new Error('制作管理の管理リストトピックの配置は変更できません');
+        }
+        let recoveredIntent = null;
+        let completedRetry = null;
+        const retryOperationId = String(operationIdOverride || requestedOperationId || '');
+        if (retryOperationId && batchJournalContext) {
+          const prepared = batchJournalContext.prepared.get(retryOperationId);
+          const completed = batchJournalContext.completed.get(retryOperationId);
+          recoveredIntent = prepared?.intent || null;
+          completedRetry = completed || null;
+        } else if (retryOperationId && moveJournal?.find) {
+          const previous = await moveJournal.find(provider, retryOperationId, 'cloud-file-move');
+          if (previous) {
+            assertMoveReplay(previous, sourcePath);
+            if (previous.state === 'completed') completedRetry = previous.result;
+            else if (previous.state === 'prepared' || previous.state === 'awaiting_proof') recoveredIntent = previous.intent;
+            else throw Object.assign(new Error('この移動操作は終了しています'), { status: 409 });
+          }
+        }
+        if (completedRetry) {
+          requireExpectedSource(expectedProviderId, String(completedRetry.provider_id || ''));
+          return completedRetry;
+        }
+        // A batch stats every new item once during its preflight; reuse that
+        // fresh stat instead of reading the same metadata twice more.
+        const preflightStat = batchJournalContext?.freshStats?.has(retryOperationId)
+          ? batchJournalContext.freshStats.get(retryOperationId) : undefined;
+        let source = preflightStat !== undefined ? preflightStat
+          : recoveredIntent && typeof provider.statPathFresh === 'function'
+            ? await statMovePath(provider, sourcePath)
+            : await _resolveEntryHandle(provider, sourcePath) || await statMovePath(provider, sourcePath);
+        const sourceMissing = !source;
+        if (sourceMissing && recoveredIntent?.source === sourcePath && recoveredIntent?.destination) {
+          source = { kind: recoveredIntent.kind === 'directory' ? 'directory' : 'file', path: sourcePath };
+        }
+        if (!source) throw new Error('見つかりません');
+        if (source.kind === 'directory' && (destFolder === sourcePath || destFolder.startsWith(sourcePath + '/'))) throw new Error('フォルダ自身の中には移動できません');
+        if (!batchJournalContext?.batchReceipts?.get(retryOperationId)?.ok) {
+          await _rejectNonEntryIntoSheet(provider, destFolder, sourcePath, source.kind === 'directory');
+        }
+        if (destFolder === _dirname(sourcePath)) {
+          if (expectedProviderId) {
+            const unchangedFresh = await statMovePath(provider, sourcePath);
+            requireExpectedSource(expectedProviderId, String(unchangedFresh?.meta?.id || unchangedFresh?.meta?.provider_id || ''));
+          }
+          return {
+            ok: true,
+            unchanged: true,
+            new_path: sourcePath,
+            new_name: source.kind === 'file' ? _splitNameAndExt(_basename(sourcePath)).stem : _basename(sourcePath),
+            file_id: _fnvFileId(sourcePath),
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          };
+        }
+        if (source.kind === 'directory') await flushAssetMoves();
+        const entryName = _basename(sourcePath);
+        // Dropbox's move_v2 with autorename:false performs the conflict check
+        // at commit. A separate existence probe cannot eliminate a race.
+        let physicalAlreadyApplied = false;
+        const batchEntry = batchJournalContext?.entries?.find(entry => entry.operationId === retryOperationId);
+        const destPath = batchEntry?.payload?.destination
+          || (recoveredIntent?.source === sourcePath && recoveredIntent?.destination
+          ? _normalizeFolderPath(recoveredIntent.destination)
+          : (rejectConflict ? _joinPath(destFolder, entryName)
+            : (await _moveConflictName(provider, destFolder, entryName, source.kind === 'file')).path));
+        if (recoveredIntent?.source === sourcePath && recoveredIntent?.destination && sourceMissing) {
+          const destinationNow = await statMovePath(provider, destPath);
+          const destinationId = String(destinationNow?.meta?.id || destinationNow?.meta?.provider_id || '');
+          if (!destinationNow || destinationNow.kind !== source.kind || destinationId !== String(recoveredIntent.provider_id || '')) {
+            throw Object.assign(new Error('再送された移動のprovider identityを確認できません'), { status: 409, meldexCode: 'move_identity_unproven' });
+          }
+          physicalAlreadyApplied = true;
+        }
+        if (recoveredIntent?.reference_rewrite_pending === true) {
+          requireExpectedSource(expectedProviderId, recoveredIntent.provider_id);
+          if (!physicalAlreadyApplied) {
+            throw Object.assign(new Error('再送した移動の後にファイルが別の場所へ変更されました'), {
+              status: 409, meldexCode: 'move_reference_location_changed',
+            });
+          }
+          window.MeldexCloudMoveAftercare?.enqueue?.();
+          return { ok: true, new_path: destPath, new_name: movedEntryName(destPath, source.kind),
+            file_id: _fnvFileId(destPath), provider_id: recoveredIntent.provider_id,
+            operation_id: retryOperationId, aftercare_pending: pendingMoveFollowUp(recoveredIntent) };
+        }
+        signal?.throwIfAborted();
+        const operationId = operationIdOverride || newMoveOperationId();
+        // Pre-move and post-move journal writes share one CAS base, so the
+        // durable marker after the physical move is a single conditional write.
+        const journalWriteSession = {};
+        // The journal read and the alias scope are independent of the source
+        // stat; start them together instead of one round trip after another.
+        const journalPrefetch = !batchJournalContext && !recoveredIntent && typeof moveJournal?.prefetch === 'function'
+          ? Promise.resolve().then(() => moveJournal.prefetch(provider, 'cloud-file-move', journalWriteSession)).catch(() => null)
+          : null;
+        const aliasScopeRead = !mappings && canDeferMoveReferences(sourcePath, source.kind) && !recoveredIntent
+          && window.MeldexCloudPathAlias?.scopeForMove
+          ? Promise.resolve().then(() => window.MeldexCloudPathAlias.scopeForMove(provider, sourcePath, destPath)).catch(() => '')
+          : null;
+        const sourceFresh = physicalAlreadyApplied ? null
+          : preflightStat !== undefined ? preflightStat : await statMovePath(provider, sourcePath);
+        const sourceProviderId = String(sourceFresh?.meta?.id || sourceFresh?.meta?.provider_id || recoveredIntent?.provider_id || '');
+        const sourceProviderRev = String(sourceFresh?.meta?.rev || sourceFresh?.meta?.revision || recoveredIntent?.provider_rev || '');
+        const preparedSource = batchEntry?.payload || recoveredIntent;
+        requireExpectedSource(expectedProviderId, sourceProviderId);
+        if (!physicalAlreadyApplied && sourceFresh && sourceFresh.kind !== source.kind) {
+          throw Object.assign(new Error(sourceChanged), { status: 409, meldexCode: 'move_expected_provider_mismatch' });
+        }
+        if (preparedSource && !physicalAlreadyApplied
+            && (!sourceFresh || sourceFresh.kind !== preparedSource.kind
+              || sourceProviderId !== preparedSource.provider_id || sourceProviderRev !== preparedSource.provider_rev)) {
+          throw Object.assign(new Error('移動を準備した後に移動元の実体または版が変わりました'), {
+            status: 409, meldexCode: 'move_identity_unproven',
+          });
+        }
+        const canRecordMove = !!moveJournal?.prepare && !!sourceProviderId;
+        const journalPayload = { path: sourcePath, destination: destPath, kind: source.kind,
+          provider_id: sourceProviderId, provider_rev: sourceProviderRev, aftercare_completed: [] };
+        let journalRecord = null;
+        if (canRecordMove) {
+          const preparedBatchRecord = batchJournalContext?.prepared?.get(operationId);
+          const aliasScope = aliasScopeRead ? await aliasScopeRead : '';
+          await journalPrefetch;
+          journalRecord = preparedBatchRecord || (recoveredIntent
+            ? await moveJournal.load(provider, operationId, 'cloud-file-move', journalPayload)
+            : await moveJournal.prepare(provider, operationId, 'cloud-file-move', journalPayload, {
+              source: sourcePath, destination: destPath, kind: source.kind, provider_id: sourceProviderId,
+              provider_rev: sourceProviderRev, aftercare_completed: [],
+              ...(aliasScope ? { alias_scope: aliasScope } : {}),
+            }, null, journalWriteSession));
+        }
+        // Known before the physical move: whether every non-protection path
+        // update for this item can wait for the durable recovery queue.
+        let deferAftercare = !mappings && source.kind === 'file' && !recoveredIntent && !!journalRecord?.intent?.alias_scope
+          && (/\.(?:md|txt)$/i.test(sourcePath) || (!!tailSink && DEFERRED_REFERENCE_FILE.test(sourcePath)))
+          && supportsDeferredAlias && typeof moveJournal?.updateIntent === 'function';
+        const answersEarly = !!tailSink && !!journalRecord;
+        // Older synchronous providers return no move receipt. Preserve the
+        // source proof before it disappears. Dropbox's fast route exits above.
+        let compatibilityProof = null;
+        if (!sourceFresh && !journalRecord && !physicalAlreadyApplied && source.kind === 'file'
+            && !provider.statPathFresh && provider.refreshMetadata && window.MeldexCloudAnnotationTargetResolver?.hasRecentAsset) {
+          const adapter = await _managementAdapterForProvider(provider, window.MeldexSystemStorage.SystemStorageKind.ANNOTATIONS, sourcePath);
+          if (_annotationTargetResolver().hasRecentAsset(adapter, sourcePath)) {
+            compatibilityProof = await _annotationTargetResolver().freshProviderIdentity(provider, sourcePath);
+          }
+        }
+        signal?.throwIfAborted();
+        let effectiveDestPath = destPath;
+        let receipt;
+        const markDefinitiveMoveFailure = async moveError => {
+          const code = Number(moveError?.status || moveError?.httpStatus);
+          if (!journalRecord || recoveredIntent || typeof moveJournal?.fail !== 'function') return;
+          if (!Number.isFinite(code) || code < 400 || code >= 500 || [408, 429, 499].includes(code)) return;
+          await moveJournal.fail(provider, operationId, 'cloud-file-move', journalPayload, moveError?.message || 'move-rejected').catch(() => {});
+        };
+        const preBatchReceipt = batchJournalContext?.batchReceipts?.get(operationId);
+        if (preBatchReceipt !== undefined) {
+          batchJournalContext.batchReceipts.delete(operationId);
+          if (!preBatchReceipt.ok) {
+            const batchErr = preBatchReceipt.error || Object.assign(new Error('一括移動に失敗しました'), { status: preBatchReceipt.status || 500 });
+            await markDefinitiveMoveFailure(batchErr);
+            throw batchErr;
+          }
+          if (preBatchReceipt.to_path && preBatchReceipt.to_path !== effectiveDestPath) {
+            effectiveDestPath = _normalizeFolderPath(preBatchReceipt.to_path);
+            journalPayload.destination = effectiveDestPath;
+            if (journalRecord?.intent) journalRecord.intent.destination = effectiveDestPath;
+          }
+          receipt = { metadata: preBatchReceipt.metadata || null };
+        } else if (physicalAlreadyApplied) {
+          receipt = { metadata: { id: String(recoveredIntent.provider_id || '') } };
+        } else {
+          try {
+            receipt = await _moveEntry(provider, sourcePath, destPath, {
+              returnReceipt: true, createParent: false,
+              preparedSource: sourceProviderId ? { id: sourceProviderId, rev: sourceProviderRev, path: sourcePath } : null,
+            });
+          } catch (moveError) {
+            // Dropbox may have committed before the transport failed. One
+            // read-back can safely adopt that result; all other failures are
+            // rethrown without speculative retries.
+            if (!canRecordMove || typeof provider.statPathFresh !== 'function') throw moveError;
+            const sourceAfterError = await statMovePath(provider, sourcePath);
+            const destinationAfterError = await statMovePath(provider, destPath);
+            const destinationIdAfterError = String(destinationAfterError?.meta?.id || destinationAfterError?.meta?.provider_id || '');
+            if (sourceAfterError || !destinationAfterError || destinationIdAfterError !== sourceProviderId) {
+              if (sourceAfterError && String(sourceAfterError?.meta?.id || sourceAfterError?.meta?.provider_id || '') === sourceProviderId) {
+                await markDefinitiveMoveFailure(moveError);
+              }
+              throw moveError;
+            }
+            physicalAlreadyApplied = true;
+            receipt = { metadata: { id: destinationIdAfterError } };
+          }
+        }
+        const providerId = String(receipt?.metadata?.id || '');
+        const identityMatches = !!sourceProviderId && !!providerId && providerId === sourceProviderId;
+        const mapping = { oldPath: sourcePath, newPath: effectiveDestPath, isFolder: source.kind === 'directory' };
+        const warnings = [];
+        if (journalRecord && !identityMatches) {
+          throw Object.assign(new Error('移動後のCloud provider identityを確認できません'), {
+            status: 409, meldexCode: 'move_identity_unproven',
+          });
+        }
+        const pathEvent = { action: 'move', ...mapping, operationId, ...(providerId ? { providerId } : {}) };
+        const finishMove = async () => {
+        if (deferAftercare && identityMatches) {
+          const intent = { ...journalRecord.intent, destination: effectiveDestPath, reference_rewrite_pending: true,
+            alias_publication_pending: true, aftercare_deferred: true };
+          // Edit/file lock records move with the file before the response.
+          // Tags, history, links, annotations and references are replayed by
+          // the recovery worker against the provider identity's location.
+          const [marker] = await Promise.allSettled([
+            moveJournal.updateIntent(provider, operationId, 'cloud-file-move', journalPayload, intent, journalWriteSession),
+            runPathHooksTogether({ ...pathEvent, deferAssetTracking: true }, warnings),
+          ]);
+          if (marker.status === 'fulfilled') {
+            try { referenceWorker.enqueue(); }
+            catch (error) { console.warn('[cloud-move] 起動時に移動の後処理を再開します。', error); }
+            return {
+              ok: true, new_path: effectiveDestPath, new_name: _splitNameAndExt(_basename(effectiveDestPath)).stem,
+              file_id: _fnvFileId(effectiveDestPath), provider_id: providerId, operation_id: operationId,
+              aftercare_pending: ['path-alias', 'references'],
+              relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+              ..._resultWarnings(warnings),
+            };
+          }
+          console.warn('[cloud-move] 後処理を予約できないため、移動の応答前に更新します。', marker.reason);
+          deferAftercare = false;
+        }
+        const canDeferReferences = !mappings && identityMatches && journalRecord?.intent?.alias_scope
+          && canDeferMoveReferences(sourcePath, source.kind) && supportsDeferredReferences && moveJournal?.updateIntent
+          && (source.kind !== 'directory' || await folderAllowsDeferredReferences(provider, effectiveDestPath));
+        // A folder alias is one ledger row and is published before success;
+        // the pre-move journal only resolves exact file paths.
+        const deferAliasPublication = canDeferReferences && source.kind === 'file' && typeof alias?.recordBatch === 'function'
+          && typeof alias?.resolveTarget === 'function';
+        const publishAlias = () => _runPostMutationStep(warnings, 'path-alias', async () => {
+          if (typeof alias?.record !== 'function') throw new Error('Cloud移動の旧パス互換台帳を利用できません');
+          await alias.record(provider, { ...mapping, providerId: providerId || sourceProviderId });
+        });
+        if (compatibilityProof) {
+          await _runPostMutationStep(warnings, 'annotations', () => _resumeBoundAnnotationMove(provider, {
+            ...mapping, providerId: compatibilityProof.id, providerRev: compatibilityProof.rev,
+          }));
+        }
+        // The pre-move journal already gives current clients an identity-bound
+        // old path. Materialize the separate compatibility record later.
+        if (!mappings && !deferAliasPublication) await publishAlias();
+        await _runPostMutationStep(warnings, 'csv-sidecars', () => (
+          _relocateCsvSidecars(provider, sourcePath, effectiveDestPath, source.kind === 'directory', false, { recovering: physicalAlreadyApplied && identityMatches })
+        ));
+        if (!mappings && window.MeldexRuntimeAdapter?.isBrowserMode?.()) {
+          await _runPostMutationStep(warnings, 'version-history', () => (
+            _relocateVersionHistory(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { providerId })
+          ));
+        }
+        if (!mappings || typeof _rewriteStoredPathsBatchForProvider !== 'function') {
+          await _runPostMutationStep(warnings, 'stored-paths', () => (
+            typeof _rewriteStoredPathsForProvider === 'function'
+              ? _rewriteStoredPathsForProvider(provider, sourcePath, effectiveDestPath, source.kind === 'directory')
+              : Promise.resolve(_rewriteStoredPaths(sourcePath, effectiveDestPath, source.kind === 'directory'))
+          ));
+        }
+        const deferAssetTracking = !!assetMoves && !mapping.isFolder && /^id:[A-Za-z0-9_-]+$/.test(providerId);
+        // A folder or an unverified move keeps its ordering against file moves
+        // whose tag updates are still waiting for the shared write.
+        if (!deferAssetTracking) await flushAssetMoves();
+        await _runPathMutationHooksSafe(deferAssetTracking ? { ...pathEvent, deferAssetTracking } : pathEvent, warnings);
+        let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
+        let pendingFollowUp = null;
+        if (canDeferReferences && !warnings.length) {
+          try {
+            const intent = {
+              ...journalRecord.intent, destination: effectiveDestPath, reference_rewrite_pending: true,
+              ...(deferAliasPublication ? { alias_publication_pending: true } : {}),
+            };
+            await moveJournal.updateIntent(provider, operationId, 'cloud-file-move', journalPayload, intent);
+            pendingFollowUp = pendingMoveFollowUp(intent);
+            referenceWorker.enqueue();
+          } catch (error) {
+            console.warn('[cloud-move] 参照更新の予約を保存できません。移動の応答前に更新します。', error);
+          }
+        }
+        if (deferAliasPublication && !pendingFollowUp) await publishAlias();
+        const deferReferenceToRefLock = !mappings && !pendingFollowUp && Array.isArray(tailSink?.referenceTails);
+        if (mappings) mappings.push(mapping);
+        else if (!pendingFollowUp && !deferReferenceToRefLock) {
+          await _runPostMutationStep(warnings, 'references', async () => {
+            relocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
+          });
+        }
+        const value = {
+          ok: true,
+          new_path: effectiveDestPath,
+          new_name: source.kind === 'file' ? _splitNameAndExt(_basename(effectiveDestPath)).stem : _basename(effectiveDestPath),
+          file_id: _fnvFileId(effectiveDestPath),
+          ...(providerId ? { provider_id: providerId } : {}),
+          ...(journalRecord ? { operation_id: operationId } : {}),
+          ...(pendingFollowUp ? { aftercare_pending: pendingFollowUp } : {}),
+          relocate,
+          ..._resultWarnings(warnings),
+        };
+        if (deferAssetTracking) assetMoves.push({ event: pathEvent, value });
+        if (deferReferenceToRefLock) {
+          tailSink.referenceTails.push(async () => {
+            const refWarnings = [];
+            await _runPostMutationStep(refWarnings, 'references', async () => {
+              const refRelocate = await _relocateReferences(provider, sourcePath, effectiveDestPath, source.kind === 'directory', { pathAliases: true });
+              value.relocate = refRelocate;
+            });
+            if (journalRecord && identityMatches && !warnings.length && !refWarnings.length && !value.relocate?.failed_count && moveJournal?.complete) {
+              await _runPostMutationStep(refWarnings, 'move-journal-complete', () => moveJournal.complete(
+                provider, operationId, 'cloud-file-move', journalPayload, value,
+              ));
+            }
+            if (refWarnings.length) Object.assign(value, _resultWarnings([...warnings, ...refWarnings]));
+            finishedTail(value, [...warnings, ...refWarnings]);
+          });
+        } else if (!mappings && !pendingFollowUp && journalRecord && identityMatches && !warnings.length && !relocate.failed_count && moveJournal?.complete) {
+          await _runPostMutationStep(warnings, 'move-journal-complete', () => moveJournal.complete(
+            provider, operationId, 'cloud-file-move', journalPayload, value,
+          ));
+          Object.assign(value, _resultWarnings(warnings));
+        }
+        versionMoves?.push({ mapping, warnings, value, journalRecord, operationId, journalPayload });
+        return value;
+        };
+        if (answersEarly && identityMatches) {
+          // Readers of history and of old folder paths see this move as
+          // pending until its records are relocated.
+          moveJournal.notePendingMove?.(operationId, moveLockScope, journalRecord.intent);
+          tailSink.push(async () => {
+            const committed = await finishMove();
+            if (!tailSink.referenceTails?.length) finishedTail(committed, []);
+          });
+          return {
+            ok: true, new_path: effectiveDestPath, new_name: movedEntryName(effectiveDestPath, source.kind),
+            file_id: _fnvFileId(effectiveDestPath), provider_id: providerId, operation_id: operationId,
+            aftercare_pending: ['background'],
+            relocate: { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false },
+          };
+        }
+        return finishMove();
+      };
+      const moveOne = async (path, mappings, versionMoves, operationIdOverride = '', batchJournalContext = null, expectedProviderIdOverride = '') => {
+        const lockName = `meldex:cloud-file-move:${moveLockScope || destFolder}`;
+        const run = () => moveOneUnlocked(path, mappings, versionMoves, operationIdOverride, batchJournalContext, expectedProviderIdOverride);
+        if (!globalThis.navigator?.locks?.request) return run();
+        return globalThis.navigator.locks.request(lockName, { mode: 'exclusive' }, run);
+      };
+      if (pathname === '/outliner/move') {
+        return earlyResponse
+          ? runWithTail(tails => moveOneUnlocked(body?.path, null, null, '', null, body?.expected_provider_id, tails))
+          : moveOne(body?.path, null, null, '', null, body?.expected_provider_id);
+      }
+      const items = body?.items;
+      if (!Array.isArray(items) || !items.length || items.length > 100) {
+        throw Object.assign(new Error('移動する項目は1〜100件まで指定できます'), { status: 400 });
+      }
+      // Folders cannot be recognized from the path, so every well-formed batch
+      // is staged; the final checkpoint decides whether references defer.
+      const stageBatchTogether = supportsDeferredBatch && items.every(item => typeof item?.path === 'string' && item.path.trim());
+      const runBatch = async (tails = null) => {
+        const results = [];
+        const mappings = [];
+        const versionMoves = [];
+        const batchResult = () => {
+          const failed = results.filter(row => !row.ok);
+          return { ok: !failed.length, results, failed };
+        };
+        let batchJournalContext = null;
+        const preflightFailures = new Map();
+        const cachedStatForMoveItem = (itemPath, expectedId) => {
+          if (!(provider._metaCache instanceof Map)) return undefined;
+          let meta = provider._metaCache.get(itemPath);
+          if (meta === undefined && typeof provider._dropboxLocation === 'function') {
+            try {
+              const targetLoc = provider._dropboxLocation(itemPath);
+              const targetKey = `${targetLoc?.namespaceKind || 'home'}|${String(targetLoc?.path || '').toLowerCase()}`;
+              for (const [k, v] of provider._metaCache.entries()) {
+                const loc = provider._dropboxLocation(k);
+                if (`${loc?.namespaceKind || 'home'}|${String(loc?.path || '').toLowerCase()}` === targetKey) {
+                  meta = v;
+                  break;
+                }
+              }
+            } catch (_) {}
+          }
+          if (!meta || !meta.id || (meta['.tag'] !== 'folder' && !meta.rev)) return undefined;
+          if (expectedId && String(meta.id) !== expectedId) return undefined;
+          return {
+            kind: meta['.tag'] === 'folder' ? 'directory' : 'file',
+            path: itemPath,
+            meta,
+          };
+        };
+        if (moveJournal?.prepareBatch && moveJournal?.snapshot) {
+          try {
+            // One CAS session: the snapshot read is the base of prepareBatch.
+            const batchWriteSession = { prepareMoveJournal: stageBatchTogether };
+            const statAll = (async () => {
+              const stats = new Array(items.length);
+              const missingByParent = new Map();
+              for (let idx = 0; idx < items.length; idx += 1) {
+                const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                if (!itemPath) continue;
+                const expectedId = String(items[idx]?.expected_provider_id || '').trim();
+                const hit = cachedStatForMoveItem(itemPath, expectedId);
+                if (hit) {
+                  stats[idx] = hit;
+                } else {
+                  const parentDir = _dirname(itemPath);
+                  if (!missingByParent.has(parentDir)) missingByParent.set(parentDir, []);
+                  missingByParent.get(parentDir).push(idx);
+                }
+              }
+              if (typeof provider.listEntries === 'function') {
+                const bulkParents = [...missingByParent.entries()].filter(([, idxs]) => idxs.length >= 2);
+                await Promise.all(bulkParents.map(async ([parentDir, idxs]) => {
+                  try {
+                    await provider.listEntries(parentDir);
+                    for (const idx of idxs) {
+                      const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                      const expectedId = String(items[idx]?.expected_provider_id || '').trim();
+                      const hit = cachedStatForMoveItem(itemPath, expectedId);
+                      if (hit) stats[idx] = hit;
+                    }
+                  } catch (_) {}
+                }));
+              }
+              const remaining = [];
+              for (let idx = 0; idx < items.length; idx += 1) {
+                const itemPath = _normalizeFolderPath(items[idx]?.path || '');
+                if (itemPath && stats[idx] === undefined) remaining.push(idx);
+              }
+              let next = 0;
+              const worker = async () => {
+                while (next < remaining.length) {
+                  const index = remaining[next++];
+                  const itemPath = _normalizeFolderPath(items[index]?.path || '');
+                  stats[index] = await statMovePath(provider, itemPath).then(value => value || null, () => undefined);
+                }
+              };
+              await Promise.all(Array.from({ length: Math.min(6, remaining.length) }, worker));
+              return stats;
+            })();
+            const destNamesPromise = !rejectConflict && typeof provider.listEntries === 'function'
+              ? provider.listEntries(destFolder).then(
+                rows => new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase())),
+                () => null,
+              )
+              : Promise.resolve(null);
+            // Validate the target during journal staging. Every non-entry in
+            // this batch has the same destination and uses the same type read.
+            let destinationKind;
+            const readDestinationKind = typeof _databaseKind === 'function'
+              ? () => destinationKind ??= _databaseKind(provider, destFolder) : undefined;
+            const destinationChecks = statAll.then(stats => Promise.all(stats.map((stat, index) => {
+              if (!stat) return false;
+              return _rejectNonEntryIntoSheet(provider, destFolder, _normalizeFolderPath(items[index].path),
+                stat.kind === 'directory', readDestinationKind).then(() => true, () => false);
+            })), () => []);
+            const [snapshot, preStats, destTakenNames] = await Promise.all([
+              moveJournal.snapshot(provider, 'cloud-file-move', 512, batchWriteSession), statAll, destNamesPromise,
+            ]);
+            const allocateBatchConflictDest = async (entryName, isFile) => {
               if (!destTakenNames) return (await _moveConflictName(provider, destFolder, entryName, isFile)).path;
               const split = _splitNameAndExt(entryName);
               const baseName = isFile ? split.stem : entryName;
@@ -251,650 +898,3 @@
           } else {
             await finalizeBatchReferencesAndJournal();
           }
-        }
-        };
-        if (tails?.length) {
-          // Every committed item answers now; the batch updates follow the
-          // item updates inside the same move lock.
-          tails.push(async () => {
-            await finishBatch();
-            if (!tails.referenceTails?.length) {
-              finishedTail(versionMoves[0]?.value, versionMoves.flatMap(row => row.value.warnings || []));
-            }
-          });
-          return batchResult();
-        }
-        await finishBatch();
-        return batchResult();
-      };
-      // Keep the prepared batch intact until its final checkpoint. A worker
-      // in another tab must not recover an individual move mid-batch.
-      if (stageBatchTogether && earlyResponse) return runWithTail(tails => runBatch(tails));
-      const lockName = `meldex:cloud-file-move:${moveLockScope || destFolder}`;
-      return stageBatchTogether && globalThis.navigator?.locks?.request
-        ? globalThis.navigator.locks.request(lockName, { mode: 'exclusive' }, () => runBatch()) : runBatch();
-    }
-
-    // 一括改名の物理移動はproviderがまとめて行い、副作用はこの同一操作IDの
-    // aftercareへ集約する。単件/outliner/moveをファイル数分呼ばない。
-    if (!window.MeldexCloudBatchRenameAftercare) {
-      window.MeldexCloudBatchRenameAftercare = {
-        async prepare() {
-          return new Map();
-        },
-        async apply({ provider, entries, operationId, direction }) {
-          const warnings = [];
-          const mappings = (entries || []).map(entry => ({
-            oldPath: direction === 'reverse' ? entry.destination : entry.source,
-            newPath: direction === 'reverse' ? entry.source : entry.destination,
-            isFolder: false,
-          }));
-          await _runPostMutationStep(warnings, 'stored-paths', () => (
-            typeof _rewriteStoredPathsBatchForProvider === 'function'
-              ? _rewriteStoredPathsBatchForProvider(provider, mappings)
-              : Promise.all(mappings.map(row => _rewriteStoredPathsForProvider(provider, row.oldPath, row.newPath, false)))
-          ));
-          for (const entry of entries || []) {
-            const oldPath = direction === 'reverse' ? entry.destination : entry.source;
-            const newPath = direction === 'reverse' ? entry.source : entry.destination;
-            await _runPostMutationStep(warnings, 'csv-sidecars', () => _relocateCsvSidecars(provider, oldPath, newPath, false, false));
-            await _runPathMutationHooksSafe({ action: 'rename', oldPath, newPath, isFolder: false, operationId,
-              ...(/^id:[A-Za-z0-9_-]+$/.test(entry.stable_id) && provider._idPathIndex?.get?.(entry.stable_id) === newPath
-                ? { providerId: entry.stable_id } : {}) }, warnings);
-          }
-          let relocate = { rewritten_count: 0, failed_count: 0, rewritten_paths: [], truncated: false };
-          await _runPostMutationStep(warnings, 'references', async () => {
-            relocate = typeof _relocateReferencesBatch === 'function'
-              ? await _relocateReferencesBatch(provider, mappings)
-              : await _relocateReferences(provider, mappings[0]?.oldPath, mappings[0]?.newPath, false);
-          });
-          for (const mapping of mappings) {
-            window.MeldexDocumentSaveCoordinator?.rebindDocumentPathPrefix?.(mapping.oldPath, mapping.newPath);
-          }
-          window.dispatchEvent(new CustomEvent('meldex:batch-paths-renamed', {
-            detail: { operationId, direction, entries: (entries || []).map(entry => ({ source: entry.source, destination: entry.destination })) },
-          }));
-          return { ok: warnings.length === 0 && !relocate.failed_count, warnings, relocate };
-        },
-      };
-    }
-    if (pathname === '/outliner/batch-rename-aftercare' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const entries = Array.isArray(body?.entries) ? body.entries : [];
-      if (!entries.length || entries.length > 10000) throw new Error('一括変更mapが不正です');
-      const operationId = String(body?.operation_id || '');
-      if (!/^[a-f0-9]{32}$/.test(operationId)) throw new Error('一括変更の操作IDが不正です');
-      const direction = body?.direction === 'reverse' ? 'reverse' : 'forward';
-      if (body?.phase === 'prepare') {
-        const token = await window.MeldexCloudBatchRenameAftercare.prepare({ provider, entries, operationId, direction });
-        // 同一タブ内だけで物理移動直後まで保持する。永続化すべき計画・状態は
-        // typed journal側が正本で、アノテートのCAS読取結果は短命である。
-        window.__MeldexBatchRenameAftercareTokens ||= new Map();
-        window.__MeldexBatchRenameAftercareTokens.set(operationId + ':' + direction, token);
-        return { ok: true, token: operationId + ':' + direction };
-      }
-      if (body?.phase === 'apply') {
-        const key = operationId + ':' + direction;
-        const prepared = window.__MeldexBatchRenameAftercareTokens?.get?.(key) || null;
-        window.__MeldexBatchRenameAftercareTokens?.delete?.(key);
-        return window.MeldexCloudBatchRenameAftercare.apply({ provider, entries, operationId, direction, prepared });
-      }
-      throw new Error('一括変更aftercareの段階が不正です');
-    }
-
-/* === gb-data-access-dropbox-fileops-identity-claims.js === */
-/* gb-data-access-dropbox-fileops identity claim continuation. */
-    function _settingsEntryIdForClaim(text) {
-      const normalized = String(text || '').replace(/\r\n/g, '\n').replace(/^\ufeff/, '');
-      if (!normalized.startsWith('---\n')) return '';
-      const end = normalized.indexOf('\n---', 4);
-      if (end < 0) return '';
-      const values = {};
-      for (const line of normalized.slice(4, end).split('\n')) {
-        if (!line || /^\s/.test(line) || !line.includes(':')) continue;
-        const split = line.indexOf(':');
-        const key = line.slice(0, split).trim();
-        if (Object.prototype.hasOwnProperty.call(values, key)) return '';
-        values[key] = line.slice(split + 1).trim().replace(/^(?:"([\s\S]*)"|'([\s\S]*)')$/, '$1$2');
-      }
-      return values.type === 'settings-entry' ? String(values.id || '').trim() : '';
-    }
-
-    async function _collectCloudIdentityCandidates(
-      provider, path, sourceKind, sourceLocatorRoot = path, options = {},
-    ) {
-      const stack = Array.isArray(options.manifestEntries) && sourceKind === 'directory'
-        ? options.manifestEntries
-            .filter(entry => entry && entry.kind !== 'directory' && entry.path)
-            .map(entry => ({ path: entry.path, kind: 'file' }))
-        : [{ path, kind: sourceKind }];
-      let visited = 0;
-      const items = [];
-      const imageCopies = [];
-      while (stack.length) {
-        const item = stack.pop();
-        visited += 1;
-        if (visited > 1000) throw new Error('identity claim対象が1000項目を超えました');
-        if (item.kind === 'directory') {
-          const children = await _freshDirectEntries(provider, item.path, 1000);
-          children.forEach(child => stack.push({ path: _joinPath(item.path, child.name), kind: child.kind }));
-          continue;
-        }
-        const suffix = item.path === path ? '' : item.path.slice(path.length).replace(/^\/+/, '');
-        const sourceLocator = suffix ? _joinPath(sourceLocatorRoot, suffix) : sourceLocatorRoot;
-        const isImageCopy = /\.(?:apng|jpe?g|png|webp)$/i.test(sourceLocator);
-        const imageAftercare = window.MeldexCreatedImageIdentityAftercare;
-        if (isImageCopy) {
-          if (!imageAftercare?.imagePath?.(sourceLocator)) {
-            throw Object.assign(new Error('Cloud画像identity aftercareを利用できません'), { status: 503 });
-          }
-          if (options.includeCompletedImageClaims) {
-            if (!imageAftercare.lookupCompleted) {
-              throw Object.assign(new Error('Cloud画像completed identityを参照できません'), { status: 503 });
-            }
-            const completed = await imageAftercare.lookupCompleted(
-              provider, item.path, sourceLocator,
-            );
-            if (completed) {
-              items.push(completed);
-              continue;
-            }
-          }
-          const publishedMeta = options.publishedImageMeta?.get?.(item.path) || null;
-          imageCopies.push({
-            path: item.path,
-            source_locator: sourceLocator,
-            ...(publishedMeta ? { meta: publishedMeta } : {}),
-          });
-          continue;
-        }
-        // 新形式（.mfrm など1ファイルにまとめた文書）も、旧形式と同じく複製後の識別番号を登録する。
-        const packageFormat = window.MeldexDocumentPackage?.formatForPath?.(sourceLocator) || null;
-        if (!packageFormat && !/\.(?:md|mel-board|mel-scenario|mel-sheet|mel-form|mel-map|mel-chat)$/i.test(sourceLocator)) {
-          continue;
-        }
-        const preverified = options.publishedSnapshots?.get?.(item.path) || null;
-        let text;
-        let meta;
-        if (preverified && typeof preverified.text === 'string' && preverified.id && preverified.rev) {
-          text = preverified.text;
-          meta = { id: preverified.id, rev: preverified.rev };
-        } else {
-          const verifiedRead = typeof provider.readBytesIdentityFresh === 'function';
-          if (!verifiedRead && typeof provider.readBytesFresh !== 'function') throw new Error('Dropbox bytes fresh read契約を利用できません');
-          const read = verifiedRead ? await provider.readBytesIdentityFresh(item.path) : await provider.readBytesFresh(item.path);
-          text = packageFormat
-            ? String((await window.MeldexDocumentPackage.decode(sourceLocator, read.bytes, { includeAttachments: false, hydrateImages: false })).content || '')
-            : new TextDecoder('utf-8', { fatal: true }).decode(read.bytes);
-          // The strict snapshot binds bytes to the downloaded object and checks
-          // its current identity. Older providers retain their readback checks.
-          meta = verifiedRead ? { id: read.provider_id, rev: read.revision }
-            : read.metadata?.id && read.metadata?.rev === read.revision
-              ? read.metadata : await _providerObjectIdentity(provider, item.path, null);
-          if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
-            throw Object.assign(new Error('Dropbox bytes readback後にprovider identityが変更されました'), { status: 409 });
-          }
-        }
-        const entryId = /\.md$/i.test(sourceLocator) ? _settingsEntryIdForClaim(text) : '';
-        let kind = entryId ? 'entry' : '';
-        let uid = entryId;
-        if (!uid) {
-          const identity = window.MeldexDocumentIdentity;
-          const format = identity?.formatForPath?.(sourceLocator, text);
-          uid = format ? String(identity.readDocumentId(text, format) || '') : '';
-          kind = uid ? 'document' : '';
-        }
-        if (!uid) continue;
-        items.push({ kind, uid, provider_revision: meta.rev, canonical: {
-          provider: 'dropbox', provider_id: meta.id, source_locator: sourceLocator,
-        } });
-      }
-      if (!items.length) return { adapter: null, boundary: '', target_path: path, items, image_copies: imageCopies };
-      const claims = window.MeldexIdentityClaims;
-      const contract = window.MeldexSystemStorage;
-      if (!claims || !contract) throw new Error('identity claim契約を利用できません');
-      const adapter = await _managementAdapterForProvider(provider, contract.SystemStorageKind.IDENTITY_CLAIMS, path);
-      const boundary = adapter.describe().boundary;
-      if (items.some(item => item.boundary && item.boundary !== boundary)) {
-        throw Object.assign(new Error('Cloud画像claimの保存境界が一致しません'), { status: 409 });
-      }
-      return { adapter, boundary, target_path: path, items,
-        image_copies: imageCopies };
-    }
-
-    async function _claimPublishedCloudImageCopy(provider, item) {
-      const aftercare = window.MeldexCreatedImageIdentityAftercare;
-      if (!aftercare?.prepare || !aftercare?.record) {
-        throw Object.assign(new Error('Cloud画像identity aftercareを利用できません'), { status: 503 });
-      }
-      const preMeta = item.meta
-        || (provider?._metaCache instanceof Map ? provider._metaCache.get(_normalizeFolderPath(item.path)) : null);
-      if (preMeta?.id && preMeta?.rev && /^[a-f0-9]{64}$/i.test(String(preMeta.content_hash || ''))) {
-        const contentHash = String(preMeta.content_hash).toLowerCase();
-        const prepared = await aftercare.prepare(provider, item.path, null, {
-          filename: _basename(item.source_locator),
-          source: 'cloud-copy',
-          stableIntent: `cloud-copy-derivative:${preMeta.id}`,
-          contentHash,
-        });
-        const result = await aftercare.record(provider, item.path, null, {
-          prepared,
-          contentHash,
-          uploadMeta: preMeta,
-        });
-        if (result?.aftercare_pending) {
-          throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
-            status: 503, meldexCode: 'cloud_image_copy_claim_pending',
-          });
-        }
-        return result;
-      }
-      if (typeof provider.readBytesFresh !== 'function') {
-        throw new Error('Dropbox bytes fresh read契約を利用できません');
-      }
-      const read = await provider.readBytesFresh(item.path);
-      const meta = await _providerObjectIdentity(provider, item.path, null);
-      if (!meta?.id || !meta?.rev || String(read.revision || '') !== String(meta.rev)) {
-        throw Object.assign(new Error('Dropbox画像readback後にprovider identityが変更されました'), { status: 409 });
-      }
-      const encodedBytes = new Uint8Array(read.bytes);
-      const prepared = await aftercare.prepare(provider, item.path, encodedBytes, {
-        filename: _basename(item.source_locator), source: 'cloud-copy',
-        stableIntent: `cloud-copy-derivative:${meta.id}`,
-      });
-      const result = await aftercare.record(provider, item.path, encodedBytes, { prepared });
-      if (result?.aftercare_pending) {
-        throw Object.assign(new Error('Cloud画像identity claimが再試行待ちです'), {
-          status: 503, meldexCode: 'cloud_image_copy_claim_pending',
-        });
-      }
-      return result;
-    }
-
-    async function _claimPublishedCloudIdentities(provider, path, sourceKind, options = {}) {
-      const collected = await _collectCloudIdentityCandidates(provider, path, sourceKind, path, options);
-      let nextDoc = 0;
-      const docWorker = async () => {
-        while (nextDoc < collected.items.length) {
-          const item = collected.items[nextDoc++];
-          await window.MeldexIdentityClaims.claimIdentity(
-            collected.adapter, collected.boundary, item.kind, item.uid, item.canonical,
-          );
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(6, collected.items.length) }, docWorker));
-      for (const item of collected.image_copies) {
-        await _claimPublishedCloudImageCopy(provider, item);
-      }
-      return { ok: true, claimed: collected.items.length + collected.image_copies.length };
-    }
-
-    async function _tombstoneCollectedCloudIdentities(collected, provider = null) {
-      let adapter = collected.adapter;
-      if (!adapter && collected.items.length) {
-        adapter = await _managementAdapterForProvider(
-          provider,
-          window.MeldexSystemStorage.SystemStorageKind.IDENTITY_CLAIMS,
-          collected.target_path,
-        );
-        if (adapter.describe().boundary !== collected.boundary) {
-          throw Object.assign(new Error('削除claimの保存境界が変更されています'), { status: 409 });
-        }
-      }
-      for (const item of collected.items) {
-        await window.MeldexIdentityClaims.tombstoneIdentity(
-          adapter, collected.boundary, item.kind, item.uid, item.canonical,
-        );
-        if (item.provider_locator) {
-          if (!window.MeldexIdentityClaims.tombstoneProviderLocator) {
-            throw new Error('Cloud画像provider locator tombstone契約を利用できません');
-          }
-          await window.MeldexIdentityClaims.tombstoneProviderLocator(
-            adapter, collected.boundary, item.kind, item.uid, item.canonical,
-            item.provider_locator,
-          );
-        }
-      }
-      return { ok: true, tombstoned: collected.items.length };
-    }
-
-    window.MeldexCloudIdentityClaimAftercare = Object.freeze({
-      collect: _collectCloudIdentityCandidates,
-      claimPublished: _claimPublishedCloudIdentities,
-      tombstoneCollected: _tombstoneCollectedCloudIdentities,
-      durableDelete: async (provider, options) => {
-        const operationId = String(options?.operationId || '').trim();
-        if (!operationId) throw Object.assign(new Error('confirmationToken は必須です'), { status: 409 });
-        const operation = String(options.operation || 'permanent-delete');
-        const payload = options.payload || {};
-        const journal = window.MeldexCloudCopyOperationJournal;
-        return journal.withFlight(provider, operationId, operation, payload, async identity => {
-          let record = await journal.load(provider, operationId, operation, payload, identity);
-          if (record?.state === 'completed') return record.result;
-          if (!record) {
-            const intent = await options.prepare();
-            record = await journal.prepare(provider, operationId, operation, payload,
-              { ...intent, aftercare_completed: [] }, identity);
-          }
-          record = await journal.runAftercare(
-            provider, operationId, operation, payload, record, options.steps(record.intent),
-          );
-          return journal.complete(
-            provider, operationId, operation, payload,
-            { ...options.result(record.intent), operation_id: operationId },
-          );
-        });
-      },
-    });
-
-/* === gb-data-access-dropbox-fileops-trash-routes.js === */
-/* gb-data-access-dropbox-fileops-trash-routes.js
- * Dropbox static runtime: trash listing, restore, permanent delete, empty,
- * and the terminal capability fallbacks. Continues the shared fileops IIFE.
- */
-    if (pathname === '/outliner/delete' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      _rejectProductionStructureMutation(body?.path || '', '削除');
-      const confirmationItem = {
-        path: body?.path || '', kind: body?.kind === 'folder' ? 'folder' : 'file',
-      };
-      const consumed = await _consumeCloudDeleteConfirmation(provider, body, [confirmationItem], 'trash');
-      return _deleteOutlinerPathToTrash(provider, body?.path || '', {
-        item: confirmationItem, receipt: consumed.receipt,
-        reuseRecentConfirmation: true,
-        queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
-      });
-    }
-
-    if (pathname === '/outliner/delete-batch' && method === 'POST') {
-      const provider = await _requirePwaProvider('readwrite');
-      const items = Array.isArray(body?.items) ? body.items : [];
-      for (const item of items) _rejectProductionStructureMutation(item?.path || '', '削除');
-      const confirmationItems = items.map(item => ({
-        path: item?.path || '', kind: item?.kind === 'folder' ? 'folder' : 'file',
-      }));
-      const consumed = await _consumeCloudDeleteConfirmation(provider, body, confirmationItems, 'trash');
-      if (confirmationItems.length >= 2 && typeof provider.movePathsBatch === 'function') {
-        const results = new Array(confirmationItems.length);
-        const batchPlans = [];
-        const trashTakenByDir = new Map();
-        const getTrashTaken = async trashDir => {
-          if (trashTakenByDir.has(trashDir)) return trashTakenByDir.get(trashDir);
-          await _directoryHandle(provider, trashDir, true);
-          let set = new Set();
-          try {
-            const rows = await _listDirectoryEntries(provider, trashDir);
-            set = new Set((Array.isArray(rows) ? rows : []).map(r => String(r?.name || '').toLowerCase()));
-          } catch (_) {}
-          trashTakenByDir.set(trashDir, set);
-          return set;
-        };
-        const findDescendantCount = (targetPath) => {
-          for (const grp of consumed?.receipt?.groups || []) {
-            const idx = Array.isArray(grp.localTargets)
-              ? grp.localTargets.findIndex(t => _normalizeFolderPath(t?.path || '') === targetPath)
-              : -1;
-            if (idx >= 0 && Number.isFinite(Number(grp.states?.[idx]?.descendantCount))) {
-              return Number(grp.states[idx].descendantCount);
-            }
-          }
-          return 0;
-        };
-        for (let idx = 0; idx < confirmationItems.length; idx += 1) {
-          const item = confirmationItems[idx];
-          const targetPath = _normalizeFolderPath(item.path);
-          try {
-            if (!targetPath) throw new Error('削除対象が指定されていません');
-            await window.MeldexFileLockStore?.requireUnlocked?.(provider, targetPath, {
-              action: 'delete', includeDescendants: item.kind === 'folder',
-            });
-            const source = await _resolveEntryHandle(provider, targetPath);
-            if (!source || /\.csv$/i.test(targetPath)) {
-              results[idx] = {
-                ok: true,
-                value: await _deleteOutlinerPathToTrash(provider, item.path, {
-                  item, receipt: consumed.receipt, reuseRecentConfirmation: true,
-                  queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
-                }),
-              };
-              continue;
-            }
-            const parsedSource = window.MeldexSourceFolderRegistry?.parseSourcePath?.(targetPath);
-            const trashDir = parsedSource && window.MeldexSourceFolderRegistry?.sourcePath
-              ? window.MeldexSourceFolderRegistry.sourcePath(parsedSource.sourceId, '_trash')
-              : PWA_TRASH_DIR;
-            const taken = await getTrashTaken(trashDir);
-            const originalName = _basename(targetPath);
-            const split = _splitNameAndExt(originalName);
-            let destName = originalName;
-            for (let counter = 1; taken.has(destName.toLowerCase()) || taken.has((destName + '._trash_meta.json').toLowerCase()); counter += 1) {
-              destName = source.kind !== 'directory'
-                ? `${split.stem}_${String(counter).padStart(4, '0')}${split.ext}`
-                : `${originalName}_${String(counter).padStart(4, '0')}`;
-            }
-            taken.add(destName.toLowerCase());
-            taken.add((destName + '._trash_meta.json').toLowerCase());
-            const destPath = _joinPath(trashDir, destName);
-            const metaPath = destPath + '._trash_meta.json';
-            const annotationPlan = await _prepareAnnotationsForPathMutation(provider, {
-              action: 'delete', oldPath: targetPath, newPath: destPath, isFolder: source.kind === 'directory',
-            });
-            batchPlans.push({
-              idx, item, targetPath, source, trashDir, destName, destPath, metaPath, annotationPlan,
-              itemCount: source.kind === 'directory' ? findDescendantCount(targetPath) : 1,
-            });
-          } catch (error) {
-            results[idx] = { ok: false, error: error?.message || String(error) };
-          }
-        }
-        if (batchPlans.length === 1) {
-          const p = batchPlans[0];
-          try {
-            results[p.idx] = {
-              ok: true,
-              value: await _deleteOutlinerPathToTrash(provider, p.item.path, {
-                item: p.item, receipt: consumed.receipt, reuseRecentConfirmation: true,
-                queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
-              }),
-            };
-          } catch (error) {
-            results[p.idx] = { ok: false, error: error?.message || String(error) };
-          }
-        } else if (batchPlans.length >= 2) {
-          const gate = window.MeldexCloudDeleteConfirmation;
-          await gate.revalidateProviderDelete({
-            provider, receipt: consumed.receipt, items: batchPlans.map(p => p.item),
-            reuseRecentConfirmation: true,
-            queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
-          });
-          await Promise.all(batchPlans.map(p => provider.writeJson(p.metaPath, {
-            original_path: p.targetPath,
-            trash_root: p.trashDir,
-            deleted_at: new Date().toISOString(),
-            itemCount: p.itemCount,
-            csv_sidecar_trash_path: '',
-          })));
-          const generation = provider._folderSnapshotGeneration;
-          const moveRows = await provider.movePathsBatch(
-            batchPlans.map(p => ({ from_path: p.targetPath, to_path: p.destPath })),
-            { autorename: false, createParent: false, perEntryAccessErrors: true },
-          );
-          for (let i = 0; i < batchPlans.length; i += 1) {
-            const p = batchPlans[i];
-            const row = moveRows[i];
-            if (!row?.ok) {
-              await provider.deletePath(p.metaPath).catch(() => {});
-              results[p.idx] = { ok: false, error: row?.error?.message || '削除に失敗しました' };
-              continue;
-            }
-            const warnings = [];
-            window.MeldexCloudPathAlias?.rememberBacklinkTrash?.(provider, p.targetPath, row.metadata, generation);
-            if (typeof _removeStoredPathEntries === 'function') {
-              _removeStoredPathEntries(p.targetPath, p.source.kind === 'directory');
-            }
-            await _runPathMutationHooksSafe({
-              action: 'delete', path: p.targetPath, isFolder: p.source.kind === 'directory', trashPath: p.destPath,
-            }, warnings);
-            await _runPostMutationStep(warnings, 'annotations', () => _updateAnnotationsForPathMutation(provider, {
-              action: 'delete', oldPath: p.targetPath, isFolder: p.source.kind === 'directory',
-              trashPath: p.destPath, annotationPlan: p.annotationPlan,
-            }));
-            results[p.idx] = { ok: true, value: { ok: true, trash_name: p.destName, trash_root: p.trashDir, ..._resultWarnings(warnings) } };
-          }
-        }
-        return { ok: true, results };
-      }
-      const results = [];
-      for (const item of confirmationItems) {
-        try {
-          results.push({ ok: true, value: await _deleteOutlinerPathToTrash(provider, item.path, {
-            item, receipt: consumed.receipt,
-            reuseRecentConfirmation: true,
-            queryImpact: (_provider, targetItems) => _queryDeleteImpact(_provider, targetItems),
-          }) });
-        } catch (error) {
-          results.push({ ok: false, error: error?.message || String(error) });
-        }
-      }
-      return { ok: true, results };
-    }
-
-    async function trashRestoreDestinationExists(provider, path) {
-      // Undo may have moved the file under an equivalent spelling of its
-      // Dropbox path. Use fresh metadata for the restore conflict decision.
-      if (typeof provider.statPathFresh === 'function') {
-        return !!(await provider.statPathFresh(path, { skipMissingGuard: true }));
-      }
-      return _pathExists(provider, path);
-    }
-
-    async function restoreOutlinerItem(provider, body) {
-      const trashName = _validateItemName(body?.trash_name || '', 'trash_name');
-      const trashRoot = await _resolveAllowedTrashRoot(body?.trash_root);
-      const trashPath = _joinPath(trashRoot.path, trashName);
-      const metaPath = trashPath + '._trash_meta.json';
-      const source = await _resolveEntryHandle(provider, trashPath);
-      const meta = await _readJsonSafe(provider, metaPath, {});
-      let originalPath = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '');
-      const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
-        { action: 'restore', includeDescendants: source?.kind === 'directory' });
-      await requireUnlocked(originalPath);
-      if (meta.sheet_row_backup || meta.sheet_row_restored) {
-        const receipt = await internals._restoreTrashedSheetStoreEntry(provider, originalPath, meta);
-        await internals._completeSheetRowTrashRestore(provider, metaPath, meta, receipt);
-        const warnings = [];
-        // The metadata is the durable retry receipt. Remove the visible trash
-        // copy only after the row is safely restored; an uncertain write keeps it.
-        if (source) await _runPostMutationStep(warnings, 'trash-copy', () => _removeEntry(provider, trashPath));
-        return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-      }
-      if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
-      if (await trashRestoreDestinationExists(provider, originalPath)) {
-        // 同じ名前を黙って上書きも別名にもしない。利用者が選んだ扱い（スキップ／両方残す）だけを行う。
-        // 置き換えは、Dropbox では今ある方を回復できる形で退避できないので受け付けない。
-        const policy = String(body?.conflict_policy || '');
-        if (policy === 'skip') return { ok: true, skipped: true, conflict: true, trash_name: trashName };
-        if (policy !== 'keep_both') {
-          const conflict = new Error(`復元先に同じ名前の項目があります: ${originalPath}`);
-          conflict.status = 409; conflict.code = 'RESTORE_CONFLICT';
-          throw conflict;
-        }
-        const split = _splitNameAndExt(_basename(originalPath));
-        const baseDir = _dirname(originalPath);
-        const basePath = originalPath;
-        for (let counter = 2; await trashRestoreDestinationExists(provider, originalPath); counter += 1) {
-          originalPath = _joinPath(baseDir, source.kind === 'directory'
-            ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
-        }
-        await requireUnlocked(originalPath);
-      }
-      await _moveEntry(provider, trashPath, originalPath);
-      const warnings = [];
-      const sidecarTrashPath = _normalizeFolderPath(meta?.csv_sidecar_trash_path || '');
-      if (sidecarTrashPath && await _pathExists(provider, sidecarTrashPath)) {
-        await _runPostMutationStep(warnings, 'csv-sidecar', async () => {
-          const sidecarPath = _csvMetadataPath(originalPath);
-          await _directoryHandle(provider, _dirname(sidecarPath), true);
-          await _moveEntry(provider, sidecarTrashPath, sidecarPath);
-          await _rewriteCsvSidecarSource(provider, sidecarPath, originalPath);
-        });
-      }
-      await _runPathMutationHooksSafe({
-        action: 'restore', oldPath: trashPath, newPath: originalPath,
-        isFolder: source.kind === 'directory',
-      }, warnings);
-      await _runPostMutationStep(warnings, 'trash-metadata', async () => {
-        if (await _pathExists(provider, metaPath)) await _removeEntry(provider, metaPath);
-      });
-      return { ok: true, restored_path: originalPath, trash_root: trashRoot.path, ..._resultWarnings(warnings) };
-    }
-
-    if (pathname === '/outliner/restore' && method === 'POST') {
-      return restoreOutlinerItem(await _requirePwaProvider('readwrite'), body);
-    }
-
-    if (pathname === '/outliner/restore-batch' && method === 'POST') {
-      const items = body?.items;
-      if (!Array.isArray(items) || !items.length || items.length > 100) {
-        throw Object.assign(new Error('復元対象は1件以上100件以下です'), { status: 400 });
-      }
-      const provider = await _requirePwaProvider('readwrite');
-      if (items.length >= 2 && typeof provider.movePathsBatch === 'function') {
-        const results = new Array(items.length);
-        const batchRestores = [];
-        const claimedRestoreTargets = new Set();
-        for (let idx = 0; idx < items.length; idx += 1) {
-          const item = items[idx];
-          try {
-            const trashName = _validateItemName(item?.trash_name || '', 'trash_name');
-            const trashRoot = await _resolveAllowedTrashRoot(item?.trash_root);
-            const trashPath = _joinPath(trashRoot.path, trashName);
-            const metaPath = trashPath + '._trash_meta.json';
-            const source = await _resolveEntryHandle(provider, trashPath);
-            const meta = await _readJsonSafe(provider, metaPath, {});
-            if (meta.sheet_row_backup || meta.sheet_row_restored || meta?.csv_sidecar_trash_path) {
-              const value = await restoreOutlinerItem(provider, item);
-              results[idx] = { ok: true, value, skipped: !!value.skipped };
-              continue;
-            }
-            if (!source) throw new Error(`ゴミ箱にありません: ${trashName}`);
-            let originalPath = await _resolveValidatedTrashRestorePath(trashRoot, meta?.original_path || '');
-            const requireUnlocked = path => window.MeldexFileLockStore?.requireUnlocked?.(provider, path,
-              { action: 'restore', includeDescendants: source?.kind === 'directory' });
-            await requireUnlocked(originalPath);
-            const existsOrClaimed = async p => claimedRestoreTargets.has(p.toLowerCase()) || await trashRestoreDestinationExists(provider, p);
-            if (await existsOrClaimed(originalPath)) {
-              const policy = String(item?.conflict_policy || '');
-              if (policy === 'skip') {
-                results[idx] = { ok: true, value: { ok: true, skipped: true, conflict: true, trash_name: trashName }, skipped: true };
-                continue;
-              }
-              if (policy !== 'keep_both') {
-                const conflict = new Error(`復元先に同じ名前の項目があります: ${originalPath}`);
-                conflict.status = 409; conflict.code = 'RESTORE_CONFLICT';
-                throw conflict;
-              }
-              const split = _splitNameAndExt(_basename(originalPath));
-              const baseDir = _dirname(originalPath);
-              const basePath = originalPath;
-              for (let counter = 2; await existsOrClaimed(originalPath); counter += 1) {
-                originalPath = _joinPath(baseDir, source.kind === 'directory'
-                  ? `${_basename(basePath)} (${counter})` : `${split.stem} (${counter})${split.ext}`);
-              }
-              await requireUnlocked(originalPath);
-            }
-            claimedRestoreTargets.add(originalPath.toLowerCase());
-            batchRestores.push({ idx, item, trashName, trashRoot, trashPath, metaPath, source, originalPath });
-          } catch (error) {
-            const detail = error?.code === 'RESTORE_CONFLICT'
-              ? { code: error.code, message: error.message, choices: ['skip', 'keep_both'] }
-              : error?.detail || error?.message || String(error);
-            results[idx] = { ok: false, status: Number(error?.status) || 500, detail };
-          }
-        }
-        if (batchRestores.length === 1) {
-          const r = batchRestores[0];
-          try {
-            const value = await restoreOutlinerItem(provider, r.item);
-            results[r.idx] = { ok: true, value, skipped: !!value.skipped };
-          } catch (error) {

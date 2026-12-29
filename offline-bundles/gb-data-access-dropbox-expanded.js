@@ -4458,7 +4458,170 @@
     return _withValueEntitySnapshot(_attachAutoTaskRenameResult(saved, renameInfo), stored.path, stored, body);
   }
 
+  async function _bulkUpdateSheetValues(provider, rawDbPath, body) {
+    const dbPath = _normalizeFolderPath(rawDbPath || '');
+    const prop = String(body?.property || '').trim();
+    if (!dbPath || !prop) throw Object.assign(new Error('dbPath と property は必須です'), { status: 400 });
+    _rejectProductionReservedLegacyProperties(dbPath, prop);
+    await Promise.all([
+      _requireUnlocked(provider, dbPath, { action: 'update-value' }),
+      _rejectComputedPropertyEdit(provider, dbPath, [prop]),
+      _rejectImportLockedPropertyEdit(provider, dbPath, [prop]),
+    ]);
+    const entries = Array.isArray(body?.bulk_entries) ? body.bulk_entries : [];
+    const manifest = await _readSheetManifest(provider, dbPath);
+    const mode = await _sheetStoreMode(provider, dbPath, undefined, { existingStoreOnly: true, manifest });
+    let store = mode.store || null;
+    if (mode.enabled && !store) {
+      store = await _sheetStoreForRead(provider, dbPath, mode);
+    } else if (store) {
+      const hasMissing = entries.some((entry) => {
+        const rawPath = entry?.path || (entry?.name ? _joinPath(dbPath, /\.md$/i.test(entry.name) ? entry.name : entry.name + '.md') : '');
+        const fn = rawPath ? _sheetStoreFileName(_normalizeFolderPath(rawPath)) : '';
+        return fn && !store.rows[fn];
+      });
+      if (hasMissing) store = await _sheetStoreForRead(provider, dbPath, mode);
+    }
+    const updated = [];
+    const failedNames = [];
+    const revisions = {};
+    let firstError = null;
+    if (!store) {
+      for (const entry of entries) {
+        const entryName = String(entry?.name || '');
+        const ops = Array.isArray(entry?.ops) ? entry.ops : [];
+        try {
+          let lastRes = null;
+          for (const op of ops) {
+            const opBody = { ...(op?.body || {}) };
+            const opProp = String(opBody.property || prop).trim();
+            if (opProp !== prop || (opBody.new_property && String(opBody.new_property).trim() !== prop)) {
+              throw Object.assign(new Error('一括更新の対象列が一致しません'), { status: 400 });
+            }
+            opBody.property = prop;
+            if (String(op?.method || 'PUT').toUpperCase() === 'POST') {
+              lastRes = await _addValue(provider, opBody);
+            } else {
+              lastRes = await _updateValue(provider, opBody.file || opBody.entry_path || entry?.path || '', opBody);
+            }
+          }
+          if (entryName) updated.push(entryName);
+          if (lastRes?.revision != null && entryName) revisions[entryName] = Number(lastRes.revision);
+        } catch (err) {
+          if (!firstError) firstError = err;
+          if (entryName) failedNames.push(entryName);
+        }
+      }
+      if (updated.length === 0 && firstError) throw firstError;
+      return { ok: true, updated, failed_names: failedNames, revisions };
+    }
+
+    const history = _sharedEditHistory();
+    const actor = history?.actor?.(null, body || {}) || null;
+    const beforeRows = {};
+    const afterRows = {};
+    const changedFileNames = [];
+    const hasDurationHook = typeof window.MeldexProductionManagement?.applyTaskDurationRecalcOnValueUpdate === 'function';
+    const nowIso = _nowIso();
+    for (const entry of entries) {
+      const entryName = String(entry?.name || '');
+      const rawPath = entry?.path || (entryName ? _joinPath(dbPath, /\.md$/i.test(entryName) ? entryName : entryName + '.md') : '');
+      let targetPath = _normalizeFolderPath(rawPath);
+      if (targetPath && !/\.md$/i.test(targetPath)) targetPath += '.md';
+      const fileName = _sheetStoreFileName(targetPath);
+      const row = store.rows[fileName];
+      if (!row || row.deleted) {
+        if (entryName) failedNames.push(entryName);
+        continue;
+      }
+      const ops = Array.isArray(entry?.ops) ? entry.ops : [];
+      if (!ops.length) {
+        if (entryName) updated.push(entryName);
+        continue;
+      }
+      const parsed = { frontmatter: structuredClone(row.frontmatter || {}), body: row.body || '' };
+      try {
+        for (const op of ops) {
+          const opBody = { ...(op?.body || {}) };
+          const opProp = String(opBody.property || prop).trim();
+          if (opProp !== prop || (opBody.new_property && String(opBody.new_property).trim() !== prop)) {
+            throw Object.assign(new Error('一括更新の対象列が一致しません'), { status: 400 });
+          }
+          opBody.property = prop;
+          const method = String(op?.method || 'PUT').toUpperCase();
+          if (method === 'POST') {
+            if (opBody.expected_entry_id && String(parsed.frontmatter.id || '') !== String(opBody.expected_entry_id)) {
+              throw Object.assign(new Error('回答トピックが置き換わっています。入力を保持しています'), { status: 409, code: 'entry_identity_conflict' });
+            }
+            const props = parsed.frontmatter.properties && typeof parsed.frontmatter.properties === 'object' ? parsed.frontmatter.properties : {};
+            const list = _normalizeCandidates(Object.prototype.hasOwnProperty.call(props, prop) ? props[prop] : undefined);
+            const cellUnchanged = _cellBaseMatches(list, opBody);
+            const candidate = {
+              value: String(opBody.value ?? ''),
+              status: String(opBody.status || '案'),
+              note: String(opBody.note || ''),
+              created: nowIso,
+            };
+            if (opBody.rich_html != null) candidate.rich_html = String(opBody.rich_html || '');
+            if (opBody.link && typeof opBody.link === 'object') candidate.link = { ...opBody.link };
+            list.push(candidate);
+            _finishValueWrite(parsed.frontmatter, opBody, { ok: true, path: targetPath, property: prop, candidate_index: list.length - 1 }, { cellUnchanged });
+            Object.defineProperty(props, prop, { value: list, enumerable: true, writable: true, configurable: true });
+            parsed.frontmatter.properties = props;
+          } else {
+            const applied = _applySettingsEntryValueUpdate(parsed, targetPath, opBody);
+            parsed.body = applied.body;
+          }
+        }
+        if (hasDurationHook) {
+          await _pmSafeApplyDurationRecalcHook(provider, targetPath, parsed.frontmatter, prop);
+        }
+        beforeRows[fileName] = { frontmatter: row.frontmatter, body: row.body || '' };
+        parsed.frontmatter.modified = nowIso;
+        row.frontmatter = parsed.frontmatter;
+        row.body = parsed.body;
+        row.updated = nowIso;
+        afterRows[fileName] = { frontmatter: parsed.frontmatter, body: parsed.body };
+        changedFileNames.push(fileName);
+        if (entryName) {
+          updated.push(entryName);
+          if (parsed.frontmatter.meldex_revision != null) revisions[entryName] = Number(parsed.frontmatter.meldex_revision);
+        }
+      } catch (err) {
+        if (!firstError) firstError = err;
+        if (entryName) failedNames.push(entryName);
+      }
+    }
+    if (!changedFileNames.length) {
+      if (updated.length === 0 && firstError) throw firstError;
+      return { ok: true, updated, failed_names: failedNames, revisions };
+    }
+    const uniqueChanged = [...new Set(changedFileNames)];
+    const beforeSummary = _sharedHistoryContent(history, beforeRows);
+    return _trackSharedEdit(history, provider, {
+      path: dbPath,
+      currentContent: beforeSummary,
+      nextContent: afterRows,
+      actor,
+      snapshotPath: dbPath,
+      snapshotKind: 'folder',
+      fileKind: 'settings-db',
+      propertyName: prop,
+    }, async () => {
+      const normalized = _normalizeSheetStore(store, dbPath);
+      normalized.modified = _nowIso();
+      if (!manifest && !_isLargeSheetRows(normalized.rows)) {
+        await _directoryHandle(provider, dbPath, true);
+        await _writeVersionedJson(provider, _sheetStorePath(dbPath), normalized);
+      } else {
+        await _writeSheetStore(provider, dbPath, store, { changedFileNames: uniqueChanged });
+      }
+      return { ok: true, updated, failed_names: failedNames, revisions };
+    });
+  }
+
   async function _updateValue(provider, path, body) {
+    if (Array.isArray(body?.bulk_entries)) return _bulkUpdateSheetValues(provider, path, body);
     body = await _prepareValueWrite(body);
     const normalized = _normalizeFolderPath(path);
     // Entity reads already prefer the canonical sheet store. Writes must use
