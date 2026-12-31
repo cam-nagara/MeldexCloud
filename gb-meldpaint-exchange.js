@@ -3,7 +3,7 @@
 (function () {
   'use strict';
   const limit = 16 * 1024 * 1024;
-  const capabilities = Object.freeze(['scenario-scope-v1','schedule-delta-v1','receipt-v1','roster-v1']);
+  const capabilities = Object.freeze(['scenario-scope-v1','scenario-cast-v1','scenario-cast-catalog-v1','schedule-delta-v1','receipt-v1','roster-v1','task-actuals-v1']);
   async function digest(bytes) {
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
@@ -71,12 +71,15 @@
   }
 
   function supports(source, name) {
-    return Array.isArray(source?.capabilities) && source.capabilities.includes(name);
+    const list = source?.capabilities;
+    return Array.isArray(list) && list.every(c => typeof c === 'string' && c)
+      && new Set(list).size === list.length && list.includes(name);
   }
 
   function comparison(kind, sent, now) {
     const cells = data => kind === 'scenario' ? (data.pages || []).flatMap(p => (p.lines || p.rows || []).map(r => [
-      r.line_uid ?? r.rowId, [r.speaker_name ?? r.type,r.body_utf8 ?? r.body,
+      JSON.stringify([p.page_id || p.page_uid,r.file_layer_id || '',r.line_uid ?? r.rowId]),
+      [r.speaker_name ?? r.type,r.character_id,r.character_name,r.dialogue_type_id,r.dialogue_type_name,r.body_utf8 ?? r.body,
         (r.rubies || []).map(v=>v.reading ?? v.rubyText).join('、')].join(' ')]))
       : (data.tasks || []).map(t => [t.page_uid + '/' + t.layer_id, [t.start,t.end,t.order].join(' ')]);
     const a = new Map(cells(sent)), b = new Map(cells(now));
@@ -190,7 +193,18 @@
       if (kind !== 'preview' && window.localStorage?.getItem(journal))
         throw new Error('送信済みの要求があります。Paintで保存後に再同期してください');
       const request_id = crypto.randomUUID();
-      const common = capabilities.filter(name => supports(snapshot,name));
+      // 予定や画像の送受信では文書の属性を交渉しない。
+      const scenario = kind === 'scenario' && snapshot.sourceDocumentId &&
+        key === 'scenario:' + snapshot.sourceDocumentId && data.sourceDocumentId === snapshot.sourceDocumentId &&
+        data.work_id === snapshot.work_id && data.workspace_id === workspace;
+      const common = capabilities.filter(name => (!name.startsWith('scenario-cast-') || scenario) && supports(snapshot,name));
+      if (kind === 'scenario') {
+        const hasRows = data.pages?.some(p => p.rows?.some(r => ['character_id','character_name','dialogue_type_id','dialogue_type_name']
+          .some(k => k in r)));
+        if ((hasRows && !common.includes('scenario-cast-v1')) ||
+            ('cast_catalog' in data && !common.includes('scenario-cast-catalog-v1')))
+          throw new Error('キャラ・タイプの連携先と対応機能を再確認してください');
+      }
       const body = JSON.stringify({protocol_version:2, kind, request_id, workspace_id:workspace,
         work_id:snapshot.work_id, base_revision:snapshot.revision, data,
         ...(kind !== 'preview' && common.length ? {capabilities:common} : {})});

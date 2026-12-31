@@ -128,7 +128,7 @@ function _chatGenerationCurrentProvider() {
 // （CLI経由、--effort注入）でも生成オプションへ反映される。local_llm は未対応のまま。
 // antigravity_cli は原則 low/medium/high の3段階で、それ以上はhighへ丸める
 // （meldex_cli_chat_model_args.py の _cli_chat_reasoning_effort_for_antigravity 参照）。
-// Gemini 4 Neon だけは xhigh 変種を持つため「最高」まで選べる。
+// Gemini Neon / Hydrogen / Helium は xhigh 変種を持つため「最高」まで選べる。
 const CHAT_REASONING_SUPPORTED_PROVIDERS = new Set(['anthropic', 'openai', 'gemini', 'claude_code', 'codex', 'antigravity_cli']);
 
 function _chatGenerationReasoningSupported(provider) {
@@ -156,15 +156,19 @@ function _chatReasoningLevelOptions(provider, model = _chatGenerationModel(provi
     const extra = [['ultra', 'Ultra']];
     return [base[0], ...base.slice(1).filter(([value]) => efforts.includes(value)), ...extra.filter(([value]) => efforts.includes(value))];
   }
+  const geminiXhigh = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'].includes(name);
   if (provider === 'antigravity_cli') {
     const variants = name === 'gemini-3.1-pro' ? ['low', 'high']
       : name === 'gpt-oss-120b' ? ['medium']
-      : name === 'gemini-4-neon' ? ['low', 'medium', 'high', 'xhigh']
+      : geminiXhigh ? ['low', 'medium', 'high', 'xhigh']
       : ['low', 'medium', 'high'];
     return base.filter(([value]) => value === 'off' || variants.includes(value));
   }
   if (provider === 'openai') return base.filter(([value]) => value !== 'max' || /^gpt-6/.test(name));
-  if (provider === 'gemini') return base.filter(([value]) => ['off', 'low', 'medium', 'high'].includes(value));
+  if (provider === 'gemini') {
+    if (name === 'gemini-helium') base.splice(1, 0, ['minimal', '最小']);
+    return base.filter(([value]) => value !== 'max' && (value !== 'xhigh' || geminiXhigh));
+  }
   if (['claude_code', 'anthropic'].includes(provider)) {
     if (provider === 'claude_code' && /^claude-(opus|sonnet|haiku)-4-[0-5](?:$|-)/.test(name)) return [base[0]];
     if (/claude-(opus|sonnet)-4-6/.test(name)) return base.filter(([value]) => value !== 'xhigh');
@@ -181,7 +185,7 @@ function _chatReasoningLevelLabel(provider, model, level) {
   if (!value) return '';
   const found = _chatReasoningLevelOptions(provider, model).find(([key]) => key === value);
   if (found) return found[1];
-  return ({ off: '既定', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大', ultracode: 'Ultracode', ultra: 'Ultra' })[value] || value;
+  return ({ off: '既定', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大', ultracode: 'Ultracode', ultra: 'Ultra' })[value] || value;
 }
 
 function _chatRefreshReasoningControl() {

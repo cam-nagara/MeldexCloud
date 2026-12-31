@@ -265,10 +265,14 @@
       default: { input: 4.00, output: 20.00, cache_read: 0.20, cache_write: 4.00 },
     },
     qwen: {
+      'qwen4-max': { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.5 },
       'qwen4-35b-a3b': { input: 0.20, output: 1.00, cache_read: 0.05, cache_write: 0.20 },
       default: { input: 0.50, output: 2.00, cache_read: 0.10, cache_write: 0.50 },
     },
     gemini: {
+      'gemini-4-neon': { input: 3, output: 15, cache_read: 0.15, cache_write: 3 },
+      'gemini-helium': { input: 1.5, output: 7.5, cache_read: 0.075, cache_write: 1.5 },
+      'gemini-4-hydrogen': { input: 1.5, output: 7.5, cache_read: 0.075, cache_write: 1.5 },
       'gemini-4-carbon': { input: 4, output: 20, cache_read: 0.2, cache_write: 4 },
       'gemini-4-argon': { input: 4, output: 20, cache_read: 0.2, cache_write: 4 },
       // 未登録の同系統モデルは既定値で過小見積りしないよう、系統の通常料金で見積もる。
@@ -289,6 +293,8 @@
       'claude-fable-5-2': { input: 8, output: 40, cache_read: 0.2, cache_write: 10 },
       'claude-fable-5-1': { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
       'claude-fable': { input: 10, output: 50, cache_read: 0.25, cache_write: 12.5 },
+      'claude-opus-5-6': { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
+      'claude-sonnet-5-6': { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
       'claude-opus-5-5': { input: 4, output: 20, cache_read: 0.2, cache_write: 5 },
       'claude-sonnet-5-5': { input: 2, output: 10, cache_read: 0.2, cache_write: 2.5 },
       default: { input: 3.00, output: 15.00, cache_read: 0.30, cache_write: 3.75 },
@@ -297,6 +303,9 @@
       'claude-opus': { input: 5.00, output: 25.00, cache_read: 0.50, cache_write: 6.25 },
     },
     openai: {
+      'gpt-6.3-astra': { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+      'gpt-6.2-astra': { input: 8, output: 40, cache_read: 0.4, cache_write: 10 },
+      'gpt-6.2-sol': { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
       'gpt-6-astra': { input: 10, output: 50, cache_read: 1, cache_write: 12.5 },
       'gpt-6.1-terra': { input: 1, output: 5, cache_read: 0.05, cache_write: 1.25 },
       'gpt-6.1-sol': { input: 2, output: 10, cache_read: 0.1, cache_write: 2.5 },
@@ -470,6 +479,7 @@
   function _reasoningLevel(body) {
     const raw = String(body?.reasoning_level || 'off').trim().toLowerCase();
     const value = raw === 'standard' ? 'medium' : raw;
+    if (value === 'minimal' && body.model === 'gemini-helium') return value;
     return REASONING_LEVELS.includes(value) ? value : 'off';
   }
 
@@ -996,7 +1006,10 @@
     if (reasoningLevel !== 'off') payload.reasoning = { effort: _openAiReasoningEffort(reasoningLevel) };
     if (model.startsWith('gpt-6')) {
       let effort = reasoningLevel === 'off' ? 'none' : _openAiReasoningEffort(reasoningLevel);
-      if (effort === 'none' && (model.startsWith('gpt-6-astra') || model.startsWith('gpt-6.1-sol') || model.startsWith('gpt-6.1-terra'))) effort = 'low';
+      if (effort === 'none' && [
+        'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra',
+        'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra',
+      ].some(prefix => model.startsWith(prefix))) effort = 'low';
       if (['max', 'ultracode'].includes(reasoningLevel)) effort = 'max';
       payload.reasoning = { effort };
       payload.store = false;
@@ -1125,7 +1138,7 @@
     const system = String(body.system_prompt || '').trim();
     if (system) payload.systemInstruction = { parts: [{ text: system }] };
     if (Number.isFinite(Number(body.top_p))) payload.generationConfig.topP = _generationNumber(body, 'top_p', 1, 0, 1);
-    if (model.startsWith('gemini-4')) {
+    if (model.startsWith('gemini-4') || model === 'gemini-helium') {
       delete payload.generationConfig.temperature;
       delete payload.generationConfig.topP;
     }
@@ -1136,8 +1149,10 @@
     if (tools.length) payload.tools = tools;
     const reasoningLevel = _reasoningLevel(body);
     if (reasoningLevel !== 'off') {
-      if (/^gemini-[34]/.test(model)) {
+      if (/^gemini-[34]/.test(model) || model === 'gemini-helium') {
         let level = ['low', 'medium', 'high'].includes(reasoningLevel) ? reasoningLevel : 'high';
+        if (reasoningLevel === 'xhigh' && ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'].includes(model)) level = 'XHIGH';
+        if (reasoningLevel === 'minimal' && model === 'gemini-helium') level = 'minimal';
         if (model.includes('pro') && level === 'medium') level = 'high';
         payload.generationConfig.thinkingConfig = { thinkingLevel: level };
       } else {
@@ -1297,7 +1312,7 @@
         : provider === 'groq' ? (Object.hasOwn(CLIENT_PRICE_PER_MILLION.groq, requestBody.model)
           ? requestBody.model : 'openai/gpt-oss-20b')
         : provider === 'muse' ? (requestBody.model === 'muse-wonder-1.0' ? 'muse-wonder-1.0' : 'muse-spark-1.3')
-        : provider === 'qwen' ? 'qwen4-35b-a3b'
+        : provider === 'qwen' ? (requestBody.model === 'qwen4-max' ? 'qwen4-max' : 'qwen4-35b-a3b')
           : _defaultModel(provider, requestBody.model);
       _assertClientBudget(requestBody, provider, model);
       if (!isTextProvider) requestBody=await _hydrateClientAttachments(requestBody,options.signal);

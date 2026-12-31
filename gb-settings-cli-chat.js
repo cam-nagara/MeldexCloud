@@ -10,6 +10,7 @@ function _settingsCliIcon(name, size) {
 const SETTINGS_CLI_CHAT_MODEL_FALLBACK = {
   codex: [
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
     { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
     { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
@@ -30,6 +31,7 @@ const SETTINGS_CLI_CHAT_MODEL_FALLBACK = {
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
     { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
     { id: 'gemini-4-argon', name: 'Gemini 4 Argon（終了予定）' },
+    { id: 'gemini-helium', name: 'Gemini Helium' },
     { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
     { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
     { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },

@@ -229,7 +229,10 @@
       await channel.check();
       if (!valid()) throw new Error('同期先を確認してください');
       const current_user = typeof getUsername === 'function' ? getUsername() : '';
+      const actuals = Array.isArray(source.capabilities) && source.capabilities.includes('task-actuals-v1')
+        && window.MeldPaintExchange.capabilities?.includes('task-actuals-v1');
       const result = await api.importPaintTasks({source, current_user, exchange:true, date_history:true,
+        ...(actuals ? {actuals_context:[workspace, source.work_id]} : {}),
         start:source.tasks[0]?.start?.slice(0,16).replace('T',' ') || '2000-01-01 00:00', minutes:60, assign_local_to_self:true});
       saved = true;
       if (!valid()) throw new Error('同期先が変わりました');
@@ -239,12 +242,14 @@
         _pmRunCalendarToolbarAction(component, 'reload');
       }
       await channel.remember();
+      const count = result.paint_actuals;
+      const actualStatus = count ? ' 実績は終了済み' + count.finished + '件、開始のみ' + count.started + '件、終了のみ' + count.ended + '件。' : '';
       if (delta && !result.sync.tasks.length) {
-        _pmStatus('担当範囲を確認しました。日時未定 ' + result.pending + '件。送信する予定はありません。');
+        _pmStatus('担当範囲を確認しました。日時未定 ' + result.pending + '件。送信する予定はありません。' + actualStatus);
         return;
       }
       await channel.send('schedule',result.sync,valid);
-      _pmStatus('予定を反映し、Paintに更新を依頼しました。担当者未確認 ' + result.unmapped + '件', !!result.unmapped);
+      _pmStatus('予定を反映し、Paintに更新を依頼しました。担当者未確認 ' + result.unmapped + '件' + actualStatus, !!result.unmapped);
     } catch (error) {
       if (error.message?.includes('予定が両方で変更') && await cfConfirm(error.message + '\nPaintから最新版を再取得して比較しますか？')) {
         if (valid() && opened?.refresh) {

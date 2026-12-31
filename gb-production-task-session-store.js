@@ -86,7 +86,7 @@
       task_id: String(src.task_id || '').trim(),
       participant_user_id: String(src.participant_user_id || '').trim(),
       participant_display_name: String(src.participant_display_name || '').trim(),
-      started_at: String(src.started_at || nowIsoUtc()).trim(),
+      started_at: src.start_reason === 'meldpaint' && !src.started_at ? null : String(src.started_at || nowIsoUtc()).trim(),
       ended_at: src.ended_at ? String(src.ended_at).trim() : null,
       timezone: String(src.timezone || 'Asia/Tokyo').trim(),
       start_reason: String(src.start_reason || START_REASON_STATUS_CHANGE).trim(),

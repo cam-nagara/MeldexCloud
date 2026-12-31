@@ -347,7 +347,7 @@
         let changed = false;
         for (const session of records.sessions) {
           const participant = String(session?.participant_user_id || '').trim();
-          if (!targets.has(participant) || session?.ended_at || session?.deleted_at) continue;
+          if (!targets.has(participant) || session?.start_reason === 'meldpaint' || session?.ended_at || session?.deleted_at) continue;
           const result = Store.appendOrUpdateSession(nextRecords, {
             ...session,
             ended_at: nowIso,
@@ -434,7 +434,7 @@
 
     if (Engine.isActiveWorkingStatus(canonicalStatus)
         && ['状況', '担当者'].includes(changedProperty)) {
-      const activeUsers = (timeRecords.sessions || []).filter(session => !session?.ended_at && !session?.deleted_at)
+      const activeUsers = (timeRecords.sessions || []).filter(session => session?.start_reason !== 'meldpaint' && !session?.ended_at && !session?.deleted_at)
         .map(session => String(session?.participant_user_id || '').trim()).filter(Boolean);
       const switchedUsers = new Set(await _pmCloudCloseOtherTaskSessions(
         provider, path, activeUsers, nowIso, actorUser,
@@ -442,7 +442,7 @@
       if (switchedUsers.size) {
         for (const session of [...(timeRecords.sessions || [])]) {
           const participant = String(session?.participant_user_id || '').trim();
-          if (!switchedUsers.has(participant) || session?.ended_at || session?.deleted_at) continue;
+          if (!switchedUsers.has(participant) || session?.start_reason === 'meldpaint' || session?.ended_at || session?.deleted_at) continue;
           timeRecords = Store.appendOrUpdateSession(timeRecords, {
             ...session,
             start_reason: 'task-switch',

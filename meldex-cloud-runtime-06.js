@@ -13860,6 +13860,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
         .map(item => text(item?.id))
         .filter(Boolean),
     );
+    for (const id of Array.isArray(source.retiredRoleIds) ? source.retiredRoleIds : []) used.add(id);
     source.scenarioTypes = normalizeTypes(source.scenarioTypes, used);
     source.characters = normalizeCharacters(source.characters, used);
     source.rows = (Array.isArray(source.rows) ? source.rows : []).map(row => {
@@ -14046,6 +14047,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     if (current) return current;
     assertAvailableName(doc, value);
     const used = new Set([...(doc.scenarioTypes || []), ...(doc.characters || [])].map(item => item.id));
+    for (const id of Array.isArray(doc.retiredRoleIds) ? doc.retiredRoleIds : []) used.add(id);
     const defaults = plain(doc.editor?.defaultCharacterStyle);
     const character = {
       id: uniqueId('char', value, used),
@@ -14249,6 +14251,9 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
       const index = doc.characters.indexOf(resolved.character);
       if (index >= 0) doc.characters.splice(index, 1);
     }
+    // Name-based creation and template import must never revive a removed identity.
+    if (!Array.isArray(doc.retiredRoleIds)) doc.retiredRoleIds = [];
+    if (!doc.retiredRoleIds.includes(resolved.id)) doc.retiredRoleIds.push(resolved.id);
     return { deleted: { kind: resolved.kind, id: resolved.id, name: resolved.name }, replacement: replacementRole, references };
   }
 
@@ -14285,6 +14290,7 @@ table.mfe-table { border-collapse: collapse; width: 100%; font-size: 12px; }
     let added = 0;
     const unmatched = [];
     const used = new Set([...(doc.scenarioTypes || []), ...(doc.characters || [])].map(item => item.id));
+    for (const id of Array.isArray(doc.retiredRoleIds) ? doc.retiredRoleIds : []) used.add(id);
     for (const incoming of incomingTypes) {
       const source = plain(incoming);
       let local = findTypeById(doc, source.id);
@@ -69971,7 +69977,7 @@ function _sn2StopSep() {
 (function () {
   'use strict';
   const limit = 16 * 1024 * 1024;
-  const capabilities = Object.freeze(['scenario-scope-v1','schedule-delta-v1','receipt-v1','roster-v1']);
+  const capabilities = Object.freeze(['scenario-scope-v1','scenario-cast-v1','scenario-cast-catalog-v1','schedule-delta-v1','receipt-v1','roster-v1','task-actuals-v1']);
   async function digest(bytes) {
     const hash = await crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('');
@@ -70039,12 +70045,15 @@ function _sn2StopSep() {
   }
 
   function supports(source, name) {
-    return Array.isArray(source?.capabilities) && source.capabilities.includes(name);
+    const list = source?.capabilities;
+    return Array.isArray(list) && list.every(c => typeof c === 'string' && c)
+      && new Set(list).size === list.length && list.includes(name);
   }
 
   function comparison(kind, sent, now) {
     const cells = data => kind === 'scenario' ? (data.pages || []).flatMap(p => (p.lines || p.rows || []).map(r => [
-      r.line_uid ?? r.rowId, [r.speaker_name ?? r.type,r.body_utf8 ?? r.body,
+      JSON.stringify([p.page_id || p.page_uid,r.file_layer_id || '',r.line_uid ?? r.rowId]),
+      [r.speaker_name ?? r.type,r.character_id,r.character_name,r.dialogue_type_id,r.dialogue_type_name,r.body_utf8 ?? r.body,
         (r.rubies || []).map(v=>v.reading ?? v.rubyText).join('、')].join(' ')]))
       : (data.tasks || []).map(t => [t.page_uid + '/' + t.layer_id, [t.start,t.end,t.order].join(' ')]);
     const a = new Map(cells(sent)), b = new Map(cells(now));
@@ -70158,7 +70167,18 @@ function _sn2StopSep() {
       if (kind !== 'preview' && window.localStorage?.getItem(journal))
         throw new Error('送信済みの要求があります。Paintで保存後に再同期してください');
       const request_id = crypto.randomUUID();
-      const common = capabilities.filter(name => supports(snapshot,name));
+      // 予定や画像の送受信では文書の属性を交渉しない。
+      const scenario = kind === 'scenario' && snapshot.sourceDocumentId &&
+        key === 'scenario:' + snapshot.sourceDocumentId && data.sourceDocumentId === snapshot.sourceDocumentId &&
+        data.work_id === snapshot.work_id && data.workspace_id === workspace;
+      const common = capabilities.filter(name => (!name.startsWith('scenario-cast-') || scenario) && supports(snapshot,name));
+      if (kind === 'scenario') {
+        const hasRows = data.pages?.some(p => p.rows?.some(r => ['character_id','character_name','dialogue_type_id','dialogue_type_name']
+          .some(k => k in r)));
+        if ((hasRows && !common.includes('scenario-cast-v1')) ||
+            ('cast_catalog' in data && !common.includes('scenario-cast-catalog-v1')))
+          throw new Error('キャラ・タイプの連携先と対応機能を再確認してください');
+      }
       const body = JSON.stringify({protocol_version:2, kind, request_id, workspace_id:workspace,
         work_id:snapshot.work_id, base_revision:snapshot.revision, data,
         ...(kind !== 'preview' && common.length ? {capabilities:common} : {})});
@@ -107727,6 +107747,7 @@ function _settingsCliIcon(name, size) {
 const SETTINGS_CLI_CHAT_MODEL_FALLBACK = {
   codex: [
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' },
     { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra' },
     { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
@@ -107747,6 +107768,7 @@ const SETTINGS_CLI_CHAT_MODEL_FALLBACK = {
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
     { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
     { id: 'gemini-4-argon', name: 'Gemini 4 Argon（終了予定）' },
+    { id: 'gemini-helium', name: 'Gemini Helium' },
     { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
     { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
     { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
@@ -169026,7 +169048,7 @@ function hideBoardNoteTab() {
         let changed = false;
         for (const session of records.sessions) {
           const participant = String(session?.participant_user_id || '').trim();
-          if (!targets.has(participant) || session?.ended_at || session?.deleted_at) continue;
+          if (!targets.has(participant) || session?.start_reason === 'meldpaint' || session?.ended_at || session?.deleted_at) continue;
           const result = Store.appendOrUpdateSession(nextRecords, {
             ...session,
             ended_at: nowIso,
@@ -169113,7 +169135,7 @@ function hideBoardNoteTab() {
 
     if (Engine.isActiveWorkingStatus(canonicalStatus)
         && ['状況', '担当者'].includes(changedProperty)) {
-      const activeUsers = (timeRecords.sessions || []).filter(session => !session?.ended_at && !session?.deleted_at)
+      const activeUsers = (timeRecords.sessions || []).filter(session => session?.start_reason !== 'meldpaint' && !session?.ended_at && !session?.deleted_at)
         .map(session => String(session?.participant_user_id || '').trim()).filter(Boolean);
       const switchedUsers = new Set(await _pmCloudCloseOtherTaskSessions(
         provider, path, activeUsers, nowIso, actorUser,
@@ -169121,7 +169143,7 @@ function hideBoardNoteTab() {
       if (switchedUsers.size) {
         for (const session of [...(timeRecords.sessions || [])]) {
           const participant = String(session?.participant_user_id || '').trim();
-          if (!switchedUsers.has(participant) || session?.ended_at || session?.deleted_at) continue;
+          if (!switchedUsers.has(participant) || session?.start_reason === 'meldpaint' || session?.ended_at || session?.deleted_at) continue;
           timeRecords = Store.appendOrUpdateSession(timeRecords, {
             ...session,
             start_reason: 'task-switch',
@@ -170279,7 +170301,10 @@ function hideBoardNoteTab() {
       await channel.check();
       if (!valid()) throw new Error('同期先を確認してください');
       const current_user = typeof getUsername === 'function' ? getUsername() : '';
+      const actuals = Array.isArray(source.capabilities) && source.capabilities.includes('task-actuals-v1')
+        && window.MeldPaintExchange.capabilities?.includes('task-actuals-v1');
       const result = await api.importPaintTasks({source, current_user, exchange:true, date_history:true,
+        ...(actuals ? {actuals_context:[workspace, source.work_id]} : {}),
         start:source.tasks[0]?.start?.slice(0,16).replace('T',' ') || '2000-01-01 00:00', minutes:60, assign_local_to_self:true});
       saved = true;
       if (!valid()) throw new Error('同期先が変わりました');
@@ -170289,12 +170314,14 @@ function hideBoardNoteTab() {
         _pmRunCalendarToolbarAction(component, 'reload');
       }
       await channel.remember();
+      const count = result.paint_actuals;
+      const actualStatus = count ? ' 実績は終了済み' + count.finished + '件、開始のみ' + count.started + '件、終了のみ' + count.ended + '件。' : '';
       if (delta && !result.sync.tasks.length) {
-        _pmStatus('担当範囲を確認しました。日時未定 ' + result.pending + '件。送信する予定はありません。');
+        _pmStatus('担当範囲を確認しました。日時未定 ' + result.pending + '件。送信する予定はありません。' + actualStatus);
         return;
       }
       await channel.send('schedule',result.sync,valid);
-      _pmStatus('予定を反映し、Paintに更新を依頼しました。担当者未確認 ' + result.unmapped + '件', !!result.unmapped);
+      _pmStatus('予定を反映し、Paintに更新を依頼しました。担当者未確認 ' + result.unmapped + '件' + actualStatus, !!result.unmapped);
     } catch (error) {
       if (error.message?.includes('予定が両方で変更') && await cfConfirm(error.message + '\nPaintから最新版を再取得して比較しますか？')) {
         if (valid() && opened?.refresh) {
@@ -257019,6 +257046,7 @@ const CHAT_CLI_MODEL_CATALOG = {
   codex: [
     { id: CLI_CHAT_DEFAULT_MODEL_SENTINEL, name: 'CLI既定（推奨）' },
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast', 'ultrafast'] },
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast'] },
     { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast', 'ultrafast'] },
     { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast'] },
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast', 'ultrafast'] },
@@ -257038,6 +257066,7 @@ const CHAT_CLI_MODEL_CATALOG = {
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
     { id: 'gemini-4-argon', name: 'Gemini 4 Argon（終了予定）', efforts: ['low', 'medium', 'high'], leaving_soon: true },
+    { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: [] },
     { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: [] },
@@ -257053,13 +257082,13 @@ const CHAT_CLI_MODEL_CATALOG = {
 // 更新して新バージョンとしてリリースする。更新時は CHAT_MODELS_CACHE_VERSION も上げ、
 // 端末に残る旧世代のキャッシュ済みモデル一覧を破棄させること。
 const CHAT_DEFAULT_MODELS = {
-  gemini: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash'],
-  anthropic: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
-  openai: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
+  gemini: ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash'],
+  anthropic: ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
+  openai: ['gpt-6-luna', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
   openrouter: ['openrouter/free'],
   groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'],
   muse: ['muse-spark-1.3', 'muse-wonder-1.0'],
-  qwen: ['qwen4-35b-a3b'],
+  qwen: ['qwen4-35b-a3b', 'qwen4-max'],
   local_llm: ['llama3.1', 'qwen4:35b-a3b', 'qwen4-35b-a3b', 'qwen2.5', 'mistral', 'gemma3'],
   codex: CHAT_CLI_MODEL_CATALOG.codex.map(item => item.id),
   claude_code: CHAT_CLI_MODEL_CATALOG.claude_code.map(item => item.id),
@@ -257085,7 +257114,7 @@ const CHAT_CLI_PROVIDERS = {
   antigravity_cli: { label: 'Antigravity CLI', command: 'agy' },
 };
 const CHAT_MODELS_CACHE_TTL = 24 * 60 * 60 * 1000;
-const CHAT_MODELS_CACHE_VERSION = 10;
+const CHAT_MODELS_CACHE_VERSION = 11;
 const CHAT_COST_TABLE_PER_MILLION = {
   groq: {
     'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
@@ -257097,10 +257126,14 @@ const CHAT_COST_TABLE_PER_MILLION = {
     default: { input: 4.00, output: 20.00 },
   },
   qwen: {
+    'qwen4-max': { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.5 },
     'qwen4-35b-a3b': { input: 0.20, output: 1.00, cache_read: 0.05, cache_write: 0.20 },
     default: { input: 0.50, output: 2.00 },
   },
   gemini: {
+    'gemini-4-neon': { input: 3, output: 15 },
+    'gemini-helium': { input: 1.5, output: 7.5 },
+    'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
     'gemini-4-carbon': { input: 4, output: 20 },
     'gemini-4-argon': { input: 4, output: 20 },
     // 未登録の同系統モデルは既定値で過小見積りしないよう、系統の通常料金で見積もる。
@@ -257118,6 +257151,8 @@ const CHAT_COST_TABLE_PER_MILLION = {
     'claude-fable-5-2': { input: 8, output: 40 },
     'claude-fable-5-1': { input: 10, output: 50 },
     'claude-fable': { input: 10, output: 50 },
+    'claude-opus-5-6': { input: 4, output: 20 },
+    'claude-sonnet-5-6': { input: 2, output: 10 },
     'claude-opus-5-5': { input: 4, output: 20 },
     'claude-sonnet-5-5': { input: 2, output: 10 },
     default: { input: 3.00, output: 15.00 },
@@ -257125,6 +257160,9 @@ const CHAT_COST_TABLE_PER_MILLION = {
     'claude-opus': { input: 5.00, output: 25.00 },
   },
   openai: {
+    'gpt-6.3-astra': { input: 8, output: 40 },
+    'gpt-6.2-astra': { input: 8, output: 40 },
+    'gpt-6.2-sol': { input: 2, output: 10 },
     'gpt-6-astra': { input: 10, output: 50 },
     'gpt-6.1-terra': { input: 1, output: 5 },
     'gpt-6.1-sol': { input: 2, output: 10 },
@@ -257362,7 +257400,7 @@ function chatCustomInstructionSettings() {
 }
 
 // 思考の深さの内部値。UltracodeはClaude Code、Ultraは対応Codexモデルで使う。
-const CHAT_REASONING_LEVELS = ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'ultra'];
+const CHAT_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'ultra'];
 
 // 旧3段階UI（オフ/標準/最大）からの移行。standardはmediumとして扱う。
 // gb-chat-generation-settings.js からも参照する（グローバル関数として定義）。
@@ -257688,6 +257726,7 @@ async function loadProviderModels(provider, options = {}) {
   ];
   if (key === 'qwen') return [
     { id: CHAT_DEFAULT_MODELS.qwen[0], name: 'Qwen4 35B A3B' },
+    { id: CHAT_DEFAULT_MODELS.qwen[1], name: 'Qwen4-Max' },
   ];
   const force = !!options.force;
   if (_chatIsCliProvider(key)) {
@@ -267894,7 +267933,7 @@ function _chatGenerationCurrentProvider() {
 // （CLI経由、--effort注入）でも生成オプションへ反映される。local_llm は未対応のまま。
 // antigravity_cli は原則 low/medium/high の3段階で、それ以上はhighへ丸める
 // （meldex_cli_chat_model_args.py の _cli_chat_reasoning_effort_for_antigravity 参照）。
-// Gemini 4 Neon だけは xhigh 変種を持つため「最高」まで選べる。
+// Gemini Neon / Hydrogen / Helium は xhigh 変種を持つため「最高」まで選べる。
 const CHAT_REASONING_SUPPORTED_PROVIDERS = new Set(['anthropic', 'openai', 'gemini', 'claude_code', 'codex', 'antigravity_cli']);
 
 function _chatGenerationReasoningSupported(provider) {
@@ -267922,15 +267961,19 @@ function _chatReasoningLevelOptions(provider, model = _chatGenerationModel(provi
     const extra = [['ultra', 'Ultra']];
     return [base[0], ...base.slice(1).filter(([value]) => efforts.includes(value)), ...extra.filter(([value]) => efforts.includes(value))];
   }
+  const geminiXhigh = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-helium'].includes(name);
   if (provider === 'antigravity_cli') {
     const variants = name === 'gemini-3.1-pro' ? ['low', 'high']
       : name === 'gpt-oss-120b' ? ['medium']
-      : name === 'gemini-4-neon' ? ['low', 'medium', 'high', 'xhigh']
+      : geminiXhigh ? ['low', 'medium', 'high', 'xhigh']
       : ['low', 'medium', 'high'];
     return base.filter(([value]) => value === 'off' || variants.includes(value));
   }
   if (provider === 'openai') return base.filter(([value]) => value !== 'max' || /^gpt-6/.test(name));
-  if (provider === 'gemini') return base.filter(([value]) => ['off', 'low', 'medium', 'high'].includes(value));
+  if (provider === 'gemini') {
+    if (name === 'gemini-helium') base.splice(1, 0, ['minimal', '最小']);
+    return base.filter(([value]) => value !== 'max' && (value !== 'xhigh' || geminiXhigh));
+  }
   if (['claude_code', 'anthropic'].includes(provider)) {
     if (provider === 'claude_code' && /^claude-(opus|sonnet|haiku)-4-[0-5](?:$|-)/.test(name)) return [base[0]];
     if (/claude-(opus|sonnet)-4-6/.test(name)) return base.filter(([value]) => value !== 'xhigh');
@@ -267947,7 +267990,7 @@ function _chatReasoningLevelLabel(provider, model, level) {
   if (!value) return '';
   const found = _chatReasoningLevelOptions(provider, model).find(([key]) => key === value);
   if (found) return found[1];
-  return ({ off: '既定', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大', ultracode: 'Ultracode', ultra: 'Ultra' })[value] || value;
+  return ({ off: '既定', minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '最高', max: '最大', ultracode: 'Ultracode', ultra: 'Ultra' })[value] || value;
 }
 
 function _chatRefreshReasoningControl() {

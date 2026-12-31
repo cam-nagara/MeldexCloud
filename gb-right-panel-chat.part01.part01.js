@@ -691,6 +691,7 @@ const CHAT_CLI_MODEL_CATALOG = {
   codex: [
     { id: CLI_CHAT_DEFAULT_MODEL_SENTINEL, name: 'CLI既定（推奨）' },
     { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast', 'ultrafast'] },
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast'] },
     { id: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast', 'ultrafast'] },
     { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast'] },
     { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], speeds: ['fast', 'ultrafast'] },
@@ -710,6 +711,7 @@ const CHAT_CLI_MODEL_CATALOG = {
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
     { id: 'gemini-4-argon', name: 'Gemini 4 Argon（終了予定）', efforts: ['low', 'medium', 'high'], leaving_soon: true },
+    { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: [] },
     { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: [] },
@@ -725,13 +727,13 @@ const CHAT_CLI_MODEL_CATALOG = {
 // 更新して新バージョンとしてリリースする。更新時は CHAT_MODELS_CACHE_VERSION も上げ、
 // 端末に残る旧世代のキャッシュ済みモデル一覧を破棄させること。
 const CHAT_DEFAULT_MODELS = {
-  gemini: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash'],
-  anthropic: ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
-  openai: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
+  gemini: ['gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.5-flash-lite', 'gemini-3.1-pro-preview', 'gemini-3.6-flash'],
+  anthropic: ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5-20251001'],
+  openai: ['gpt-6-luna', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'gpt-5.5'],
   openrouter: ['openrouter/free'],
   groq: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'],
   muse: ['muse-spark-1.3', 'muse-wonder-1.0'],
-  qwen: ['qwen4-35b-a3b'],
+  qwen: ['qwen4-35b-a3b', 'qwen4-max'],
   local_llm: ['llama3.1', 'qwen4:35b-a3b', 'qwen4-35b-a3b', 'qwen2.5', 'mistral', 'gemma3'],
   codex: CHAT_CLI_MODEL_CATALOG.codex.map(item => item.id),
   claude_code: CHAT_CLI_MODEL_CATALOG.claude_code.map(item => item.id),
@@ -757,7 +759,7 @@ const CHAT_CLI_PROVIDERS = {
   antigravity_cli: { label: 'Antigravity CLI', command: 'agy' },
 };
 const CHAT_MODELS_CACHE_TTL = 24 * 60 * 60 * 1000;
-const CHAT_MODELS_CACHE_VERSION = 10;
+const CHAT_MODELS_CACHE_VERSION = 11;
 const CHAT_COST_TABLE_PER_MILLION = {
   groq: {
     'openai/gpt-oss-20b': { input: 0.17, output: 0.36, cache_read: 0.17, cache_write: 0.17 },
@@ -769,10 +771,14 @@ const CHAT_COST_TABLE_PER_MILLION = {
     default: { input: 4.00, output: 20.00 },
   },
   qwen: {
+    'qwen4-max': { input: 1.5, output: 4.5, cache_read: 0.075, cache_write: 1.5 },
     'qwen4-35b-a3b': { input: 0.20, output: 1.00, cache_read: 0.05, cache_write: 0.20 },
     default: { input: 0.50, output: 2.00 },
   },
   gemini: {
+    'gemini-4-neon': { input: 3, output: 15 },
+    'gemini-helium': { input: 1.5, output: 7.5 },
+    'gemini-4-hydrogen': { input: 1.5, output: 7.5 },
     'gemini-4-carbon': { input: 4, output: 20 },
     'gemini-4-argon': { input: 4, output: 20 },
     // 未登録の同系統モデルは既定値で過小見積りしないよう、系統の通常料金で見積もる。
@@ -790,6 +796,8 @@ const CHAT_COST_TABLE_PER_MILLION = {
     'claude-fable-5-2': { input: 8, output: 40 },
     'claude-fable-5-1': { input: 10, output: 50 },
     'claude-fable': { input: 10, output: 50 },
+    'claude-opus-5-6': { input: 4, output: 20 },
+    'claude-sonnet-5-6': { input: 2, output: 10 },
     'claude-opus-5-5': { input: 4, output: 20 },
     'claude-sonnet-5-5': { input: 2, output: 10 },
     default: { input: 3.00, output: 15.00 },
@@ -797,6 +805,9 @@ const CHAT_COST_TABLE_PER_MILLION = {
     'claude-opus': { input: 5.00, output: 25.00 },
   },
   openai: {
+    'gpt-6.3-astra': { input: 8, output: 40 },
+    'gpt-6.2-astra': { input: 8, output: 40 },
+    'gpt-6.2-sol': { input: 2, output: 10 },
     'gpt-6-astra': { input: 10, output: 50 },
     'gpt-6.1-terra': { input: 1, output: 5 },
     'gpt-6.1-sol': { input: 2, output: 10 },
@@ -1034,7 +1045,7 @@ function chatCustomInstructionSettings() {
 }
 
 // 思考の深さの内部値。UltracodeはClaude Code、Ultraは対応Codexモデルで使う。
-const CHAT_REASONING_LEVELS = ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'ultra'];
+const CHAT_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'ultra'];
 
 // 旧3段階UI（オフ/標準/最大）からの移行。standardはmediumとして扱う。
 // gb-chat-generation-settings.js からも参照する（グローバル関数として定義）。
@@ -1360,6 +1371,7 @@ async function loadProviderModels(provider, options = {}) {
   ];
   if (key === 'qwen') return [
     { id: CHAT_DEFAULT_MODELS.qwen[0], name: 'Qwen4 35B A3B' },
+    { id: CHAT_DEFAULT_MODELS.qwen[1], name: 'Qwen4-Max' },
   ];
   const force = !!options.force;
   if (_chatIsCliProvider(key)) {

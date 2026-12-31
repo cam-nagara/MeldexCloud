@@ -216,7 +216,7 @@
       // Close open sessions for everyone no longer assigned when targets are explicit.
       if (targetUserIds !== null) {
         for (const sess of [...sessions]) {
-          if (!sess.ended_at && !sess.deleted_at) {
+          if (sess.start_reason !== 'meldpaint' && !sess.ended_at && !sess.deleted_at) {
             if (!targetList.includes(sess.participant_user_id)) {
               const updateSess = { ...sess, ended_at: ts, end_reason: END_REASON_STATUS_CHANGE };
               const res = store.appendOrUpdateSession(updated, updateSess, actorUserId, isAdmin, null, true);
@@ -231,7 +231,7 @@
       const currentSessions = updated.sessions || [];
       for (const uIdStr of targetList) {
         const hasOpen = currentSessions.some(
-          s => s.participant_user_id === uIdStr && !s.ended_at && !s.deleted_at
+          s => s.participant_user_id === uIdStr && s.start_reason !== 'meldpaint' && !s.ended_at && !s.deleted_at
         );
         if (!hasOpen) {
           const newSess = {
@@ -252,7 +252,7 @@
     } else {
       // Close all open sessions unconditionally on non-in-progress status
       for (const sess of [...sessions]) {
-        if (!sess.ended_at && !sess.deleted_at) {
+        if (sess.start_reason !== 'meldpaint' && !sess.ended_at && !sess.deleted_at) {
           const updateSess = { ...sess, ended_at: ts, end_reason: END_REASON_STATUS_CHANGE };
           const res = store.appendOrUpdateSession(updated, updateSess, actorUserId, isAdmin, null, true);
           updated.sessions = res.records.sessions;
@@ -294,7 +294,7 @@
 
     // 1. Close open sessions for assignees no longer in targets.
     for (const sess of [...sessions]) {
-      if (!sess.ended_at && !sess.deleted_at) {
+      if (sess.start_reason !== 'meldpaint' && !sess.ended_at && !sess.deleted_at) {
         if (!targets.includes(sess.participant_user_id)) {
           const updateSess = { ...sess, ended_at: ts, end_reason: END_REASON_STATUS_CHANGE };
           const res = store.appendOrUpdateSession(updated, updateSess, actorUserId, isAdmin, null, true);
@@ -308,7 +308,7 @@
     const currentSessions = updated.sessions || [];
     for (const uIdStr of targets) {
       const hasOpen = currentSessions.some(
-        s => s.participant_user_id === uIdStr && !s.ended_at && !s.deleted_at
+        s => s.participant_user_id === uIdStr && s.start_reason !== 'meldpaint' && !s.ended_at && !s.deleted_at
       );
       if (!hasOpen) {
         const newSess = {
@@ -346,7 +346,7 @@
     let updatedFrom = JSON.parse(JSON.stringify(recordsFrom || { sessions: [], revisions: [], summaries: {} }));
     const sessionsFrom = updatedFrom.sessions || [];
     const openSessA = sessionsFrom.find(
-      s => s.participant_user_id === userId && !s.ended_at && !s.deleted_at
+      s => s.participant_user_id === userId && s.start_reason !== 'meldpaint' && !s.ended_at && !s.deleted_at
     );
     let closedA = null;
     if (openSessA) {
@@ -422,13 +422,16 @@
     }
 
     const newSummaries = {};
-    let totalSeconds = 0;
+    const prior = updated.summaries?.__total__;
+    if (prior?.quality_status === QUALITY_LEGACY_MANUAL && sessions.some(s => s.start_reason === 'meldpaint'))
+      updated.paint_prior_manual ??= prior;
+    let totalSeconds = Number(updated.paint_prior_manual?.actual_seconds || 0);
     const allSessionIds = [];
     let overallQualityStatus = QUALITY_CONFIRMED;
     const overallReasons = [];
 
     for (const [uid, uSessList] of Object.entries(userSessions)) {
-      const sessIntervals = [];
+      const sessIntervals = [], paintIntervals = [];
       const userSessionIds = uSessList.map(s => s.session_id).filter(Boolean);
       allSessionIds.push(...userSessionIds);
 
@@ -439,6 +442,15 @@
         const sStart = parseIsoToEpochSec(s.started_at);
         const sEnd = parseIsoToEpochSec(s.ended_at);
 
+        if (s.start_reason === 'meldpaint') {
+          if (sStart === null || sEnd === null) {
+            if (uQualityStatus !== QUALITY_CONFLICT) uQualityStatus = QUALITY_INCOMPLETE;
+            uReasons.push(sEnd === null ? 'Paintの実績が開始のみです' : 'Paintの実績が終了のみです');
+          } else {
+            paintIntervals.push(new TimeInterval(Date.parse(s.started_at), Date.parse(s.ended_at)));
+          }
+          continue;
+        }
         if (sStart === null) {
           uQualityStatus = QUALITY_CONFLICT;
           uReasons.push(`セッション ${s.session_id} の開始時刻が不正です`);
@@ -513,10 +525,15 @@
         breakIntervals.push(new TimeInterval(brStart, brEnd));
       }
 
-      const { actualSeconds } = computeUserTaskActualIntersection(sessIntervals, shiftIntervals, breakIntervals);
+      const attendance = computeUserTaskActualIntersection(sessIntervals, shiftIntervals, breakIntervals);
+      let actualSeconds = attendance.actualSeconds;
+      if (paintIntervals.length) {
+        const workedMs = attendance.actualIntervals.map(iv => new TimeInterval(iv.start * 1000, iv.end * 1000));
+        actualSeconds = Math.floor(mergeIntervals(workedMs.concat(paintIntervals)).reduce((sum, iv) => sum + iv.duration, 0) / 1000);
+      }
       totalSeconds += actualSeconds;
 
-      if (uQualityStatus === QUALITY_CONFIRMED && !sessIntervals.length && uSessList.length) {
+      if (uQualityStatus === QUALITY_CONFIRMED && !sessIntervals.length && !paintIntervals.length && uSessList.length) {
         uQualityStatus = QUALITY_INCOMPLETE;
       }
 

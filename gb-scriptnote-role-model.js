@@ -277,6 +277,7 @@
         .map(item => text(item?.id))
         .filter(Boolean),
     );
+    for (const id of Array.isArray(source.retiredRoleIds) ? source.retiredRoleIds : []) used.add(id);
     source.scenarioTypes = normalizeTypes(source.scenarioTypes, used);
     source.characters = normalizeCharacters(source.characters, used);
     source.rows = (Array.isArray(source.rows) ? source.rows : []).map(row => {
@@ -463,6 +464,7 @@
     if (current) return current;
     assertAvailableName(doc, value);
     const used = new Set([...(doc.scenarioTypes || []), ...(doc.characters || [])].map(item => item.id));
+    for (const id of Array.isArray(doc.retiredRoleIds) ? doc.retiredRoleIds : []) used.add(id);
     const defaults = plain(doc.editor?.defaultCharacterStyle);
     const character = {
       id: uniqueId('char', value, used),
@@ -666,6 +668,9 @@
       const index = doc.characters.indexOf(resolved.character);
       if (index >= 0) doc.characters.splice(index, 1);
     }
+    // Name-based creation and template import must never revive a removed identity.
+    if (!Array.isArray(doc.retiredRoleIds)) doc.retiredRoleIds = [];
+    if (!doc.retiredRoleIds.includes(resolved.id)) doc.retiredRoleIds.push(resolved.id);
     return { deleted: { kind: resolved.kind, id: resolved.id, name: resolved.name }, replacement: replacementRole, references };
   }
 
@@ -702,6 +707,7 @@
     let added = 0;
     const unmatched = [];
     const used = new Set([...(doc.scenarioTypes || []), ...(doc.characters || [])].map(item => item.id));
+    for (const id of Array.isArray(doc.retiredRoleIds) ? doc.retiredRoleIds : []) used.add(id);
     for (const incoming of incomingTypes) {
       const source = plain(incoming);
       let local = findTypeById(doc, source.id);

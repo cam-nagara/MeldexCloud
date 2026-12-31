@@ -1,13 +1,25 @@
 {
   "type": "meldex-public-manual-versions",
   "schema_version": 1,
-  "latest": "0.7.1229",
+  "latest": "0.7.1232",
   "versions": [
     {
-      "version": "0.7.1229",
-      "label": "v0.7.1229（最新版）",
+      "version": "0.7.1232",
+      "label": "v0.7.1232（最新版）",
       "url": "manual.html",
       "latest": true
+    },
+    {
+      "version": "0.7.1231",
+      "label": "v0.7.1231",
+      "url": "manual-versions/v0.7.1231/manual.html",
+      "latest": false
+    },
+    {
+      "version": "0.7.1230",
+      "label": "v0.7.1230",
+      "url": "manual-versions/v0.7.1230/manual.html",
+      "latest": false
     },
     {
       "version": "0.7.1225",

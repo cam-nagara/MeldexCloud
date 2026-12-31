@@ -12530,7 +12530,22 @@ Object.assign(ScriptNoteEditor.prototype, {
         const mergedRow = existingRow
           ? { ...existingRow, id: finalId, text: nextText }
           : { id: finalId, text: nextText };
-        _applyRowRoleFields(doc, mergedRow, roleName, incomingSummary ? 'summary' : 'dialogue', existingRow);
+        if (paint && payload.sync?.cast && inRow.character_id !== undefined) {
+          const cast = paintCast(doc, inRow);
+          const model = globalThis.GBScriptNoteRoleModel;
+          model.assignRowCharacter(doc, mergedRow, cast.character_id ? {kind:'character',id:cast.character_id} : null);
+          model.assignRowType(doc, mergedRow, cast.dialogue_type_id ? {kind:'type',id:cast.dialogue_type_id} : null);
+        } else if (paint && (payload.sync?.castCatalogRevision || payload.sync?.castCatalog)) {
+          // 一覧だけを共有する相手や旧版に切り替わっても、話者名からIDを作らない。
+          // 既存行の参照は保持し、新規行の話者名は meldPaint.speaker_name にだけ残す。
+          if (!existingRow) {
+            const model = globalThis.GBScriptNoteRoleModel;
+            model.assignRowCharacter(doc, mergedRow, null);
+            model.assignRowType(doc, mergedRow, null);
+          }
+        } else {
+          _applyRowRoleFields(doc, mergedRow, roleName, incomingSummary ? 'summary' : 'dialogue', existingRow);
+        }
         if (paint && inRow.meldPaint) mergedRow.meldPaint = inRow.meldPaint;
         pageOutRows.push(mergedRow);
 
@@ -13035,7 +13050,33 @@ Object.assign(ScriptNoteEditor.prototype, {
     return { workspace_id, work_id, sourceDocumentId };
   }
 
-  function buildPaintScenario(doc, binding) {
+  // 手動 JSON は旧 v2 の欄だけを使う。連携フォルダーでは行と一覧を別々に照合する。
+  const castKeys = ['character_id','character_name','dialogue_type_id','dialogue_type_name'];
+  function paintCast(doc, line, fallback, base = [], currentCatalog = false) {
+    const out = {};
+    for (const [prefix, list] of [['character', doc.characters], ['dialogue_type', doc.scenarioTypes]]) {
+      const idKey = prefix + '_id', nameKey = prefix + '_name';
+      const source = idKey in line || nameKey in line ? line : fallback;
+      // Only an omitted pair on a new line is unset. Validate supplied values as-is.
+      const id = source === undefined ? '' : source[idKey];
+      const name = source === undefined ? '' : source[nameKey];
+      const field = '行「' + (line.line_uid ?? line.rowId) + '」の' + (prefix === 'character' ? 'キャラ' : 'タイプ');
+      if (typeof id !== 'string' || typeof name !== 'string' || !!id !== !!name)
+        throw new Error(field + 'はIDと名前を組にしてください');
+      const matches = id && list.filter(item => item.id === id);
+      const index = 5 + castKeys.indexOf(idKey);
+      // 旧一覧との照合は改名を送るときだけ。新版を取得済みの相手から旧名が来たら拒否する。
+      const unchanged = (!currentCatalog || source !== line) && base[index] === id && base[index + 1] === name;
+      if (id && (matches.length !== 1 || (!unchanged && matches[0].name !== name)
+          || matches[0].isBreak || matches[0].isSummary || ['break','summary'].includes(matches[0].kind)))
+        throw new Error(field + 'のID・名前を解決できません。原稿は変更しません');
+      out[idKey] = id;
+      out[nameKey] = name;
+    }
+    return out;
+  }
+
+  function buildPaintScenario(doc, binding, cast = false, keepSpeaker = false) {
     const { workspace_id, work_id, sourceDocumentId } = binding;
     if (!workspace_id || !work_id || !sourceDocumentId) throw new Error('連携する作品を確認できません');
     const payload = buildPayload(doc, sourceDocumentId, { contractVersion: VERSION_V2 });
@@ -13053,6 +13094,17 @@ Object.assign(ScriptNoteEditor.prototype, {
       for (const row of page.rows) {
         const orig = byId.get(row.rowId);
         if (!orig) throw new Error('シナリオの行IDを確認できません');
+        if (keepSpeaker && typeof orig.meldPaint?.speaker_name === 'string') row.type = orig.meldPaint.speaker_name;
+        if (cast) {
+          // The legacy speaker is independent of the dialogue type, including on replay.
+          row.type = orig.meldPaint?.speaker_name ?? orig.character;
+          const id = ref => ref?.kind === 'none' ? '' : ref?.id;
+          Object.assign(row, paintCast(doc, {
+            rowId:row.rowId,
+            character_id:id(orig.characterRef), character_name:orig.character,
+            dialogue_type_id:id(orig.typeRef), dialogue_type_name:orig.type
+          }));
+        }
         row.panel_uid = String(orig.meldPaint?.panel_uid ?? orig.panel_uid ?? '');
         row.file_layer_id = String(orig.meldPaint?.file_layer_id ?? orig.file_layer_id ?? '');
         if (typeof orig.meldPaint?.body_utf8 === 'string' && typeof orig.meldPaint?.speaker_name === 'string') {
@@ -13174,7 +13226,70 @@ Object.assign(ScriptNoteEditor.prototype, {
 
   // 同期はPaintの全件スナップショット限定。旧JSONは部分出力なので欠落を削除と解釈しない。
   // 実原稿は固定IDごとに基準を保持する。未選択の行は再変換しない。
+  // 一覧は作品の同期版やページ別の行履歴とは独立した、シナリオ文書のマスター。
+  // ID順で比べ、並べ替えや表示色の変更だけでは版を進めない。
+  function paintCastCatalog(doc, previous) {
+    const fail = () => { throw new Error('シナリオのキャラ・タイプ一覧と初期タイプを確認してください'); };
+    const encoder = new TextEncoder();
+    const valid = value => typeof value === 'string' && value.trim() && !value.includes('\0')
+      && !/[\uD800-\uDFFF]/u.test(value) && encoder.encode(value).length <= 4096;
+    const retired = new Set(doc.retiredRoleIds || []);
+    const collect = (list, types) => {
+      if (!Array.isArray(list)) fail();
+      const found = new Map(), ids = new Set();
+      for (const item of list) {
+        if (!item || !valid(item.id) || !valid(item.name) || retired.has(item.id) || ids.has(item.id)) fail();
+        ids.add(item.id);
+        if (item.isBreak || item.isSummary || ['break','summary'].includes(item.kind)) continue;
+        const entry = {id:item.id,name:item.name};
+        if (types && item.typeId != null && item.typeId !== '') {
+          if (!types.has(item.typeId)) fail();
+          entry.typeId = item.typeId;
+        }
+        found.set(item.id, entry);
+      }
+      return found;
+    };
+    const types = collect(doc.scenarioTypes);
+    const people = collect(doc.characters, types);
+    const sorted = list => [...list.keys()].sort().map(id => list.get(id));
+    const next = {revision:previous?.revision ?? 1, characters:sorted(people), dialogue_types:sorted(types)};
+    if (previous) {
+      if (!Number.isSafeInteger(previous.revision) || previous.revision < 1 ||
+          !Array.isArray(previous.characters) || !Array.isArray(previous.dialogue_types)) fail();
+      if (JSON.stringify(previous.characters) !== JSON.stringify(next.characters) ||
+          JSON.stringify(previous.dialogue_types) !== JSON.stringify(next.dialogue_types)) next.revision++;
+    }
+    if (!Number.isSafeInteger(next.revision)) fail();
+    return next;
+  }
+
   function mergePaintSnapshot(doc, binding, remote) {
+    const current = doc.source?.meldPaintSync;
+    const local = window.MeldPaintExchange?.capabilities, peer = remote.capabilities;
+    const supports = name => {
+      if (![local,peer].every(list => Array.isArray(list) && list.includes(name))) return false;
+      if (![local,peer].every(list => list.every(c => typeof c === 'string' && c) && new Set(list).size === list.length))
+        throw new Error('キャラ・タイプの連携機能の宣言が不正です');
+      return true;
+    };
+    const cast = supports('scenario-cast-v1');
+    const catalog = supports('scenario-cast-catalog-v1');
+    const previous = current?.castCatalog;
+    if ((cast || catalog) && (remote.writable !== true || remote.dirty !== false || 'cast_catalog' in remote ||
+        (!cast && 'base_cast_catalog_revision' in remote)))
+      throw new Error('Paintの編集権限と保存状態、候補一覧の送り元を確認してください');
+    const next = catalog ? paintCastCatalog(doc,previous) : previous;
+    const plan = mergePaintPages(doc,binding,remote,{cast,catalog,previous,next});
+    // 親原稿・子原稿・別ページに一覧の複製を保存しない。旧相手への省略も全削除ではない。
+    if (next) plan.payload.sync.castCatalog = next;
+    if (catalog) plan.outgoing.cast_catalog = next;
+    // 別ページの最終同期版を、このページの変更とはみなさない。
+    if (next && !plan.payload.sync.scopes) plan.receive = JSON.stringify(current) !== JSON.stringify(plan.payload.sync);
+    return plan;
+  }
+
+  function mergePaintPages(doc, binding, remote, exchange) {
     const target = remote.scenario_scope;
     const page = remote.pages?.[0];
     const current = doc.source?.meldPaintSync;
@@ -13184,7 +13299,7 @@ Object.assign(ScriptNoteEditor.prototype, {
         || !page?.page_id || typeof target.file_layer_id !== 'string'
         || !/^(?:[1-9]\d{0,9}|part-[\w-]{1,123})?$/.test(target.file_layer_id)))
       fail('同期範囲を両アプリで確認してください');
-    if (!page?.page_id && !current?.scopes) return mergePaintRows(doc,binding,remote);
+    if (!page?.page_id && !current?.scopes) return mergePaintRows(doc,binding,remote,exchange);
     if (!page?.page_id || remote.pages.length !== 1 || !Array.isArray(page.lines)
         || (current && Object.keys(binding).some(k => current[k] !== binding[k])))
       fail('固定ページIDを持つ原稿を1件ずつ選択してください');
@@ -13231,10 +13346,10 @@ Object.assign(ScriptNoteEditor.prototype, {
       state.anchors = [['first', page.page_uid]];
       for (const r of copy.rows) if (r.meldPaint) r.meldPaint.page_uid = page.page_uid;
     }
-    const plan = mergePaintRows(copy,binding,remote);
+    const plan = mergePaintRows(copy,binding,remote,exchange);
     const state = plan.payload.sync;
     scopes.set(key,state);
-    plan.payload.sync = {...binding,revision:remote.revision,scopes:[...scopes]};
+    plan.payload.sync = {...binding,revision:remote.revision,scopes:[...scopes], ...(state.cast ? {cast:true} : {})};
     plan.payload.selection = [...selected];
     plan.payload.emptyTarget = {page_id:page.page_id,page_uid:page.page_uid,file_layer_id:layer,panel_uid:''};
     if (target) {
@@ -13245,7 +13360,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     return plan;
   }
 
-  function mergePaintRows(doc, binding, remote) {
+  function mergePaintRows(doc, binding, remote, exchange) {
     const fail = message => { throw new Error(message || '両方で変更があります。同期を中止しました'); };
     const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
     const previous = doc.source?.meldPaintSync;
@@ -13254,9 +13369,17 @@ Object.assign(ScriptNoteEditor.prototype, {
         || ['workspace_id','work_id','sourceDocumentId'].some(k => !binding[k] || remote[k] !== binding[k]
             || (previous && previous[k] !== binding[k])) || previous?.revision > remote.revision)
       fail('作品、シナリオまたは同期版が一致しません');
-    const local = buildPaintScenario(doc, binding);
+    const {cast,catalog,previous:priorList,next:nextList} = exchange;
+    const base = remote.base_cast_catalog_revision;
+    const stale = () => fail('キャラ・タイプの候補一覧の版が異なります。最新の原稿を再取得してください');
+    if (cast && ('base_cast_catalog_revision' in remote) &&
+        (!Number.isSafeInteger(base) || base < 1 || base !== priorList?.revision)) stale();
+    const bootstrap = cast && (catalog || priorList) && base === undefined;
+    const updating = catalog && nextList.revision !== priorList?.revision;
+    const local = buildPaintScenario(doc, binding, cast, !!nextList);
     const localById = new Map(local.pages.flatMap(p => p.rows.map(r => [r.rowId,r])));
     const reserved = new Set(doc.rows.map(r => String(r.id)).filter(id => !localById.has(id)));
+    const priorCast = cast ? new Map(previous?.rows || []) : null;
     const pageFor = new Map(), incoming = new Map(), pageIds = new Set();
     const fixedIds = new Map(previous?.fixedIds || []);
     const remotePages = remote.pages.map(p => {
@@ -13287,16 +13410,33 @@ Object.assign(ScriptNoteEditor.prototype, {
         const meldPaint = {page_uid:p.page_uid, page_id:p.page_id || '', panel_uid:line.panel_uid, file_layer_id:line.file_layer_id,
           body_utf8:line.body_utf8, speaker_name:line.speaker_name};
         pageFor.set(id,p.page_uid);
-        incoming.set(id,{rowId:id, body:line.body_utf8, type:line.speaker_name, rubies, meldPaint});
+        if (catalog && !cast && castKeys.some(k => k in line)) fail('行のキャラ・タイプの受け渡しに対応していません');
+        if (bootstrap && castKeys.some(k => k in line)) stale();
+        const was = priorCast?.get(id);
+        const fallback = was?.length === 9 ? Object.fromEntries(castKeys.map((k,i) => [k,was[5+i]])) : localById.get(id);
+        const attributes = cast ? paintCast(doc,line,fallback,was,!!priorList && !updating) : {};
+        incoming.set(id,{rowId:id, body:line.body_utf8, type:line.speaker_name, rubies, meldPaint, ...attributes});
         return id;
       });
       return {uid:p.page_uid, ids};
     });
     const shape = row => row && [row.body,row.type,row.rubies.map(r => [r.start,r.length,r.rubyText]),
-      row.meldPaint?.panel_uid ?? row.panel_uid, row.meldPaint?.file_layer_id ?? row.file_layer_id];
-    const baseline = new Map(previous?.rows || []);
+      row.meldPaint?.panel_uid ?? row.panel_uid, row.meldPaint?.file_layer_id ?? row.file_layer_id,
+      ...(cast ? castKeys.map(k => row[k]) : [])];
+    const baseline = new Map((previous?.rows || []).map(([id, value]) => [id, cast
+      ? (value.length === 5 && localById.has(id) ? [...value,...castKeys.map(k => localById.get(id)[k])] : value)
+      : value.slice(0,5)]));
     const next = Array.from(incoming, ([id,row]) => [id,shape(row)]);
-    if (previous?.revision === remote.revision && (!same(previous.rows,next) || !same(previous.pages,remotePages))) fail();
+    // 初回は属性を持たない旧行との対応を先に確認する。未取得や更新前の一覧で
+    // Paintからの編集を受け入れず、一覧だけを更新する場合は既知の行を再利用する。
+    const refresh = bootstrap || (cast && updating);
+    if (previous && (refresh || previous.revision === remote.revision) &&
+        (!same([...baseline],next) || !same(previous.pages,remotePages))) {
+      if (refresh) stale();
+      fail();
+    }
+    if (bootstrap && previous?.castCatalogRevision &&
+        (previous.revision !== remote.revision || previous.castCatalogConfirmed)) stale();
     const anchors = new Map(doc.rows.map(r => [String(r.id),r.meldPaint?.page_uid]));
     const used = new Set();
     // 空になったページも改ページ行のIDで追う。表示順だけでは割り当てない。
@@ -13318,18 +13458,25 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (!previous && (!same(localPages,remotePages) || next.some(([id,value]) => {
       const row = localById.get(id);
       return !row || !same(shape(row).slice(0,3),value.slice(0,3))
+        || (cast && !same(shape(row).slice(5), value.slice(5)))
         || (row.panel_uid && row.panel_uid !== value[3]) || (row.file_layer_id && row.file_layer_id !== value[4]);
     }))) fail('初回は同じセリフID、本文、話者、ルビを持つ作品を指定してください');
-    const choose = (base, left, right) => {
+    const choose = (base, left, right, rowId) => {
       if (same(left,right) || same(left,base)) return right;
       if (same(right,base)) return left;
+      if (cast && rowId && left && right) {
+        const fields = [];
+        if (!same(left.slice(5,7),right.slice(5,7))) fields.push('キャラ');
+        if (!same(left.slice(7,9),right.slice(7,9))) fields.push('タイプ');
+        if (fields.length) fail('行「' + rowId + '」の' + fields.join('・') + 'に差があり、両方で変更があります。同期を中止しました');
+      }
       fail();
     };
     const order = previous ? choose(previous.pages,localPages,remotePages) : remotePages;
     const merged = new Map();
     for (const id of new Set([...baseline.keys(),...localById.keys(),...incoming.keys()])) {
       const left = localById.get(id), right = incoming.get(id);
-      const value = previous ? choose(baseline.get(id),shape(left),shape(right)) : shape(right);
+      const value = previous ? choose(baseline.get(id),shape(left),shape(right),id) : shape(right);
       if (value) merged.set(id, same(value,shape(right)) ? right : {...left, meldPaint:{
         ...right?.meldPaint, panel_uid:left.panel_uid, file_layer_id:left.file_layer_id}});
     }
@@ -13347,12 +13494,19 @@ Object.assign(ScriptNoteEditor.prototype, {
     if (merged.size) fail();
     if (new Set(fixedIds.values()).size !== fixedIds.size) fail('固定ページIDが重複しています');
     const sync = {...binding, revision:remote.revision, pages:remotePages, rows:next, fixedIds:[...fixedIds]};
+    if (cast) sync.cast = true;
+    if (catalog || previous?.castCatalogRevision) {
+      sync.castCatalogRevision = catalog ? nextList.revision : previous.castCatalogRevision;
+      const confirmed = cast && base !== undefined
+        ? base === sync.castCatalogRevision : previous?.castCatalogConfirmed && !updating;
+      if (confirmed) sync.castCatalogConfirmed = true;
+    }
     if (remote.scenario_scope && remote.deleted_line_uids?.length) sync.deleted = [...remote.deleted_line_uids];
     const payload = {contract:'bmanga-meldex-scenario',version:1,pages,sync};
     const copy = JSON.parse(JSON.stringify(doc));
     applyIncomingBMangaScenario(copy,payload,true);
     sync.anchors = pageKeys(copy).map((key,i) => [key, order[i]?.uid]);
-    const outgoing = buildPaintScenario(copy,binding);
+    const outgoing = buildPaintScenario(copy,binding,cast,!!nextList);
     if (outgoing.pages.length !== order.length) fail('改ページを確認してください');
     outgoing.pages.forEach((p,i) => {
       p.page_uid = order[i].uid;
@@ -13363,7 +13517,8 @@ Object.assign(ScriptNoteEditor.prototype, {
     outgoing.deleted_line_uids = [...incoming.keys()].filter(id => !retained.has(id));
     outgoing.complete = true;
     outgoing.base_revision = remote.revision;
-    const changed = !same(order,remotePages) || pages.some(p => p.rows.some(r => !same(shape(r),shape(incoming.get(r.rowId)))));
+    const publishList = catalog && previous?.castCatalogRevision !== nextList.revision;
+    const changed = publishList || !same(order,remotePages) || pages.some(p => p.rows.some(r => !same(shape(r),shape(incoming.get(r.rowId)))));
     return {payload, outgoing, changed, receive:!same(previous,sync)};
   }
 
@@ -13398,9 +13553,15 @@ Object.assign(ScriptNoteEditor.prototype, {
         const compare = window.MeldPaintExchange.comparison('scenario',current,snapshot);
         if (await cfConfirm(error.message + '\n' + compare + '\n最新の原稿を再取得して差を確認しますか？')) {
           const fresh = await window.MeldPaintExchange.connect('scenario:' + binding.sourceDocumentId,binding.workspace_id,binding.work_id);
-          if (valid() && fresh.snapshot.sourceDocumentId === binding.sourceDocumentId)
-            await cfConfirm('再取得した版 ' + fresh.snapshot.revision + '\n' + window.MeldPaintExchange.comparison('scenario',current,fresh.snapshot)
+          if (valid() && fresh.snapshot.sourceDocumentId === binding.sourceDocumentId) {
+            // 新版の一覧版・ID・競合も照合する。問題が解消しても再取得だけで反映はしない。
+            let conflict = '';
+            try { mergePaintSnapshot(JSON.parse(before),binding,fresh.snapshot); }
+            catch (e) { conflict = e.message + '\n'; }
+            await cfConfirm('再取得した版 ' + fresh.snapshot.revision + '\n' + conflict +
+              window.MeldPaintExchange.comparison('scenario',current,fresh.snapshot)
               + '\n自動反映は中止しました。双方の内容を確認して保存後に再同期してください。');
+          }
         }
         return;
       }
@@ -13411,6 +13572,9 @@ Object.assign(ScriptNoteEditor.prototype, {
           '。作品ID「' + binding.work_id + '」とシナリオ「' + doc.title
           + '」のセリフを同期しますか？ 追加・削除と並び順も反映します。', {okLabel:'同期する'})) return;
       }
+      // 送信後の保存検査で失敗しないよう、文書側の制約も送信前に確認する。
+      if (plan.changed && plan.receive && plan.outgoing.cast_catalog)
+        globalThis.GBScriptNoteRoleModel?.prepareForSave?.(JSON.parse(before));
       await channel.remember();
       await channel.check();
       if (!valid()) throw new Error('シナリオが変更されました。再度同期してください');
@@ -13593,7 +13757,7 @@ Object.assign(ScriptNoteEditor.prototype, {
     defaultTarget: DEFAULT_TARGET,
     supportsV2: _supportsV2,
     buildPayload,
-    buildPaintScenario, bindPaintPage, paintPageExport, paintReply, exportPaintScenario, importPaintScenario, mergePaintSnapshot, syncPaintScenario,
+    buildPaintScenario:(doc,binding) => buildPaintScenario(doc,binding), bindPaintPage, paintPageExport, paintReply, exportPaintScenario, importPaintScenario, mergePaintSnapshot, syncPaintScenario,
     sendActiveScenario,
   };
 
